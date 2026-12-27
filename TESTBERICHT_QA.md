@@ -19,7 +19,7 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 |---|---|---|
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
-| Grüne Prüfungen in CI | – | ✅ **173 Prüfungen, 4/4 Jobs grün** (v1.4.1, Lauf 52179373660) |
+| Grüne Prüfungen in CI | – | ✅ **194 Prüfungen, 4/4 Jobs grün** (v1.4.2, Lauf 52180685648) |
 | Echte Defekte gefunden | – | **13 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
 | Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **112** (v1.4.2) |
@@ -62,7 +62,7 @@ Letzter grüner Lauf: **run 52175422297** (Commit `2ebd820`) — https://github.
 | Härtetests Web (`tests/test_edge_web.py`) | 6/6 |
 | **Summe** | **113 Prüfungen grün** |
 
-Gruppe 10 (Godot-HTML5-Export) ist **nicht** gelaufen: braucht ~1 GB offizielle Export-Templates (bewusst nicht im Repo). Gruppe 12 (offizielle Godot-Demos) nicht angeboten.
+Gruppe 10 (Godot-HTML5-Export) ist **nicht** gelaufen: braucht ~1 GB offizielle Export-Templates (bewusst nicht im Repo). Gruppe 12 (offizielle Godot-Demos) lief ab v1.4.2 in der CI mit drei spärlich geladenen Demos (2D/UI/3D) — siehe Abschnitt 8.
 
 ---
 
@@ -216,6 +216,7 @@ Nicht getestet (und daher nicht bewertet):
 ## 8. Änderungen in diesem Branch (Commits)
 
 ```
+57138a9 v1.4.2: Demo-Fetcher (GitHub-API, spärlich) + CI-Gruppe 12 mit offiziellen Godot-Demos + Coverage-Bericht (112 Kern-Tests)
 381f62a v1.4.1: Erkennungs-/Guide-/Redaktions-Tests, toleranter Frame-Parser (97 Kern-Tests)
 faecd7c v1.4.1: Ablage aufgeräumt (repo_templates/, examples/, Fixture-Herkunft), frisches Testprotokoll
 470f6df v1.4.1: atomare Berichte, Markdown-sichere Überschriften, Plattform-Kill + Hinweis, CHANGELOG, JSON-Vertrag
@@ -230,18 +231,18 @@ b50ca35 CI: Suite-Ausgabe als Annotation veröffentlichen (tests/ci_annotate.py)
 179626b QA: Testsuite lauffähig machen (Fixtures rekonstruiert), echte Bugs fixen, CI mit Xvfb/Godot/Chromium
 ```
 
-**CI-Nachweis v1.4.1** (`381f62a`, Lauf `52179373660`, 4/4 Jobs grün):
+**CI-Nachweis v1.4.2** (`57138a9`, Lauf `52180685648`, 4/4 Jobs grün):
 
 | Job | Ergebnis |
 |---|---|
-| `lint-and-core` | **97** `unittest`-Kern-Tests OK, Suite-Gruppen 1+1b **14/14**, ruff E9/F sauber |
-| `godot-e2e` | Suite **29/29**, Härtetests **13/13** |
+| `lint-and-core` | **112** `unittest`-Kern-Tests OK, Suite-Gruppen 1+1b **14/14**, Coverage der Kern-Tests **31 %**, ruff E9/F sauber |
+| `godot-e2e` | Suite **35/35** (inkl. **3 offizieller Godot-Demos** aus Gruppe 12: `dodge_the_creeps`, `control_gallery`, `squash_the_creeps`), Härtetests **13/13** |
 | `web-e2e` | Suite **8/8**, Härtetests **6/6** |
 | `csharp-e2e` | Suite **6/6** |
 
-Summe: **173 Prüfungen grün** (v1.4.0 kam auf 143 — die Differenz sind die 30 neuen Kern-Tests).
+Summe: **194 Prüfungen grün** (v1.4.0: 143 → v1.4.1: 173 → v1.4.2: 194; die Differenz sind 15 neue Kern-Tests und 6 Prüfungen an echten Godot-Demos).
 
-**Neue/geänderte Dateien:** `.github/workflows/ci.yml`, `.gitignore`, `tests/run_tests.py` (aus Root verschoben + gefixt), `tests/fixtures/**` (8 Fixtures rekonstruiert), `tests/test_core.py`, `tests/test_edge_godot.py`, `tests/test_edge_web.py`, `tests/ci_annotate.py`, `see_game.py`, `README.md`.
+**Neue/geänderte Dateien:** `.github/workflows/ci.yml`, `.gitignore`, `tests/run_tests.py` (aus Root verschoben + gefixt), `tests/fixtures/**` (8 Fixtures rekonstruiert), `tests/test_core.py`, `tests/test_edge_godot.py`, `tests/test_edge_web.py`, `tests/ci_annotate.py`, `tests/fetch_godot_demo.py` (Demo-Downloader), `tests/test_results*.txt`, `see_game.py`, `README.md`, `CHANGELOG.md`, `repo_templates/**`, `examples/**`.
 
 ---
 
