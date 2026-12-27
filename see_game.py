@@ -426,18 +426,19 @@ def prepare_source(args: argparse.Namespace, run_dir: Path, out_dir: Path) -> Tu
     if ws.exists() and ws.resolve() not in search_roots:
         search_roots.append(ws.resolve())
     script_dir = Path(__file__).resolve().parent
-    skip_auto = skip_list + [script_dir]
+    # WICHTIG: Liegt das Spiel im selben Ordner wie see_game.py (häufig: Tool liegt im Spiel-Repo-Root),
+    # darf dieser Ordner NICHT pauschal von der Auto-Suche ausgeschlossen werden.
+    script_dir_is_project = any((script_dir / n).exists() for n in ("project.godot", "index.html", "package.json"))
+    skip_auto = skip_list + ([] if script_dir_is_project else [script_dir])
     godots: List[Path] = []
     webs: List[Path] = []
     for sr in search_roots:
         for g in find_project_godots(sr, max_depth=5, extra_skip=skip_auto):
-            if str(script_dir) not in str(g):
-                godots.append(g)
+            godots.append(g)
         if args.engine in ("auto", "web"):
             for w in find_web_roots(sr, max_depth=4, extra_skip=skip_auto):
-                if script_dir not in w.parents and script_dir != w:
-                    # Unsere eigenen galerie.html Beispiele usw. ignorieren: Suche geht nur nach index.html/package.json
-                    webs.append(w)
+                # Unsere eigenen galerie.html-Beispiele fallen hier nicht an (Suche nur nach index.html/package.json).
+                webs.append(w)
     godots = sorted(set(godots), key=lambda p: (0 if str(p.parent).startswith(str(Path.cwd().resolve())) else 1, len(p.parts), str(p)))
     webs = sorted(set(webs), key=lambda p: (0 if str(p).startswith(str(Path.cwd().resolve())) else 1, len(p.parts), str(p)))
 
@@ -1614,7 +1615,11 @@ def compute_project_resolution(pg: Dict[str, Any], res_arg: str) -> Tuple[int, i
     h = max(64, int(pg.get("vp_height") or 720))
     # Nur verkleinern, wenn größer als sinnvoller Software-Render-Rahmen — Seitenverhältnis IMMER behalten!
     scale = min(1.0, 1280.0 / w, 960.0 / h, math.sqrt((1280 * 720) / float(w * h)))
-    return int(round(w * scale / 2) * 2), int(round(h * scale / 2) * 2)
+    # Auch nach dem Verkleinern nie unter eine sinnvoll renderbare Mindestgröße fallen
+    # (extrem breite/flache Projekte ergaben sonst z. B. 1280x8):
+    rw = max(64, int(round(w * scale / 2) * 2))
+    rh = max(64, int(round(h * scale / 2) * 2))
+    return rw, rh
 
 
 def run_godot_session(
@@ -2488,6 +2493,7 @@ def inspect_web(
 
     notes: List[str] = []
     warnings_report: List[str] = []
+    tool_problems: List[str] = []
     build_info: Dict[str, Any] = {}
 
     # Prüfen, ob Vite/Build nötig ist, obwohl index.html im Root liegt:
@@ -2541,6 +2547,7 @@ def inspect_web(
             "js_errors": [], "console_errors": [], "http_errors": [], "request_failures": [],
             "browser_backend": "kein Start möglich (keine index.html)",
             "logs": {}, "all_html_found": [str(p.relative_to(iso)) for p in iso.rglob("*.html")][:20],
+            "tool_problems": ["Kein Web-Einstiegspunkt gefunden (index.html/build) — es konnte nichts aufgenommen werden."],
         }
 
     enable_coi = args.web_coop_coep
@@ -2884,6 +2891,10 @@ def inspect_web(
             chrome_use = chrome_bin or find_chromium_binary(None)
             if not chrome_use:
                 notes.append("Für Chromium-CLI-Fallback wurde kein Chrome/Chromium-Binary gefunden. Installiere 'playwright' und/oder Chromium (siehe README).")
+                tool_problems.append(
+                    "Kein Browser verfügbar (weder Playwright-Chromium noch Chrome/Chromium-Binary) — es wurden KEINE Web-Screenshots aufgenommen. "
+                    "Das ist ein Umgebungsfehler von Game Sight, kein Befund über das Spiel."
+                )
             else:
                 for i, budget in enumerate((2000, 6000), start=1):
                     prof = work_base / f"chrome_prof_{i}_{int(time.time())}"
@@ -2950,6 +2961,7 @@ def inspect_web(
             "web_boot_s": locals().get("web_boot_s", 0.0),
             "chrome_binary_used": chrome_bin, "url_local": url,
             "resolution_used": [w, h], "all_html_found": all_html,
+            "tool_problems": tool_problems,
         }
     finally:
         try:
@@ -3112,6 +3124,9 @@ def write_reports(
     else:
         for w in res.get("warnings_report", []):
             add_prob("Vorbereitung / Quelle", w)
+
+    for tp in (res.get("tool_problems") or []):
+        add_prob("Game Sight konnte nicht aufnehmen (Umgebung/Werkzeug)", tp)
 
     # Per-Szene Stichproben-Zusammenfassung (auch für scene_errors aus Batch):
     scene_table: List[Dict[str, Any]] = []
@@ -3616,6 +3631,30 @@ def run_check() -> int:
     return 0
 
 
+def original_path_hint(rel: str, src_info: Dict[str, Any]) -> str:
+    """Übersetzt einen Pfad INNERHALB der isolierten Kopie zurück in die Originalquelle.
+
+    Wichtig für --list-projects/--dry-run: die Kopie liegt unter /var/tmp und wird am Ende
+    des Laufs gelöscht — Pfade daraus sind für den Nutzer wertlos.
+    """
+    rel = "" if rel in (".", "./") else rel
+    st = str(src_info.get("source_type") or "")
+    if st in ("local_project", "auto_discovered"):
+        base = str(src_info.get("original_path") or src_info.get("found_at") or "")
+        if not base:
+            return rel or "."
+        return str(Path(base) / rel) if rel else base
+    if st == "zip":
+        sub = src_info.get("used_subdir_in_zip") or ""
+        inner = "/".join([x for x in (sub, rel) if x and x != "."])
+        return f"{src_info.get('zip', 'ZIP')}" + (f"  (im ZIP: {inner or '.'})" if inner else "")
+    if st == "repo":
+        sub = src_info.get("used_subdir_in_repo") or ""
+        inner = "/".join([x for x in (sub, rel) if x and x != "."])
+        return f"{src_info.get('repo_url', 'Repo')} @ {src_info.get('ref', 'default')}" + (f"  (im Repo: {inner})" if inner else "")
+    return rel or "."
+
+
 def run_list_projects(args: argparse.Namespace, work_base: Path) -> int:
     """List all discovered projects in workspace / repo / zip and exit."""
     print(f"[GameSight] Suche alle Projekte (v{VERSION}) ...\n")
@@ -3631,21 +3670,32 @@ def run_list_projects(args: argparse.Namespace, work_base: Path) -> int:
     godots = find_project_godots(iso, max_depth=7, extra_skip=[out_dir])
     webs = find_web_roots(iso, max_depth=5, extra_skip=[out_dir])
 
+    def show(p: Path) -> None:
+        try:
+            rel = str(p.relative_to(iso)) if p != iso else "."
+        except Exception:
+            rel = str(p)
+        hint = original_path_hint(rel, src_info)
+        print(f"  - {hint}")
+        if hint != rel:
+            print(f"      (in der isolierten Arbeitskopie: {p})")
+
     print("Gefundene Godot-Projekte (project.godot):")
     if godots:
         for g in godots:
-            print(f"  - {g.parent}")
+            show(g.parent)
     else:
         print("  (keine)")
     print()
     print("Gefundene Web-Projekte (index.html / package.json):")
     if webs:
         for w in webs:
-            print(f"  - {w}")
+            show(w)
     else:
         print("  (keine)")
     print()
-    print("Nutze --project <pfad> um ein spezifisches Projekt zu sichten, oder --engine godot/web.")
+    print("Nutze --project <oben genannter Originalpfad> um ein spezifisches Projekt zu sichten, oder --engine godot/web.")
+    print("Hinweis: Pfade in der isolierten Arbeitskopie werden nach dem Lauf gelöscht — nutze immer die Originalpfade.")
     return 0
 
 
@@ -3707,6 +3757,48 @@ def run_dry_run(args: argparse.Namespace, work_base: Path, out_dir: Path) -> int
             problems.append("Web-Einstiegspunkt (index.html / package.json) nicht gefunden")
             print("[GameSight] DRY-RUN: Web-Modus, aber Einstiegspunkt nicht sicher gefunden.")
 
+    # Render-Voraussetzungen der Umgebung prüfen — sonst ist "Start ist möglich" eine falsche Zusage:
+    hints: List[str] = []
+    if chosen_engine == "godot":
+        if not shutil.which("xvfb-run") and not os.environ.get("DISPLAY"):
+            problems.append(
+                "Kein 'xvfb-run'/Xvfb und kein DISPLAY gefunden — Godot kann ohne virtuellen Bildschirm keine echten Pixel rendern "
+                "(Installation: apt-get install xvfb)."
+            )
+        has_godot = bool(getattr(args, "godot_bin", None) and Path(args.godot_bin).expanduser().exists()) \
+            or bool(os.environ.get("GODOT_BIN")) or bool(shutil.which("godot")) or bool(shutil.which("godot4"))
+        if not has_godot:
+            try:
+                cached = [p for p in (work_base / "godot_cache").glob("*/**/Godot_v*") if p.is_file()]
+            except Exception:
+                cached = []
+            if cached:
+                hints.append(f"Godot-Binary im Cache gefunden: {cached[0]}")
+            else:
+                hints.append("Godot-Binary ist lokal nicht vorhanden — beim echten Lauf lädt Game Sight sie automatisch von GitHub (Netz nötig).")
+    else:
+        chrome_bin = ""
+        try:
+            chrome_bin = find_chromium_binary(getattr(args, "chrome", "") or None)
+        except Exception:
+            chrome_bin = ""
+        pw_found = False
+        try:
+            import importlib.util as _ilu
+            pw_found = _ilu.find_spec("playwright") is not None
+        except Exception:
+            pw_found = False
+        if not chrome_bin and not pw_found:
+            problems.append(
+                "Kein Browser verfügbar (Python-Paket 'playwright' fehlt UND kein Chromium/Chrome-Binary) — "
+                "der Web-Modus kann so keine Screenshots erzeugen."
+            )
+        elif chrome_bin:
+            hints.append(f"Browser für Web-Modus: {chrome_bin}")
+
+    for h in hints:
+        log(f"Hinweis: {h}")
+
     if args.json_summary:
         payload = {
             "version": VERSION,
@@ -3715,6 +3807,7 @@ def run_dry_run(args: argparse.Namespace, work_base: Path, out_dir: Path) -> int
             "out_dir": str(out_dir),
             "problems_count": len(problems),
             "problems": problems,
+            "hints": hints,
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
@@ -3852,12 +3945,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.guide:
             print_agent_guide(out_dir, summary)
 
+        if int(summary.get("screenshots_count") or 0) == 0:
+            log("ACHTUNG: Es wurde KEIN einziger Screenshot erzeugt — der Lauf gilt als fehlgeschlagen (Exit-Code 3). "
+                "Ursachen stehen im Bericht unter 'Auffälligkeiten' bzw. 'Fehler aus Logs'.")
         log(f"FERTIG in {round(elapsed,1)}s! {summary['screenshots_count']} Screenshots, {len(summary['contact_sheets'])} Kontaktblatt/Blätter.")
         for sp in summary["contact_sheets"]:
             log(f"Kontaktblatt (bitte mit read_file ansehen!): {sp}")
         log(f"Bericht für den Agenten: {(out_dir / 'BERICHT_FUER_AGENTEN.md').resolve()}")
         log(f"Galerie für den Menschen (mit present_file zeigbar): {(out_dir / 'galerie.html').resolve()}")
-        return 0
+        return 3 if int(summary.get("screenshots_count") or 0) == 0 else 0
     except Exception as e:
         import traceback
         tb = traceback.format_exc()

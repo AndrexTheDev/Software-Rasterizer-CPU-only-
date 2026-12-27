@@ -36,16 +36,26 @@ from typing import Any, Dict, List
 
 TESTS_DIR = Path(__file__).resolve().parent
 PKG_ROOT = TESTS_DIR.parent
+# see_game.py darf neben tests/ liegen (Paketlayout) ODER direkt in tests/ (flaches Repo):
 SCRIPT = PKG_ROOT / "see_game.py"
+if not SCRIPT.is_file():
+    SCRIPT = TESTS_DIR / "see_game.py"
 FIXTURES = TESTS_DIR / "fixtures"
 OUT_BASE = Path("/var/tmp/game_sight_test_out")
 
-sys.path.insert(0, str(PKG_ROOT))
+sys.path.insert(0, str(SCRIPT.parent))
 import see_game as sg  # noqa: E402
 
 
 CHECKS_OK: List[str] = []
 CHECKS_FAIL: List[str] = []
+CHECKS_SKIP: List[str] = []
+
+
+def skip_check(label: str, reason: str = "") -> None:
+    """Übersprungene Prüfung: zählt nicht als OK, aber auch nicht als Fehler."""
+    CHECKS_SKIP.append(label)
+    print(f"  [SKIP] {label}{(' -> ' + reason) if reason else ''}", flush=True)
 
 
 def check(cond: bool, label: str, detail: str = "") -> bool:
@@ -76,6 +86,9 @@ def fixture_snapshot_hash(d: Path) -> str:
 
 
 def assert_fixture_clean(d: Path, before_hash: str, label: str) -> None:
+    if not d.is_dir():
+        check(False, f"{label}: Fixture-Ordner vorhanden", f"{d} fehlt")
+        return
     has_godot_dir = (d / ".godot").exists()
     after_hash = fixture_snapshot_hash(d)
     check(not has_godot_dir and before_hash == after_hash,
@@ -321,23 +334,26 @@ def test_v13_cli_flags() -> None:
         check(rr["rc"] != 0 and "FEHLER" in rr["stdout"], "v1.3.0: --dry-run bei fehlendem Pfad schlägt sauber mit Fehler fehl (rc != 0)", f"rc={rr['rc']}")
 
         # f) Bundle-Identität: entpackter see_game.py aus GAME_SIGHT_CHAT.md == Quelle
-        md_path = Path("/home/user/GAME_SIGHT_CHAT.md")
-        if md_path.exists():
-            import hashlib
+        #    (Die Chat-Übergabedatei gehört nicht zum Repo -> dann sauber SKIP statt FAIL.)
+        import hashlib
+        md_candidates = [PKG_ROOT / "GAME_SIGHT_CHAT.md", PKG_ROOT.parent / "GAME_SIGHT_CHAT.md",
+                         Path("/home/user/GAME_SIGHT_CHAT.md")]
+        md_path = next((m for m in md_candidates if m.is_file()), None)
+        if md_path is None:
+            skip_check("v1.3.0: Bundle-see_game.py in GAME_SIGHT_CHAT.md == Quelldatei (SHA-256 identisch)",
+                       "GAME_SIGHT_CHAT.md liegt nicht im Repo")
+        else:
             md_text = md_path.read_text(encoding="utf-8")
             if "GS_PY_START" in md_text and "GS_PY_END" in md_text:
-                src_hash = hashlib.sha256(Path("/home/user/game-sight/see_game.py").read_bytes()).hexdigest()
-                # Bundle-ZIP aus der .md extrahieren und see_game.py prüfen
+                src_hash = hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
                 import base64, gzip, io, zipfile, re
                 m = re.search(r"# ===GS_PY_START===\n```python\n(.*?)\n```\n# ===GS_PY_END===", md_text, re.S)
                 if m:
-                    code = m.group(1)
-                    b64_m = re.search(r'_B64 = "([A-Za-z0-9+/=]+)"', code)
+                    b64_m = re.search(r'_B64 = "([A-Za-z0-9+/=]+)"', m.group(1))
                     if b64_m:
                         raw = gzip.decompress(base64.b64decode(b64_m.group(1)))
                         zf = zipfile.ZipFile(io.BytesIO(raw))
-                        bundle_see = zf.read("see_game.py")
-                        bundle_hash = hashlib.sha256(bundle_see).hexdigest()
+                        bundle_hash = hashlib.sha256(zf.read("see_game.py")).hexdigest()
                         check(bundle_hash == src_hash, "v1.3.0: Bundle-see_game.py in GAME_SIGHT_CHAT.md == Quelldatei (SHA-256 identisch)")
                     else:
                         check(False, "v1.3.0: _B64-Variable im Chat-Paket nicht gefunden")
@@ -345,8 +361,6 @@ def test_v13_cli_flags() -> None:
                     check(False, "v1.3.0: Python-Block in GAME_SIGHT_CHAT.md nicht gefunden")
             else:
                 check(False, "v1.3.0: GS-Marker in GAME_SIGHT_CHAT.md nicht gefunden")
-        else:
-            check(False, "v1.3.0: GAME_SIGHT_CHAT.md nicht gefunden (Pfad /home/user/GAME_SIGHT_CHAT.md)")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -472,7 +486,8 @@ def test_web_pixel_pilot() -> None:
     if after:
         btxt = after[-1].get("web_body_text") or ""
         menu_closed = "Spiel starten" not in btxt and len(after[-1].get("image_stats", {})) > 0
-    check(menu_closed or ("Spiel starten" not in (recs[-1].get("web_body_text") or "")),
+    last_body = (recs[-1].get("web_body_text") if recs else "") or ""
+    check(menu_closed or ("Spiel starten" not in last_body),
           "Simulierter Klick auf den 'Spiel starten'-Button hat das Menü-Overlay ausgeblendet (DOM innerText geprüft)",
           str([(rec.get('gruppe'), rec.get('web_body_text')) for rec in recs])[:400])
     # Pixel-Veränderung im Spiel prüfen:
@@ -554,7 +569,6 @@ def test_autodiscover_and_local_git(gbin: str) -> None:
         check(r2["rc"] == 0 and si.get("source_type") == "repo" and str(si.get("used_subdir_in_repo", "")).endswith("spiele/beta") and "spiele/alpha" in others,
               "--repo (git clone) mit --project Unterordner + --ref Branch funktioniert und meldet das zweite Projekt im Repo im Bericht!",
               f"si={str(si)[:300]}, rc={r2['rc']}, rc_stderr={r2['stderr'][-200:]}")
-        src_orig_clean = not (repo_src / ".git").exists() is False  # origin_repo hat absichtlich .git (es ist das Test-Git-Repo), aber keine .godot:
         check(not (repo_src / "spiele" / "alpha" / ".godot").exists() and not (repo_src / "spiele" / "beta" / ".godot").exists(),
               "Auch im geklonten Repo-Original werden keine .godot-Ordner geschrieben")
     finally:
@@ -800,9 +814,40 @@ def test_godot_web_export(gbin: str, templates_dir: str) -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+GROUP_ALIASES = {
+    "core": {"1", "1b"},
+    "godot": {"2", "3", "4", "6", "7", "9"},
+    "web": {"5", "11"},
+    "csharp": {"8"},
+    "export": {"10"},
+    "demos": {"12"},
+}
+ALL_GROUPS = {"1", "1b", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"}
+
+
+def build_group_selection(spec: str) -> set:
+    if not spec.strip():
+        return set(ALL_GROUPS)
+    chosen: set = set()
+    for raw in spec.replace(";", ",").split(","):
+        token = raw.strip().lower()
+        if not token:
+            continue
+        if token in GROUP_ALIASES:
+            chosen |= GROUP_ALIASES[token]
+        elif token in ALL_GROUPS:
+            chosen.add(token)
+        else:
+            print(f"[WARN] Unbekannte Testgruppe '{token}' ignoriert (erlaubt: {sorted(ALL_GROUPS)}, Aliase: {sorted(GROUP_ALIASES)})")
+    return chosen or set(ALL_GROUPS)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--skip-external", action="store_true")
+    ap.add_argument("--groups", default="",
+                    help="Komma-Liste der Testgruppen (z. B. '1,1b,2' oder 'godot'), leer = alle. "
+                         "Aliase: core (1,1b), godot (2,3,4,6,7,9), web (5,11), csharp (8), export (10).")
     ap.add_argument("--godot-demos-dir", default="", help="Optional: Ordner mit offiziellen Godot-Demos (z. B. /tmp/ext_games), dann werden diese auch live gerendert.")
     ap.add_argument("--web-templates-dir", default="", help="Optional: Ordner mit offiziellen Godot Web-Export-Templates (web_nothreads_release.zip / web_release.zip) für den Live-HTML5-Export-Test (Gruppe 10).")
     args = ap.parse_args()
@@ -813,25 +858,42 @@ def main() -> int:
     print(f"Lokal genutztes Godot-Binary für Tempo: {gbin or 'Automatik (Game Sight lädt selbst passende Version)'}")
     print(f"Temporäre Testbilder landen in: {OUT_BASE} (auf Festplatte)")
 
-    t0 = time.time()
-    test_units(gbin)
-    test_v13_cli_flags()
-    test_godot_menu_game(gbin)
-    test_godot_broken(gbin)
-    test_godot_hang(gbin)
-    test_web_pixel_pilot()
-    test_autodiscover_and_local_git(gbin)
-    test_godot_input_variety(gbin)
-    test_csharp_project(gbin)
-    test_zip_urls(args.skip_external, gbin)
-    test_godot_web_export(gbin, args.web_templates_dir)
-    if not args.skip_external:
-        print("\n=== GRUPPE 11 (optional, Netzwerk/GitHub): echtes öffentliches Repo via --repo OWNER/REPO ===", flush=True)
-        _run_2048_direct_clone_test()
-    else:
-        print("\n[SKIP] Externe GitHub-Netzwerk-Tests (--skip-external)")
+    selected = build_group_selection(args.groups)
 
-    if args.godot_demos_dir:
+    def sel(*groups: str) -> bool:
+        return any(g in selected for g in groups)
+
+    t0 = time.time()
+    if sel("1"):
+        test_units(gbin)
+    if sel("1b"):
+        test_v13_cli_flags()
+    if sel("2"):
+        test_godot_menu_game(gbin)
+    if sel("3"):
+        test_godot_broken(gbin)
+    if sel("4"):
+        test_godot_hang(gbin)
+    if sel("5"):
+        test_web_pixel_pilot()
+    if sel("6"):
+        test_autodiscover_and_local_git(gbin)
+    if sel("7"):
+        test_godot_input_variety(gbin)
+    if sel("8"):
+        test_csharp_project(gbin)
+    if sel("9"):
+        test_zip_urls(args.skip_external, gbin)
+    if sel("10"):
+        test_godot_web_export(gbin, args.web_templates_dir)
+    if sel("11"):
+        if not args.skip_external:
+            print("\n=== GRUPPE 11 (optional, Netzwerk/GitHub): echtes öffentliches Repo via --repo OWNER/REPO ===", flush=True)
+            _run_2048_direct_clone_test()
+        else:
+            print("\n[SKIP] Externe GitHub-Netzwerk-Tests (--skip-external)")
+
+    if args.godot_demos_dir and sel("12"):
         gd = Path(args.godot_demos_dir)
         print(f"\n=== GRUPPE 12 (extra): Offizielle Godot-Demos aus {gd} ===")
         for demo, extra in (("dodge_the_creeps", []), ("control_gallery", []), ("squash_the_creeps", [])):
@@ -849,7 +911,12 @@ def main() -> int:
     dt = round(time.time() - t0, 1)
     total = len(CHECKS_OK) + len(CHECKS_FAIL)
     print("\n" + "=" * 70)
-    print(f"ERGEBNIS: {len(CHECKS_OK)}/{total} Prüfungen OK ({dt}s Gesamtdauer)")
+    print(f"ERGEBNIS: {len(CHECKS_OK)}/{total} Prüfungen OK ({dt}s Gesamtdauer)"
+          + (f", {len(CHECKS_SKIP)} übersprungen" if CHECKS_SKIP else ""))
+    if CHECKS_SKIP:
+        print("Übersprungen (keine Fehler):")
+        for s in CHECKS_SKIP:
+            print("  -", s)
     if CHECKS_FAIL:
         print("Fehlgeschlagene Prüfungen:")
         for f in CHECKS_FAIL:

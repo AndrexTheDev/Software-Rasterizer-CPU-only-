@@ -1,0 +1,157 @@
+name: CI
+
+# Systematischer Test von Game Sight (see_game.py) auf einem echten Linux-Runner:
+# - Kern-Tests ohne Engine (stdlib unittest + Suite-Gruppen 1/1b)
+# - E2E Godot 4 auf CPU: Xvfb + Mesa llvmpipe + automatisch geladenes Godot 4.7.2
+# - E2E Web/HTML5: Playwright + Chromium (SwiftShader)
+# - E2E C#/.NET: Mono-Godot + dotnet build
+# Gruppe 10 (Godot-Web-Export) braucht ~1 GB offizielle Export-Templates und wird übersprungen.
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.workflow }}
+  cancel-in-progress: true
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONUNBUFFERED: "1"
+  # Der Runner hat kein Display -> alles läuft über Xvfb + Software-Rendering.
+  LIBGL_ALWAYS_SOFTWARE: "1"
+
+jobs:
+  lint-and-core:
+    name: "Lint + Kern-Tests (ohne Engine)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Abhängigkeiten
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ruff pillow
+      - name: Syntax/Compile
+        run: python -m compileall -q see_game.py tests
+      - name: "Ruff (E9 + F: echte Bugs wie undefinierte Namen)"
+        run: ruff check --select E9,F see_game.py tests
+      - name: Kern-Tests (unittest)
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+      - name: Suite-Gruppen 1 + 1b (Unit + CLI-Vertrag)
+        run: python tests/run_tests.py --groups core --skip-external
+
+  godot-e2e:
+    name: "E2E Godot: Menü/Klick, kaputte Szenen, Hang, Touch, Tastatur, ZIP"
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Systempakete für Xvfb + Mesa llvmpipe + Godot
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libgl1-mesa-dri libglu1-mesa libxcursor1 libxinerama1 libxrandr2 libxi6 \
+            libasound2t64 libpulse0 libfontconfig1 fonts-dejavu-core fonts-liberation unzip
+      - name: Python-Abhängigkeiten
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pillow
+      - name: Godot-Binary cachen
+        uses: actions/cache@v4
+        with:
+          path: /var/tmp/game_sight_work/godot_cache
+          key: godot-${{ runner.os }}-4.7.2
+      - name: Umgebungs-Health-Check
+        run: python see_game.py --check
+      - name: Suite-Gruppen Godot (2,3,4,6,7,9)
+        run: python tests/run_tests.py --groups godot --skip-external
+      - name: Screenshots/Logs als Artefakt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: godot-e2e-ergebnisse
+          path: |
+            /var/tmp/game_sight_test_out
+            /var/tmp/game_sight_work/*/logs
+          if-no-files-found: warn
+          retention-days: 7
+
+  web-e2e:
+    name: "E2E Web/HTML5: Playwright + Chromium, 404/JS-Fehler, --repo 2048"
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Python-Abhängigkeiten
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pillow playwright
+      - name: Chromium (SwiftShader) installieren
+        run: python -m playwright install --with-deps chromium
+      - name: Umgebungs-Health-Check
+        run: python see_game.py --check
+      - name: Suite-Gruppen Web (5, 11 inkl. echtem GitHub-Repo)
+        run: python tests/run_tests.py --groups web
+      - name: Artefakte
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-e2e-ergebnisse
+          path: /var/tmp/game_sight_test_out
+          if-no-files-found: warn
+          retention-days: 7
+
+  csharp-e2e:
+    name: "E2E C#/.NET: Mono-Godot + dotnet build auf Kopie"
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Systempakete
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libgl1-mesa-dri libglu1-mesa libxcursor1 libxinerama1 libxrandr2 libxi6 \
+            libasound2t64 libpulse0 libfontconfig1 fonts-dejavu-core fonts-liberation unzip
+      - name: Python-Abhängigkeiten
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pillow
+      - name: Caches (Mono-Godot + NuGet)
+        uses: actions/cache@v4
+        with:
+          path: |
+            /var/tmp/game_sight_work/godot_cache
+            /var/tmp/game_sight_work/nuget_cache
+          key: csharp-${{ runner.os }}-4.7.2
+      - name: Suite-Gruppe C# (8)
+        run: python tests/run_tests.py --groups csharp --skip-external
+      - name: Artefakte
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: csharp-e2e-ergebnisse
+          path: /var/tmp/game_sight_test_out
+          if-no-files-found: warn
+          retention-days: 7
