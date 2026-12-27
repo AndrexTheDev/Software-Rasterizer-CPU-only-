@@ -173,6 +173,20 @@ def safe_work_root(user_work_dir: Optional[str]) -> Path:
     return Path(tempfile.mkdtemp(prefix="game_sight_fb_"))
 
 
+def cleanup_run_dir(run_dir: Path, keep: bool = False) -> None:
+    """Räumt den Lauf-Ordner (isolierte Kopie) auf — außer --keep-work ist gesetzt.
+
+    Wird auch von --dry-run/--list-projects genutzt; diese Zweige kehrten vorher aus main()
+    zurück, ohne aufzuräumen -> pro Aufruf blieb eine komplette Projektkopie in /var/tmp liegen.
+    """
+    if keep:
+        return
+    try:
+        shutil.rmtree(run_dir, ignore_errors=True)
+    except Exception:
+        pass
+
+
 def make_isolated_env(work_base: Path, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     env = os.environ.copy()
     home = work_base / "isolated_home"
@@ -3691,36 +3705,39 @@ def run_list_projects(args: argparse.Namespace, work_base: Path) -> int:
         log(f"Fehler beim Quellen-Vorbereiten: {e}")
         return 2
 
-    godots = find_project_godots(iso, max_depth=7, extra_skip=[out_dir])
-    webs = find_web_roots(iso, max_depth=5, extra_skip=[out_dir])
+    try:
+        godots = find_project_godots(iso, max_depth=7, extra_skip=[out_dir])
+        webs = find_web_roots(iso, max_depth=5, extra_skip=[out_dir])
 
-    def show(p: Path) -> None:
-        try:
-            rel = str(p.relative_to(iso)) if p != iso else "."
-        except Exception:
-            rel = str(p)
-        hint = original_path_hint(rel, src_info)
-        print(f"  - {hint}")
-        if hint != rel:
-            print(f"      (in der isolierten Arbeitskopie: {p})")
+        def show(p: Path) -> None:
+            try:
+                rel = str(p.relative_to(iso)) if p != iso else "."
+            except Exception:
+                rel = str(p)
+            hint = original_path_hint(rel, src_info)
+            print(f"  - {hint}")
+            if hint != rel:
+                print(f"      (in der isolierten Arbeitskopie: {p})")
 
-    print("Gefundene Godot-Projekte (project.godot):")
-    if godots:
-        for g in godots:
-            show(g.parent)
-    else:
-        print("  (keine)")
-    print()
-    print("Gefundene Web-Projekte (index.html / package.json):")
-    if webs:
-        for w in webs:
-            show(w)
-    else:
-        print("  (keine)")
-    print()
-    print("Nutze --project <oben genannter Originalpfad> um ein spezifisches Projekt zu sichten, oder --engine godot/web.")
-    print("Hinweis: Pfade in der isolierten Arbeitskopie werden nach dem Lauf gelöscht — nutze immer die Originalpfade.")
-    return 0
+        print("Gefundene Godot-Projekte (project.godot):")
+        if godots:
+            for g in godots:
+                show(g.parent)
+        else:
+            print("  (keine)")
+        print()
+        print("Gefundene Web-Projekte (index.html / package.json):")
+        if webs:
+            for w in webs:
+                show(w)
+        else:
+            print("  (keine)")
+        print()
+        print("Nutze --project <oben genannter Originalpfad> um ein spezifisches Projekt zu sichten, oder --engine godot/web.")
+        print("Hinweis: Pfade in der isolierten Arbeitskopie werden nach dem Lauf gelöscht — nutze immer die Originalpfade.")
+        return 0
+    finally:
+        cleanup_run_dir(run_dir, getattr(args, "keep_work", False))
 
 
 def run_dry_run(args: argparse.Namespace, work_base: Path, out_dir: Path) -> int:
@@ -3737,113 +3754,116 @@ def run_dry_run(args: argparse.Namespace, work_base: Path, out_dir: Path) -> int
         print(f"[GameSight] DRY-RUN FEHLGESCHLAGEN: {e}")
         return 2
 
-    # Engine-Erkennung (wie im Hauptlauf, aber ohne Inspektions-Lauf)
-    chosen_engine = args.engine
-    if chosen_engine == "auto":
-        if (iso / "project.godot").exists():
-            chosen_engine = "godot"
-        else:
-            subs_g = find_project_godots(iso, max_depth=3, extra_skip=[out_dir])
-            idx_p, _ = find_web_entry_in_copy(iso)
-            if subs_g and not idx_p:
+    try:
+        # Engine-Erkennung (wie im Hauptlauf, aber ohne Inspektions-Lauf)
+        chosen_engine = args.engine
+        if chosen_engine == "auto":
+            if (iso / "project.godot").exists():
                 chosen_engine = "godot"
-            elif subs_g and (iso / "project.godot").exists():
-                chosen_engine = "godot"
-            elif idx_p:
-                chosen_engine = "web"
-            elif (iso / "package.json").exists():
-                chosen_engine = "web"
             else:
-                deep_g = find_project_godots(iso, max_depth=7, extra_skip=[out_dir])
-                chosen_engine = "godot" if deep_g else "web"
-    args.engine = chosen_engine
-    log(f"Erkannter Modus: {chosen_engine}.")
+                subs_g = find_project_godots(iso, max_depth=3, extra_skip=[out_dir])
+                idx_p, _ = find_web_entry_in_copy(iso)
+                if subs_g and not idx_p:
+                    chosen_engine = "godot"
+                elif subs_g and (iso / "project.godot").exists():
+                    chosen_engine = "godot"
+                elif idx_p:
+                    chosen_engine = "web"
+                elif (iso / "package.json").exists():
+                    chosen_engine = "web"
+                else:
+                    deep_g = find_project_godots(iso, max_depth=7, extra_skip=[out_dir])
+                    chosen_engine = "godot" if deep_g else "web"
+        args.engine = chosen_engine
+        log(f"Erkannter Modus: {chosen_engine}.")
 
-    # Start-Check (ohne Screenshots)
-    if chosen_engine == "godot":
-        godot_iso = iso
-        if not (godot_iso / "project.godot").exists():
-            gs = find_project_godots(iso, max_depth=6, extra_skip=[out_dir])
-            if not gs:
-                problems.append("project.godot nicht gefunden")
-                print("[GameSight] DRY-RUN: KEIN Godot-Projekt gefunden.")
+        # Start-Check (ohne Screenshots)
+        if chosen_engine == "godot":
+            godot_iso = iso
+            if not (godot_iso / "project.godot").exists():
+                gs = find_project_godots(iso, max_depth=6, extra_skip=[out_dir])
+                if not gs:
+                    problems.append("project.godot nicht gefunden")
+                    print("[GameSight] DRY-RUN: KEIN Godot-Projekt gefunden.")
+                else:
+                    godot_iso = gs[0].parent
+                    log(f"Godot-Projektordner in Kopie: {godot_iso}")
+                    print("[GameSight] DRY-RUN: Godot-Projekt erkannt.")
             else:
-                godot_iso = gs[0].parent
-                log(f"Godot-Projektordner in Kopie: {godot_iso}")
                 print("[GameSight] DRY-RUN: Godot-Projekt erkannt.")
         else:
-            print("[GameSight] DRY-RUN: Godot-Projekt erkannt.")
-    else:
-        idx_p, _ = find_web_entry_in_copy(iso)
-        if idx_p:
-            print("[GameSight] DRY-RUN: Web-Projekt erkannt (Einstiegspunkt gefunden).")
-        else:
-            problems.append("Web-Einstiegspunkt (index.html / package.json) nicht gefunden")
-            print("[GameSight] DRY-RUN: Web-Modus, aber Einstiegspunkt nicht sicher gefunden.")
-
-    # Render-Voraussetzungen der Umgebung prüfen — sonst ist "Start ist möglich" eine falsche Zusage:
-    hints: List[str] = []
-    if chosen_engine == "godot":
-        if not shutil.which("xvfb-run") and not os.environ.get("DISPLAY"):
-            problems.append(
-                "Kein 'xvfb-run'/Xvfb und kein DISPLAY gefunden — Godot kann ohne virtuellen Bildschirm keine echten Pixel rendern "
-                "(Installation: apt-get install xvfb)."
-            )
-        if getattr(args, "godot_bin", None) and not Path(args.godot_bin).expanduser().exists():
-            problems.append(f"--godot-bin zeigt auf eine nicht vorhandene Datei: {args.godot_bin}")
-        has_godot = bool(getattr(args, "godot_bin", None) and Path(args.godot_bin).expanduser().exists()) \
-            or bool(os.environ.get("GODOT_BIN")) or bool(shutil.which("godot")) or bool(shutil.which("godot4"))
-        if not has_godot:
-            try:
-                cached = [p for p in (work_base / "godot_cache").glob("*/**/Godot_v*") if p.is_file()]
-            except Exception:
-                cached = []
-            if cached:
-                hints.append(f"Godot-Binary im Cache gefunden: {cached[0]}")
+            idx_p, _ = find_web_entry_in_copy(iso)
+            if idx_p:
+                print("[GameSight] DRY-RUN: Web-Projekt erkannt (Einstiegspunkt gefunden).")
             else:
-                hints.append("Godot-Binary ist lokal nicht vorhanden — beim echten Lauf lädt Game Sight sie automatisch von GitHub (Netz nötig).")
-    else:
-        chrome_bin = ""
-        try:
-            chrome_bin = find_chromium_binary(getattr(args, "chrome", "") or None)
-        except Exception:
-            chrome_bin = ""
-        pw_found = False
-        try:
-            import importlib.util as _ilu
-            pw_found = _ilu.find_spec("playwright") is not None
-        except Exception:
-            pw_found = False
-        if not chrome_bin and not pw_found:
-            problems.append(
-                "Kein Browser verfügbar (Python-Paket 'playwright' fehlt UND kein Chromium/Chrome-Binary) — "
-                "der Web-Modus kann so keine Screenshots erzeugen."
-            )
-        elif chrome_bin:
-            hints.append(f"Browser für Web-Modus: {chrome_bin}")
+                problems.append("Web-Einstiegspunkt (index.html / package.json) nicht gefunden")
+                print("[GameSight] DRY-RUN: Web-Modus, aber Einstiegspunkt nicht sicher gefunden.")
 
-    for h in hints:
-        log(f"Hinweis: {h}")
-
-    if args.json_summary:
-        payload = {
-            "version": VERSION,
-            "mode": "dry-run",
-            "engine": args.engine,
-            "out_dir": str(out_dir),
-            "problems_count": len(problems),
-            "problems": problems,
-            "hints": hints,
-        }
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
-    else:
-        print("-" * 78)
-        if problems:
-            print("[GameSight] DRY-RUN: Probleme gefunden — siehe oben.")
+        # Render-Voraussetzungen der Umgebung prüfen — sonst ist "Start ist möglich" eine falsche Zusage:
+        hints: List[str] = []
+        if chosen_engine == "godot":
+            if not shutil.which("xvfb-run") and not os.environ.get("DISPLAY"):
+                problems.append(
+                    "Kein 'xvfb-run'/Xvfb und kein DISPLAY gefunden — Godot kann ohne virtuellen Bildschirm keine echten Pixel rendern "
+                    "(Installation: apt-get install xvfb)."
+                )
+            if getattr(args, "godot_bin", None) and not Path(args.godot_bin).expanduser().exists():
+                problems.append(f"--godot-bin zeigt auf eine nicht vorhandene Datei: {args.godot_bin}")
+            has_godot = bool(getattr(args, "godot_bin", None) and Path(args.godot_bin).expanduser().exists()) \
+                or bool(os.environ.get("GODOT_BIN")) or bool(shutil.which("godot")) or bool(shutil.which("godot4"))
+            if not has_godot:
+                try:
+                    cached = [p for p in (work_base / "godot_cache").glob("*/**/Godot_v*") if p.is_file()]
+                except Exception:
+                    cached = []
+                if cached:
+                    hints.append(f"Godot-Binary im Cache gefunden: {cached[0]}")
+                else:
+                    hints.append("Godot-Binary ist lokal nicht vorhanden — beim echten Lauf lädt Game Sight sie automatisch von GitHub (Netz nötig).")
         else:
-            print("[GameSight] DRY-RUN: Projektstart ist möglich. Starte den vollen Lauf ohne --dry-run.")
-        print("-" * 78)
-    return 0 if not problems else 1
+            chrome_bin = ""
+            try:
+                chrome_bin = find_chromium_binary(getattr(args, "chrome", "") or None)
+            except Exception:
+                chrome_bin = ""
+            pw_found = False
+            try:
+                import importlib.util as _ilu
+                pw_found = _ilu.find_spec("playwright") is not None
+            except Exception:
+                pw_found = False
+            if not chrome_bin and not pw_found:
+                problems.append(
+                    "Kein Browser verfügbar (Python-Paket 'playwright' fehlt UND kein Chromium/Chrome-Binary) — "
+                    "der Web-Modus kann so keine Screenshots erzeugen."
+                )
+            elif chrome_bin:
+                hints.append(f"Browser für Web-Modus: {chrome_bin}")
+
+        for h in hints:
+            log(f"Hinweis: {h}")
+
+        if args.json_summary:
+            payload = {
+                "version": VERSION,
+                "mode": "dry-run",
+                "engine": args.engine,
+                "out_dir": str(out_dir),
+                "problems_count": len(problems),
+                "problems": problems,
+                "hints": hints,
+            }
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print("-" * 78)
+            if problems:
+                print("[GameSight] DRY-RUN: Probleme gefunden — siehe oben.")
+            else:
+                print("[GameSight] DRY-RUN: Projektstart ist möglich. Starte den vollen Lauf ohne --dry-run.")
+            print("-" * 78)
+        return 0 if not problems else 1
+    finally:
+        cleanup_run_dir(run_dir, getattr(args, "keep_work", False))
 
 
 def print_agent_guide(out_dir: Path, summary: Dict[str, Any]) -> None:
@@ -4001,11 +4021,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         log(f"Notfall-Bericht geschrieben: {out_dir / 'BERICHT_FUER_AGENTEN.md'}")
         return 2
     finally:
-        if not args.keep_work and run_dir.exists():
-            try:
-                shutil.rmtree(run_dir, ignore_errors=True)
-            except Exception:
-                pass
+        cleanup_run_dir(run_dir, args.keep_work)
 
 
 if __name__ == "__main__":

@@ -264,6 +264,33 @@ class TestOriginalPathHint(unittest.TestCase):
         self.assertIn("paket", hint)
 
 
+class TestTempCleanup(TmpMixin, unittest.TestCase):
+    """Regression: --dry-run/--list-projects ließen jeweils eine komplette Projektkopie in /var/tmp liegen."""
+
+    def _proj(self) -> Path:
+        proj = self.tmp / "proj"
+        proj.mkdir()
+        (proj / "project.godot").write_text('[application]\nconfig/name="Cleanup"\nrun/main_scene="res://main.tscn"\n')
+        (proj / "main.tscn").write_text("[gd_scene format=3]\n\n[node name=\"Main\" type=\"Node2D\"]\n")
+        return proj
+
+    def test_no_run_dir_left_behind(self):
+        proj = self._proj()
+        work = self.tmp / "work"
+        for extra in (["--dry-run"], ["--list-projects"]):
+            subprocess.run([sys.executable, str(SCRIPT), "--project", str(proj), "--work-dir", str(work), *extra],
+                           capture_output=True, text=True, timeout=180, check=False)
+            leftovers = sorted(p.name for p in work.glob("run_*"))
+            self.assertEqual(leftovers, [], f"{extra} hinterlässt Lauf-Ordner: {leftovers}")
+
+    def test_keep_work_keeps_run_dir(self):
+        proj = self._proj()
+        work = self.tmp / "work2"
+        subprocess.run([sys.executable, str(SCRIPT), "--project", str(proj), "--work-dir", str(work),
+                        "--dry-run", "--keep-work"], capture_output=True, text=True, timeout=180, check=False)
+        self.assertTrue(list(work.glob("run_*")), "--keep-work muss den Lauf-Ordner behalten")
+
+
 class TestCliContract(unittest.TestCase):
     """CLI-Vertrag, der ohne Engine/Browser in Sekunden prüfbar ist."""
 

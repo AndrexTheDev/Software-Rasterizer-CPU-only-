@@ -85,7 +85,7 @@ Das ist ideal, wenn **alle zukünftigen Agent-Sessions auf diesem Repo** Game Si
 
 Im Ordner `repo_templates/` liegen fertige Vorlagen. Die **eine Pflichtdatei** ist nur:
 
-- **`see_game.py`** — komplett eigenständig (rund 179 KB reiner Python-Quelltext, braucht Pflichtseitig nur die Python-Standardbibliothek; `Pillow` ist schön zum Zusammenbauen der Jpg-Kontaktblätter, aber Game Sight hat einen getesteten Fallback ohne Pillow!).
+- **`see_game.py`** — komplett eigenständig (rund 195 KB reiner Python-Quelltext, braucht Pflichtseitig nur die Python-Standardbibliothek; `Pillow` ist schön zum Zusammenbauen der Jpg-Kontaktblätter, aber Game Sight hat einen getesteten Fallback ohne Pillow!).
 
 **Empfohlener Ordner im Repo:** `tools/game-sight/` (so liegt keine Fremddatei mitten in deinem `src/` oder neben `project.godot`).
 
@@ -326,7 +326,7 @@ python3 see_game.py --project . --json-summary --guide
 
 ## Testsuite selbst ausführen
 
-Im Paket liegt eine vollständige, reproduzierbare Suite (`tests/run_tests.py` + ausschließlich textbasierte Test-Fixtures unter MIT, `tests/fixtures/LICENSE.txt`), die jedes Original-Fixture per SHA-256 und `.godot`-Freiheit auf Unverändertheit kontrolliert:
+Im Paket liegt eine vollständige, reproduzierbare Suite (`tests/run_tests.py` + ausschließlich textbasierte Test-Fixtures unter MIT, siehe `tests/fixtures/fixtures_README.txt`), die jedes Original-Fixture per SHA-256 und `.godot`-Freiheit auf Unverändertheit kontrolliert:
 
 ```bash
 python3 tests/run_tests.py                                   # Offline-Kern ohne GitHub-Netzwerktests:
@@ -335,7 +335,36 @@ python3 tests/run_tests.py --skip-external --godot-bin /pfad/zu/godot
 python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web-templates-dir /pfad/zu/export_templates/4.7.2.stable
 ```
 - Gruppe 8 (C#) braucht einmal .NET SDK und eine Mono-Godot-Build (wählt/baut Game Sight selbst, falls nicht per `--no-dotnet-install` verboten).
+- Einzelne Gruppen auswählen (schneller, CI-freundlich): `python3 tests/run_tests.py --groups 2,3,7` oder Aliase `core`, `godot`, `web`, `csharp`, `export`.
+- Zusätzliche Schnelltests ohne Engine: `python3 -m unittest discover -s tests -p "test_core.py" -v`
+- Härtetests auf einem echten Linux-Runner (kaputte/grenzwertige Projekte): `python3 tests/test_edge_godot.py -v` (braucht Xvfb) bzw. `python3 tests/test_edge_web.py -v` (braucht Playwright + Chromium).
 - Gruppe 10 exportiert ein reines Text-Fixture live zu einem Godot-HTML5-Web-Build und testet den Klick im Canvas. Dafür braucht sie offizielle Web-Export-Templates (`web_nothreads_release.zip`, ~10 MB — über `--web-templates-dir` oder Umgebungsvariable `GODOT_EXPORT_TEMPLATES_DIR` angeben; ohne diese Templates wird dieser Block sauber als `[SKIP]` markiert statt falsche Grün-Meldungen auszugeben).
+
+## Automatisierte Tests in GitHub Actions (CI)
+
+`.github/workflows/ci.yml` prüft jede Änderung auf einem echten Ubuntu-Runner (dort sind Xvfb, Mesa llvmpipe, Godot, Chromium und .NET verfügbar):
+
+| Job | Inhalt |
+|---|---|
+| `lint-and-core` | `compileall`, `ruff --select E9,F`, `unittest`-Kern-Tests, Suite-Gruppen 1 + 1b (ohne Engine) |
+| `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
+| `web-e2e` | Suite-Gruppen 5 + 11 + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
+| `csharp-e2e` | Suite-Gruppe 8 (Mono-Godot + `dotnet build` auf der Kopie) |
+
+Die Ergebnisse werden über `tests/ci_annotate.py` als **Check-Run-Annotation** veröffentlicht. Das ist Absicht: CI-Rohlogs und Artifacts liegen bei GitHub auf Azure-Blob-Storage, das eine Agenten-Sandbox mit Netzwerk-Allowlist (nur `github.com`/`api.github.com`) nicht erreicht. Annotationen sind dagegen per API lesbar:
+
+```bash
+gh api /repos/OWNER/REPO/check-runs/<job-id>/annotations --jq '.[].message'
+```
+
+### Exit-Codes von `see_game.py`
+
+| Code | Bedeutung |
+|---|---|
+| `0` | Lauf erfolgreich, mindestens ein echter Screenshot erzeugt |
+| `1` | `--dry-run`: Projekt erkannt, aber Start nicht möglich (z. B. fehlendes Xvfb/Browser) |
+| `2` | Abbruch mit Notfall-Bericht (`BERICHT_FUER_AGENTEN.md` wird trotzdem geschrieben) |
+| `3` | Lauf beendet sich regulär, aber **0 Screenshots** — z. B. kein Browser installiert oder Spiel liefert keine Frames. Gilt bewusst als Fehler, damit Agenten/CI nicht fälschlich „alles ok“ annehmen |
 
 ## Lizenz & Drittkomponenten
 
