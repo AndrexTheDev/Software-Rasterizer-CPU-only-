@@ -17,7 +17,7 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 |---|---|---|
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
-| Grüne Prüfungen in CI | – | ✅ **113 Prüfungen, 4/4 Jobs grün** |
+| Grüne Prüfungen in CI | – | ✅ **143 Prüfungen, 4/4 Jobs grün** (Lauf 52176601474) |
 | Echte Defekte gefunden | – | **13 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
 
@@ -200,6 +200,7 @@ Nicht getestet (und daher nicht bewertet):
 ## 8. Änderungen in diesem Branch (Commits)
 
 ```
+68f5c0d v1.4.0: N1–N9 geschlossen (+ Restordner-Aufräumen, schärferer --check), 67 Kern-Tests, Suite-Skips, Doku
 2ebd820 Härtung: ANSI-Codes im Log, ZIP-Größenlimits, SIGINT räumt Kindprozesse auf; Fixture-Lizenz; Tests
 8dc2233 Fix: --dry-run/--list-projects ließen Projektkopien in /var/tmp liegen (+Regressionstests); README: CI, Exit-Codes
 f53f6f8 Fix: Nur-Lese-Quellprojekte brachen die Arbeitskopie (rc=2) — Kopie wird jetzt beschreibbar gemacht
@@ -209,6 +210,15 @@ b50ca35 CI: Suite-Ausgabe als Annotation veröffentlichen (tests/ci_annotate.py)
 6d8c6ac CI: Testergebnisse als Annotation/Step-Summary, Lint-Findings (E9/F) bereinigt
 179626b QA: Testsuite lauffähig machen (Fixtures rekonstruiert), echte Bugs fixen, CI mit Xvfb/Godot/Chromium
 ```
+
+**CI-Nachweis v1.4.0** (`68f5c0d`, Lauf `52176601474`, 4/4 Jobs grün):
+
+| Job | Ergebnis |
+|---|---|
+| `lint-and-core` | **67** `unittest`-Kern-Tests OK, Suite-Gruppen 1+1b **14/14**, ruff E9/F sauber |
+| `godot-e2e` | Suite **29/29**, Härtetests **13/13** |
+| `web-e2e` | Suite **8/8**, Härtetests **6/6** |
+| `csharp-e2e` | Suite **6/6** |
 
 **Neue/geänderte Dateien:** `.github/workflows/ci.yml`, `.gitignore`, `tests/run_tests.py` (aus Root verschoben + gefixt), `tests/fixtures/**` (8 Fixtures rekonstruiert), `tests/test_core.py`, `tests/test_edge_godot.py`, `tests/test_edge_web.py`, `tests/ci_annotate.py`, `see_game.py`, `README.md`.
 
