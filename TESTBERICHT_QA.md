@@ -19,7 +19,7 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 |---|---|---|
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
-| Grüne Prüfungen in CI | – | ✅ **159 Prüfungen, 4/4 Jobs grün** (v1.4.1, Lauf 52178656491) |
+| Grüne Prüfungen in CI | – | ✅ **173 Prüfungen, 4/4 Jobs grün** (v1.4.1, Lauf 52179373660) |
 | Echte Defekte gefunden | – | **13 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
 | Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **97** (v1.4.1) |
@@ -216,6 +216,9 @@ Nicht getestet (und daher nicht bewertet):
 ## 8. Änderungen in diesem Branch (Commits)
 
 ```
+381f62a v1.4.1: Erkennungs-/Guide-/Redaktions-Tests, toleranter Frame-Parser (97 Kern-Tests)
+faecd7c v1.4.1: Ablage aufgeräumt (repo_templates/, examples/, Fixture-Herkunft), frisches Testprotokoll
+470f6df v1.4.1: atomare Berichte, Markdown-sichere Überschriften, Plattform-Kill + Hinweis, CHANGELOG, JSON-Vertrag
 68f5c0d v1.4.0: N1–N9 geschlossen (+ Restordner-Aufräumen, schärferer --check), 67 Kern-Tests, Suite-Skips, Doku
 2ebd820 Härtung: ANSI-Codes im Log, ZIP-Größenlimits, SIGINT räumt Kindprozesse auf; Fixture-Lizenz; Tests
 8dc2233 Fix: --dry-run/--list-projects ließen Projektkopien in /var/tmp liegen (+Regressionstests); README: CI, Exit-Codes
@@ -227,16 +230,16 @@ b50ca35 CI: Suite-Ausgabe als Annotation veröffentlichen (tests/ci_annotate.py)
 179626b QA: Testsuite lauffähig machen (Fixtures rekonstruiert), echte Bugs fixen, CI mit Xvfb/Godot/Chromium
 ```
 
-**CI-Nachweis v1.4.1** (`470f6df`, Lauf `52178656491`, 4/4 Jobs grün):
+**CI-Nachweis v1.4.1** (`381f62a`, Lauf `52179373660`, 4/4 Jobs grün):
 
 | Job | Ergebnis |
 |---|---|
-| `lint-and-core` | **83** `unittest`-Kern-Tests OK, Suite-Gruppen 1+1b **14/14**, ruff E9/F sauber |
+| `lint-and-core` | **97** `unittest`-Kern-Tests OK, Suite-Gruppen 1+1b **14/14**, ruff E9/F sauber |
 | `godot-e2e` | Suite **29/29**, Härtetests **13/13** |
 | `web-e2e` | Suite **8/8**, Härtetests **6/6** |
 | `csharp-e2e` | Suite **6/6** |
 
-Summe: **159 Prüfungen grün** (v1.4.0 kam auf 143 — die Differenz sind die 16 neuen Kern-Tests).
+Summe: **173 Prüfungen grün** (v1.4.0 kam auf 143 — die Differenz sind die 30 neuen Kern-Tests).
 
 **Neue/geänderte Dateien:** `.github/workflows/ci.yml`, `.gitignore`, `tests/run_tests.py` (aus Root verschoben + gefixt), `tests/fixtures/**` (8 Fixtures rekonstruiert), `tests/test_core.py`, `tests/test_edge_godot.py`, `tests/test_edge_web.py`, `tests/ci_annotate.py`, `see_game.py`, `README.md`.
 
