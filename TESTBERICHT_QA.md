@@ -44,7 +44,9 @@ Nicht möglich: echte Godot-/Browser-Renderings (Sandbox hat **kein** Xvfb, **ke
 
 Letzter grüner Lauf: **run 52175422297** (Commit `2ebd820`) — https://github.com/AndrexTheDev/Software-Rasterizer-CPU-only-/actions/runs/52175422297
 
-### 2.3 Ergebniszahlen (letzter Lauf, alles grün)
+### 2.3 Ergebniszahlen des QA-Laufs (Commit `2ebd820`, alles grün)
+
+> Nach der Finalisierung auf v1.4.0 (`68f5c0d`) sind es **143 Prüfungen** — Aufschlüsselung in Abschnitt 8.
 
 | Block | Prüfungen |
 |---|---|
