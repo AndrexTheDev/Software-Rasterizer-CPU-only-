@@ -1,0 +1,12 @@
+Bitte benutze das im Repo liegende Werkzeug "Game Sight" (in tools/game-sight/see_game.py), um mein Spiel wirklich zu sehen.
+
+Führe in der Sandbox aus:
+python3 tools/game-sight/see_game.py --project . --out /home/user/game_sight_out
+(Falls dein Godot-Projekt bzw. deine index.html in einem Unterordner liegt, setze --project <pfad> — oder lass --project weg für Auto-Erkennung.)
+
+Danach:
+1. Lies /home/user/game_sight_out/BERICHT_FUER_AGENTEN.md.
+2. Lade die dort genannten Kontaktblatt-Dateien (*.jpg bzw. *.png) mit deinem Tool "read_file" in deinen eigenen Kontext! Nur read_file zeigt DIR die Bildpixel; present_file zeigt sie nur mir (Menschen).
+3. Beschreibe mir ehrlich mit Kachel-Nummern, was du siehst und welche Fehler auftauchen. Falls read_file dir keine Bilder in den Kontext lädt, behaupte nicht, du hättest gesehen — sag es offen.
+4. Öffne mir mit present_file die Datei /home/user/game_sight_out/galerie.html.
+5. Erledige das in dieser Session, BEVOR du einen Pull Request erstellst bzw. bevor irgendein PR gemerged oder geschlossen wird.

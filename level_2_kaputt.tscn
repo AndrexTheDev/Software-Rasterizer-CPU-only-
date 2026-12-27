@@ -1,0 +1,11 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://level_2_kaputt.gd" id="1_bad"]
+[ext_resource type="Texture2D" path="res://art/diese_textur_gibt_es_nicht.png" id="2_missing"]
+
+[node name="Level2Broken" type="Node2D"]
+script = ExtResource("1_bad")
+
+[node name="BrokenSprite" type="Sprite2D" parent="."]
+texture = ExtResource("2_missing")
+position = Vector2(200, 200)

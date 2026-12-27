@@ -1,0 +1,3 @@
+# Game Sight: lokale Ausgaben der Bildprüfung nicht ins Git-Repo committen
+game_sight_out/
+tools/game-sight/game_sight_out/

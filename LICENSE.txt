@@ -1,0 +1,10 @@
+Alle Test-Fixtures in diesem Ordner (tests/fixtures/**) sind eigens für Game Sight geschrieben worden
+(keine fremden Spiele oder Assets), enthalten ausschließlich Textdateien und stehen unter der MIT-Lizenz:
+SPDX-License-Identifier: MIT — Copyright (c) 2026 Game Sight contributors.
+
+Externe Live-Tests in RESEARCH.md wurden zusätzlich mit den offiziellen MIT-lizenzierten Godot-Demos
+('Dodge the Creeps', 'Squash the Creeps', 'Platformer 3D', 'Control Gallery', Tag 4.7-6ad6167,
+https://github.com/godotengine/godot-demo-projects, Copyright Godot Engine contributors) sowie dem
+MIT-lizenzierten Browser-Spiel 2048 (Copyright (c) 2014 Gabriele Cirulli,
+https://github.com/gabrielecirulli/2048) durchgeführt — diese Downloads liegen NICHT im Paket, werden nur
+bei Bedarf aus dem Internet geholt (Befehle stehen in tests/run_tests.py bzw. RESEARCH.md).

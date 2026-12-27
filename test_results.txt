@@ -1,0 +1,92 @@
+Game Sight Test-Suite — Skript: /home/user/game-sight/see_game.py
+Lokal genutztes Godot-Binary für Tempo: Automatik (Game Sight lädt selbst passende Version)
+Temporäre Testbilder landen in: /var/tmp/game_sight_test_out (auf Festplatte)
+
+=== GRUPPE 1: Unit-Tests ===
+  [OK] Autoload-Injektion hängt an bestehende [autoload]-Sektion an, doppelt nie (MusicPlayer bleibt erhalten)
+  [OK] Autoload-Injektion legt sauber eine neue [autoload]-Sektion an, wenn keine existiert
+  [OK] Log-Parser ordnet SCRIPT ERROR + Zeile (res://...gd:42) der richtigen Szene zu und filtert Exit-Rauschen aus Fehlern
+  [OK] Auflösungs-Automatik behält Seitenverhältnis (480x720 bleibt Portrait, 4K wird proportional verkleinert)
+  [OK] Zip-Slip-Schutz verweigert ZIPs mit '../../'-Pfaden
+  [OK] Szenen-Stichprobe priorisiert Level/Menüs vor einzelnen Objekt-Prefabs (player, bullet)
+  [SKIP] Godot-Sheet-Fallback ohne lokales Binary (kein --godot-bin und kein Cache gefunden)
+
+=== GRUPPE 1b: v1.3.0-Befehle (--dry-run / --json-check) ===
+  [OK] v1.3.0: --version gibt Version 1.3.0 aus
+  [OK] v1.3.0: --check --json-check liefert Machine-Readable JSON (all_ok + components mit name/ok/info)
+  [OK] v1.3.0: --dry-run an Godot-Fixture → rc=0, JSON dry-run/engine godot/problems 0, KEINE Screenshots
+  [OK] v1.3.0: --dry-run an Web-Fixture → rc=0, Engine web erkannt, problems 0
+  [OK] v1.3.0: --dry-run bei fehlendem Pfad schlägt sauber mit Fehler fehl (rc != 0)
+  [OK] v1.3.0: Bundle-see_game.py in GAME_SIGHT_CHAT.md == Quelldatei (SHA-256 identisch)
+
+=== GRUPPE 2: E2E godot_menu_game (Startmenü -> Klick auf START -> Level 1 läuft!) ===
+  [OK] CLI Exit-Code 0 und BERICHT_FUER_AGENTEN.md geschrieben
+  [OK] Mindestens 5 echte Screenshots erzeugt (erhalten: 6)
+  [OK] Mindestens 1 Kontaktblatt-Datei existiert und ist >8 KB groß
+  [OK] Simulierter Mausklick auf 'SPIEL STARTEN' hat die Szene wirklich von main_menu.tscn nach level_one.tscn gebracht (aktive Szene + Label im Bild)!
+  [OK] Szenen-Stichprobe hat Zusatzszene shop.tscn sauber gerendert
+  [OK] Bericht enthält klare Anweisung: read_file zum Selbersehen vs. present_file für den Menschen
+  [OK] godot_menu_game: Original-Quellordner ist garantiert unverändert (kein .godot, gleiche Datei-Hashes)
+
+=== GRUPPE 3: E2E godot_broken (Runtime-ScriptError, ParseError, fehlende Textur, 3D ohne Kamera) ===
+  [OK] Game Sight bricht bei kaputtem Spiel nicht ab (rc=0, Bericht liegt bereit)
+  [OK] Runtime-SCRIPT ERROR (Aufruf auf null-Objekt in main.gd) wurde im Bericht gefunden
+  [OK] Parse Error aus level_2_kaputt.gd wird im Bericht als Parse-Fehler erkannt
+  [OK] Stichprobe erfasst den Status der kaputten Szene level_2_kaputt.tscn in der Szenen-Tabelle
+  [OK] 3D-Szene ohne eigene Kamera ('welt_ohne_kamera.tscn') rendert sichtbare Geometrie (durch Game-Sight-Übersichtskamera, im Bericht transparent vermerkt)!
+  [OK] Fehlende Texture-Datei (res://art/diese_textur_gibt_es_nicht.png) erscheint in den gefundenen Problemen des Berichts
+  [OK] godot_broken: Original-Quellordner ist garantiert unverändert (kein .godot, gleiche Datei-Hashes)
+
+=== GRUPPE 4: E2E godot_hang (Endlosschleife bei Frame 6 -> Timeout muss frühe Bilder retten) ===
+  [OK] Hängendes Spiel wird durch Timeout zuverlässig beendet (Exit-Code 0 für Bericht, Laufzeit 13.1s < 45s)
+  [OK] Obwohl das Spiel ab Frame 6 in einer Endlosschleife hängt, wurden die 2 frühen Screenshots (F2, F4) GERETTET und ein Kontaktblatt gebaut!
+  [OK] Nach dem Timeout laufen keine verwaisten Godot/Xvfb-Prozesse der Arbeitskopie weiter (Prozessgruppe gekillt)
+  [OK] godot_hang: Original-Quellordner ist garantiert unverändert (kein .godot, gleiche Datei-Hashes)
+
+=== GRUPPE 5: E2E web_pixel_pilot (HTML5 Canvas, Klick auf Start, 404, console.error) ===
+  [OK] Web-Modus liefert rc=0 und Bericht
+  [OK] Mindestens 3 Web-Screenshots erstellt (3)
+  [OK] Browser-Backend aktiv: Playwright (Python) + Chromium (SwiftShader WebGL)
+  [OK] Simulierter Klick auf den 'Spiel starten'-Button hat das Menü-Overlay ausgeblendet (DOM innerText geprüft)
+      (Gemessene Bildänderung zwischen Menü und laufendem Spiel: 4.36%)
+  [OK] Bildvergleich bestätigt: Vorher/Nachher-Screenshots zeigen real unterschiedliche Frames (nicht nur statische Platzhalter)
+  [OK] Browser-Fehler-Erkennung fängt sowohl HTTP 404 (nicht_da_banner.png) als auch console.error (GameSightTestMarker)!
+  [OK] web_pixel_pilot: Original-Quellordner ist garantiert unverändert (kein .godot, gleiche Datei-Hashes)
+
+=== GRUPPE 6: Auto-Erkennung ohne Parameter + lokales Git (--repo mit Unterordner & --ref) ===
+  [OK] Ohne --project findet Game Sight das Spiel im Arbeitsverzeichnis selbstständig (auto_discovered) und startet es sauber
+  [OK] Auto-Discovery-Spiel: Original-Quellordner ist garantiert unverändert (kein .godot, gleiche Datei-Hashes)
+  [OK] Test-Git-Repository lokal initialisiert
+  [OK] --repo (git clone) mit --project Unterordner + --ref Branch funktioniert und meldet das zweite Projekt im Repo im Bericht!
+  [OK] Auch im geklonten Repo-Original werden keine .godot-Ordner geschrieben
+
+=== GRUPPE 7: Godot Eingabevielfalt (TouchScreenButton ohne BaseButton & reines Tastatur-Menü) ===
+  [OK] TouchScreenButton-Menü wird per InputEventScreenTouch bedient und startet Level 1 (beim alten Maus-only-Ansatz nicht möglich!)
+  [OK] Bericht beschreibt ehrlich, dass TouchScreenButton per ScreenTouch (nicht MouseButton) bedient wurde
+  [OK] TouchScreenButton-Fixture: Original-Quellordner ist garantiert unverändert (kein .godot, gleiche Datei-Hashes)
+  [OK] Tastatur-only Spiel ohne Buttons startet nach Maus-Klick ohne Reaktion automatisch per Leertaste (Space) ins Level 1!
+  [OK] Tastatur-Menü-Fixture: Original-Quellordner ist garantiert unverändert (kein .godot, gleiche Datei-Hashes)
+
+=== GRUPPE 8: C#/.NET Projekt OHNE .csproj im Original und mit anderem Projektnamen ===
+  [OK] Ausgangslage des C#-Fixtures korrekt: Original enthält Main.cs, aber bewusst KEINE .csproj-Datei
+  [OK] C#-Projekt ohne eigene .csproj: Game Sight legt auf Kopie .csproj an, baut mit dotnet build (rc=0) und DLL existiert für Godot
+  [OK] Für C# wurde die Mono/.NET-Build genutzt (nicht nur die Standard-Binary): Godot_v4.7.2-stable_mono_linux.x86_64
+  [OK] Mono-Godot lädt C#-Assembly (trotz abweichendem [dotnet] assembly_name auf der Kopie) und Button-Klick startet C#-Mission!
+  [OK] Keine Fehl-Binary-Warnung; auch die von Game Sight ergänzte Ersatz-.csproj landete NUR auf der Kopie, nicht im Original
+  [OK] C#-Fixture (Text-Original): Original-Quellordner ist garantiert unverändert (kein .godot, gleiche Datei-Hashes)
+
+=== GRUPPE 9: --zip per URL (file:// offline-sicher & https:// GitHub-Download) ===
+  [OK] --zip akzeptiert file://-URLs, lädt/packt aus und findet Projekt im Unterordner der ZIP automatisch
+  [OK] --zip mit echter https://-URL (codeload.github.com 2048-Master-ZIP) lädt selbst herunter und rendert 2048 im Browser
+
+=== GRUPPE 10: Godot-HTML5-Web-Export live aus Text-Fixture bauen und im Browser starten ===
+  [SKIP] Keine offiziellen Godot Web-Export-Templates gefunden (web_nothreads_release.zip / web_release.zip).
+         Hinweis: Diese ~20 MB Templates liegen bewusst NICHT im Repo (komplettes offizielles Template-Paket ist >1,2 GB).
+         Mit --web-templates-dir <ordner> oder Env GODOT_EXPORT_TEMPLATES_DIR kann dieser Live-Test jederzeit mitlaufen.
+
+=== GRUPPE 11 (optional, Netzwerk/GitHub): echtes öffentliches Repo via --repo OWNER/REPO ===
+  [OK] git clone von https://github.com/gabrielecirulli/2048 läuft direkt über --repo gabrielecirulli/2048 und liefert Web-Screenshots
+
+======================================================================
+ERGEBNIS: 56/56 Prüfungen OK (161.6s Gesamtdauer)
+======================================================================

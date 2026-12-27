@@ -1,0 +1,3890 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Game Sight (see_game.py) — fertige Sichtungs-Anwendung für KI-Agenten in Arena.ai Agent Mode (und ähnlichen Sandboxes).
+
+Damit kann dein KI-Agent sehen, was in einem halbfertigen Spiel schon gebaut wurde — ohne echte GPU, ohne sudo
+und ohne dein Originalprojekt im Workspace zu verändern.
+
+Unterstützt zwei Arten von Spielen:
+  1) Godot 4.x Spiele (project.godot):
+     - Lädt die zum Projekt passende Godot-Version automatisch (oder nimmt eine vorhandene; Cache auf Disk).
+     - Arbeitet ausschließlich auf einer isolierten KOPIE des Projekts (ohne .git/.godot).
+     - Importiert Ressourcen: `godot --headless --path <kopie> --import` (baut `.godot/imported` neu auf, falls im Repo
+       nur Quellbilder/Modelle und `.import`-Dateien liegen — häufigste Ursache für unsichtbare Texturen!).
+     - Rendert echte Viewports über OpenGL3 (`gl_compatibility`) auf Mesa llvmpipe in Xvfb (`xvfb-run`), NICHT über
+       `--headless` (weil `--headless` in Godot 4.7 Dummy-Viewports ohne Texturen hat — live bewiesen).
+     - Ein temporärer Autoload (nur in der Kopie) macht Screenshots des echten Spielstarts, klickt optional auf einen
+       sichtbaren Button (z. B. "Start"/"Play"), macht mehrere Zeitpunkte und führt eine Szenen-Stichprobe durch.
+       Sammelt sichtbare UI-Texte und ordnet Fehlermeldungen aus dem Log der richtigen Szene zu.
+  2) Browser-/HTML5-Spiele (index.html oder package.json mit Build):
+     - Arbeitet ebenfalls auf einer Kopie; baut Vite/React-Projekte bei Bedarf per `npm install` + `npm run build` in der Kopie.
+     - Startet einen lokalen HTTP-Server auf 127.0.0.1 (zufälliger Port) und macht Screenshots über Playwright/Chromium
+       (findet automatisch das vorinstallierte Chromium unter /opt/playwright/browsers/..., falls Playwrights eigener
+       Standardpfad nicht existiert!). WebGL läuft ohne GPU über SwiftShader (--use-gl=angle --use-angle=swiftshader).
+     - Sammelt Browser-Fehler (pageerror, console.error, fehlgeschlagene Requests) UND HTTP-404-Dateipfade!
+     - Fallback ohne Python-Modul "playwright": ruft Chromium direkt per CLI (--headless=new) auf.
+
+Ausgaben im Ausgabeordner (Standard: ./game_sight_out im aktuellen Arbeitsverzeichnis):
+  - 01_kontaktblatt.jpg (bzw. .png ohne Pillow) ...  : viele Screenshots auf einem Bild (optimal für Tokenbudget!)
+  - shots/*.png                                     : Einzelbilder
+  - BERICHT_FUER_AGENTEN.md                         : kompakter Bericht mit Pfaden für read_file
+  - report.json                                     : strukturierte Daten
+  - galerie.html                                    : Offline-Galerie für den Menschen (zum Zeigen mit present_file)
+  - logs/                                           : vollständige Engine-/Browser-/npm-Logs
+
+Lizenz: MIT. Es werden niemals Screenshots oder Spieldateien an externe Clouds hochgeladen.
+Netzzugriffe nur für optionales Godot-Binary von github.com/godotengine/godot/releases bzw. git clone für --repo.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import http.server
+import json
+import math
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+import zipfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+VERSION = "1.3.0"
+
+# Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 20.12.2026:
+VERIFIED_FALLBACK_TAGS = {
+    "4.3": "4.3-stable",
+    "4.4": "4.4.1-stable",
+    "4.5": "4.5.2-stable",
+    "4.6": "4.6.3-stable",
+    "4.7": "4.7.2-stable",
+}
+DEFAULT_GODOT_TAG = "4.7.2-stable"
+
+COPY_IGNORE_DIRS = {
+    ".git", ".godot", ".hg", ".svn", "node_modules", ".cache",
+    "__pycache__", ".idea", ".vscode", "game_sight_out",
+}
+SEARCH_SKIP_DIRS = {
+    ".git", ".godot", "node_modules", "addons", ".cache", "game_sight",
+    "game-sight", "game_sight_out", ".arena", ".vscode", "venv", ".venv",
+    "isolated_home", "godot_cache",
+}
+
+
+# ============================================================================
+# Grundlagen
+# ============================================================================
+
+def log(msg: str) -> None:
+    print(f"[GameSight] {msg}", flush=True)
+
+
+def run_proc(
+    cmd: List[str],
+    cwd: Optional[Path] = None,
+    env: Optional[Dict[str, str]] = None,
+    timeout_s: float = 60,
+    log_file: Optional[Path] = None,
+    redact: Optional[str] = None,
+) -> Tuple[int, str, str, bool]:
+    """Subprozess in eigener Prozessgruppe; bei Timeout killt es die komplette Gruppe (keine Xvfb/Godot-Zombies)."""
+    t0 = time.time()
+    p = subprocess.Popen(
+        cmd,
+        cwd=str(cwd) if cwd else None,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    timed_out = False
+    try:
+        out, err = p.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+            time.sleep(0.6)
+            os.killpg(p.pid, signal.SIGKILL)
+        except Exception:
+            try:
+                p.kill()
+            except Exception:
+                pass
+        try:
+            out, err = p.communicate(timeout=10)
+        except Exception:
+            out, err = "", "(Prozess wurde beendet)"
+    out = out or ""
+    err = err or ""
+    cmd_str = " ".join(cmd)
+    if redact:
+        cmd_str = cmd_str.replace(redact, "***REDACTED***")
+    full = (
+        f"$ {cmd_str}\n"
+        f"[exit_code={p.returncode}, timed_out={timed_out}, wall_s={time.time()-t0:.2f}]\n"
+        + out + "\n--- STDERR ---\n" + err
+    )
+    if redact:
+        full = full.replace(redact, "***REDACTED***")
+    if log_file:
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        log_file.write_text(full, encoding="utf-8", errors="replace")
+    return p.returncode, out, err, timed_out
+
+
+def safe_work_root(user_work_dir: Optional[str]) -> Path:
+    """Bevorzugt Festplatte (/var/tmp, ~20 GB), NICHT das kleine RAM-tmpfs /tmp (~992 MB auf manchen Sandboxes)."""
+    cands: List[Path] = []
+    if user_work_dir:
+        cands.append(Path(user_work_dir).expanduser().resolve())
+    else:
+        cands += [
+            Path("/var/tmp/game_sight_work"),
+            Path.home() / ".cache" / "game_sight" / "work",
+            Path(tempfile.gettempdir()) / "game_sight_work",
+        ]
+    fallback: Optional[Path] = None
+    for c in cands:
+        try:
+            c.mkdir(parents=True, exist_ok=True)
+            f = c / f".wtest_{os.getpid()}"
+            f.write_text("ok")
+            f.unlink()
+            free_gb = shutil.disk_usage(c).free / (1024 ** 3)
+            if free_gb >= 2.0:
+                return c
+            if fallback is None:
+                fallback = c
+        except Exception:
+            continue
+    if fallback is not None:
+        return fallback
+    return Path(tempfile.mkdtemp(prefix="game_sight_fb_"))
+
+
+def make_isolated_env(work_base: Path, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    env = os.environ.copy()
+    home = work_base / "isolated_home"
+    for sub in ("", ".config", ".local/share", ".cache"):
+        p = (Path(str(home) + "/" + sub)) if sub else home
+        p.mkdir(parents=True, exist_ok=True)
+    env["HOME"] = str(home)
+    env["XDG_CONFIG_HOME"] = str(home / ".config")
+    env["XDG_DATA_HOME"] = str(home / ".local/share")
+    env["XDG_CACHE_HOME"] = str(home / ".cache")
+    tmp_io = work_base / "tmp_io"
+    tmp_io.mkdir(parents=True, exist_ok=True)
+    env["TMPDIR"] = str(tmp_io)
+    env["LIBGL_ALWAYS_SOFTWARE"] = "1"
+    env.pop("DISPLAY", None)
+    if extra:
+        env.update(extra)
+    return env
+
+
+def copy_project_to(src_dir: Path, dst_dir: Path, out_dir: Optional[Path] = None) -> None:
+    if dst_dir.exists():
+        shutil.rmtree(dst_dir)
+    src_real = src_dir.resolve()
+    dst_real = dst_dir.resolve()
+    out_real = out_dir.resolve() if out_dir else None
+
+    def _ignore(d: str, names: List[str]) -> List[str]:
+        skip = []
+        for n in names:
+            full = (Path(d) / n).resolve()
+            if n in COPY_IGNORE_DIRS or n.startswith(".game_sight") or n.startswith("game_sight_out"):
+                skip.append(n)
+            elif out_real is not None and (full == out_real or out_real in full.parents):
+                # Nie einen Ausgabeordner, der *unter* dem Kopierten liegt, mitkopieren:
+                if full.parent == src_real or full in [src_real / n]:
+                    skip.append(n)
+                elif str(full).startswith(str(src_real) + os.sep):
+                    # Ein Unterordner des zu kopierenden Quellordners (z. B. game_sight_out) -> überspringen
+                    skip.append(n)
+            elif full == dst_real:
+                skip.append(n)
+        return skip
+
+    shutil.copytree(src_dir, dst_dir, ignore=_ignore, symlinks=False)
+
+
+def safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
+    if dest_dir.exists():
+        shutil.rmtree(dest_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_res = dest_dir.resolve()
+    with zipfile.ZipFile(zip_path) as zf:
+        for info in zf.infolist():
+            mp = (dest_dir / info.filename).resolve()
+            if mp != dest_res and dest_res not in mp.parents:
+                raise ValueError(f"Unsicherer Pfad im ZIP (Zip-Slip verhindert): {info.filename}")
+        zf.extractall(dest_dir)
+
+
+def find_project_godots(root: Path, max_depth: int = 5, extra_skip: Optional[List[Path]] = None) -> List[Path]:
+    found: List[Path] = []
+    skip_res = [p.resolve() for p in (extra_skip or [])]
+    root = root.resolve()
+    for dirpath, dirnames, filenames in os.walk(root):
+        p = Path(dirpath)
+        depth = len(p.relative_to(root).parts)
+        keep = []
+        for dn in dirnames:
+            if dn in SEARCH_SKIP_DIRS or dn.startswith("game_sight_"):
+                continue
+            if depth + 1 > max_depth:
+                continue
+            cres = (p / dn).resolve()
+            if any(cres == sr or sr in cres.parents for sr in skip_res):
+                continue
+            keep.append(dn)
+        dirnames[:] = keep
+        if "project.godot" in filenames:
+            found.append(p / "project.godot")
+    return sorted(set(found), key=lambda p: (len(p.relative_to(root).parts), str(p)))
+
+
+def find_web_roots(root: Path, max_depth: int = 4, extra_skip: Optional[List[Path]] = None) -> List[Path]:
+    found: List[Path] = []
+    skip_names = SEARCH_SKIP_DIRS | {"dist", "build"}
+    skip_res = [p.resolve() for p in (extra_skip or [])]
+    root = root.resolve()
+    for dirpath, dirnames, filenames in os.walk(root):
+        p = Path(dirpath)
+        depth = len(p.relative_to(root).parts)
+        keep = []
+        for dn in dirnames:
+            if dn in skip_names or dn.startswith("game_sight"):
+                continue
+            if depth + 1 > max_depth:
+                continue
+            cres = (p / dn).resolve()
+            if any(cres == sr or sr in cres.parents for sr in skip_res):
+                continue
+            keep.append(dn)
+        dirnames[:] = keep
+        if "index.html" in filenames or "package.json" in filenames:
+            found.append(p)
+    return sorted(set(found), key=lambda p: (len(p.relative_to(root).parts), str(p)))
+
+
+# ============================================================================
+# Quelle auflösen (immer auf Kopie arbeiten!)
+# ============================================================================
+
+def prepare_source(args: argparse.Namespace, run_dir: Path, out_dir: Path) -> Tuple[Path, Dict[str, Any]]:
+    src_info: Dict[str, Any] = {}
+    # WICHTIG: Nur out_dir ausschließen — run_dir ist unser eigener Arbeits-Elternordner, in dem 'repo_clone'/'unpacked' liegen!
+    skip_list = [out_dir]
+
+    if args.repo:
+        rarg = args.repo.strip()
+        url = f"https://github.com/{rarg}.git" if re.match(r"^[\w.-]+/[\w.-]+$", rarg) else rarg
+        clone_dir = run_dir / "repo_clone"
+        clone_dir.mkdir(parents=True, exist_ok=True)
+        redact = None
+        token = os.environ.get(args.token_env or "GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+        cmd = ["git"]
+        if token and "github.com" in url and not args.no_token:
+            cmd += ["-c", f"http.https://github.com/.extraheader=AUTHORIZATION: bearer {token}"]
+            redact = token
+        cmd += ["clone", "--depth", "1"]
+        if args.ref:
+            cmd += ["--branch", args.ref]
+        cmd += ["--", url, str(clone_dir)]
+        log(f"Klone Repository {url} (ref={args.ref or 'Default'}) ...")
+        rc, out, err, to = run_proc(cmd, cwd=run_dir, timeout_s=240, log_file=out_dir / "logs" / "git_clone.log", redact=redact)
+        if rc != 0:
+            raise RuntimeError(f"git clone fehlgeschlagen (rc={rc}, timeout={to}): {err[-400:]}\nLog: {out_dir/'logs'/'git_clone.log'}")
+        godots = find_project_godots(clone_dir, max_depth=6, extra_skip=skip_list)
+        webs = find_web_roots(clone_dir, max_depth=5, extra_skip=skip_list) if args.engine in ("auto", "web") else []
+        chosen = None
+        if args.project:
+            sub_p = (clone_dir / args.project).resolve()
+            if sub_p != clone_dir.resolve() and clone_dir.resolve() not in sub_p.parents:
+                raise RuntimeError(f"--project '{args.project}' liegt außerhalb des geklonten Repos (Pfad-Escape verhindert).")
+            if not sub_p.exists():
+                raise RuntimeError(f"Im Repo gibt es den Unterordner --project '{args.project}' nicht. Vorhandene Godot-Projekte (relativ): {[str(g.parent.relative_to(clone_dir)) for g in godots[:20]]}")
+            chosen = sub_p
+            log(f"Nutze gezielt Unterordner '{args.project}' im geklonten Repo.")
+        elif args.engine == "godot":
+            chosen = godots[0].parent if godots else clone_dir
+        elif args.engine == "web":
+            chosen = webs[0] if webs else clone_dir
+        else:
+            if godots:
+                chosen = godots[0].parent
+            elif webs:
+                chosen = webs[0]
+            else:
+                chosen = clone_dir
+        iso = run_dir / "isolated_copy"
+        copy_project_to(chosen, iso, out_dir=out_dir)
+        src_info.update({
+            "source_type": "repo", "repo_url": url, "ref": args.ref or "default",
+            "used_subdir_in_repo": str(chosen.relative_to(clone_dir)),
+            "other_projects_in_source": [str(g.parent.relative_to(clone_dir)) for g in godots if g.parent != chosen][:10],
+        })
+        return iso, src_info
+
+    if args.zip:
+        zspec = args.zip.strip()
+        zip_url_used = ""
+        if re.match(r"^(https?|file)://", zspec, re.IGNORECASE):
+            zp = run_dir / "downloaded_source.zip"
+            log(f"Lade ZIP per URL nach {zp} (auf Festplatte, nicht in den Modellkontext): {zspec} ...")
+            download_file(zspec, zp, timeout_s=300)
+            zip_url_used = zspec
+        else:
+            zp = Path(zspec).expanduser().resolve()
+            if not zp.exists():
+                raise RuntimeError(f"ZIP nicht gefunden: {zp}")
+        zread = zp
+        if not zipfile.is_zipfile(zp):
+            raw = zp.read_bytes().strip()
+            try:
+                dec = base64.b64decode(raw, validate=False)
+            except Exception as e:
+                raise RuntimeError(f"{zp} ist weder ZIP noch Base64-ZIP: {e}")
+            if not dec.startswith(b"PK"):
+                raise RuntimeError(f"{zp} enthält keine gültigen ZIP-Daten.")
+            zread = run_dir / "decoded.zip"
+            zread.write_bytes(dec)
+        extract_dir = run_dir / "unpacked"
+        safe_extract_zip(zread, extract_dir)
+        godots = find_project_godots(extract_dir, max_depth=8, extra_skip=skip_list)
+        webs = find_web_roots(extract_dir, max_depth=6, extra_skip=skip_list) if args.engine in ("auto", "web") else []
+        chosen = extract_dir
+        if args.project:
+            # Erlaube --project relativ zum ZIP-Inhalt oder relativ zu einer Top-Level-Hülle (z. B. game-main/sub):
+            direct = (extract_dir / args.project).resolve()
+            matches = [p for p in [direct] if p.exists()]
+            if not matches:
+                for cand in extract_dir.iterdir():
+                    if cand.is_dir() and (cand / args.project).exists():
+                        matches.append((cand / args.project).resolve())
+                        break
+            if not matches:
+                raise RuntimeError(f"Unterordner --project '{args.project}' nicht im entpackten ZIP gefunden. Gefundene Godot-Projekte (relativ zur Entpackung): {[str(g.parent.relative_to(extract_dir)) for g in godots[:20]]}")
+            chosen = matches[0]
+        elif args.engine == "godot" and godots:
+            chosen = godots[0].parent
+        elif args.engine == "web" and webs:
+            chosen = webs[0]
+        elif args.engine == "auto":
+            if godots:
+                chosen = godots[0].parent
+            elif webs:
+                chosen = webs[0]
+        iso = run_dir / "isolated_copy"
+        copy_project_to(chosen, iso, out_dir=out_dir)
+        src_info.update({
+            "source_type": "zip", "zip": zip_url_used or str(zp),
+            "used_subdir_in_zip": str(chosen.relative_to(extract_dir)),
+            "other_projects_in_zip": [str(g.parent.relative_to(extract_dir)) for g in godots if g.parent != chosen][:10],
+        })
+        return iso, src_info
+
+    if args.project:
+        p = Path(args.project).expanduser().resolve()
+        if not p.exists():
+            raise RuntimeError(f"--project Pfad existiert nicht: {p}")
+        if p.is_file():
+            p = p.parent
+        if not (p / "project.godot").exists() and not (p / "index.html").exists() and not (p / "package.json").exists():
+            if args.engine in ("auto", "godot"):
+                subs = find_project_godots(p, max_depth=4, extra_skip=skip_list)
+                if subs:
+                    log(f"In {p} liegt kein direktes Projekt -> nutze Unterordner {subs[0].parent}")
+                    p = subs[0].parent
+            if args.engine in ("auto", "web") and not (p / "project.godot").exists():
+                wsubs = find_web_roots(p, max_depth=3, extra_skip=skip_list)
+                if wsubs and not (p / "project.godot").exists():
+                    log(f"Nutze Web-Projekt im Unterordner {wsubs[0]}")
+                    p = wsubs[0]
+        iso = run_dir / "isolated_copy"
+        copy_project_to(p, iso, out_dir=out_dir)
+        src_info.update({"source_type": "local_project", "original_path": str(p), "original_untouched": True})
+        return iso, src_info
+
+    # Automatische Suche in cwd und Workspace (/home/user)
+    search_roots = [Path.cwd().resolve()]
+    ws = Path("/home/user")
+    if ws.exists() and ws.resolve() not in search_roots:
+        search_roots.append(ws.resolve())
+    script_dir = Path(__file__).resolve().parent
+    skip_auto = skip_list + [script_dir]
+    godots: List[Path] = []
+    webs: List[Path] = []
+    for sr in search_roots:
+        for g in find_project_godots(sr, max_depth=5, extra_skip=skip_auto):
+            if str(script_dir) not in str(g):
+                godots.append(g)
+        if args.engine in ("auto", "web"):
+            for w in find_web_roots(sr, max_depth=4, extra_skip=skip_auto):
+                if script_dir not in w.parents and script_dir != w:
+                    # Unsere eigenen galerie.html Beispiele usw. ignorieren: Suche geht nur nach index.html/package.json
+                    webs.append(w)
+    godots = sorted(set(godots), key=lambda p: (0 if str(p.parent).startswith(str(Path.cwd().resolve())) else 1, len(p.parts), str(p)))
+    webs = sorted(set(webs), key=lambda p: (0 if str(p).startswith(str(Path.cwd().resolve())) else 1, len(p.parts), str(p)))
+
+    chosen: Optional[Path] = None
+    if args.engine == "godot" and godots:
+        chosen = godots[0].parent
+    elif args.engine == "web" and webs:
+        chosen = webs[0]
+    elif args.engine == "auto":
+        if godots:
+            chosen = godots[0].parent
+        elif webs:
+            chosen = webs[0]
+    if chosen is None:
+        raise RuntimeError(
+            "Kein Spiel im Workspace gefunden! Bitte gib an: --project <Ordner>, --repo https://github.com/OWNER/REPO "
+            "oder --zip <datei.zip> (oder starte den Befehl im Ordner des Spiels). "
+            f"Gesucht in: {', '.join(str(s) for s in search_roots)}"
+        )
+    iso = run_dir / "isolated_copy"
+    copy_project_to(chosen, iso, out_dir=out_dir)
+    src_info.update({
+        "source_type": "auto_discovered", "found_at": str(chosen),
+        "other_projects_found": [str(g.parent) for g in godots if g.parent != chosen][:10],
+        "other_web_projects_found": [str(w) for w in webs if w != chosen][:10],
+    })
+    log(f"Auto-gefundenes Spiel: {chosen} (wird auf Kopie unter {iso} ausgeführt)")
+    return iso, src_info
+
+
+# ============================================================================
+# Godot-Hilfen: Metadaten, Version, Import, Szenenliste
+# ============================================================================
+
+def parse_project_godot(pg_path: Path) -> Dict[str, Any]:
+    info: Dict[str, Any] = {
+        "name": pg_path.parent.name,
+        "main_scene": "",
+        "features": [],
+        "minor_version": None,
+        "rendering_method": "forward_plus",
+        "vp_width": 1280,
+        "vp_height": 720,
+        "low_processor_mode": False,
+        "has_csharp": False,
+        "autoload_count": 0,
+    }
+    try:
+        text = pg_path.read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return info
+    section = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(";") or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip()
+            continue
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k, v = k.strip(), v.strip()
+        if section == "application":
+            if k == "config/name" and len(v) >= 2 and v.startswith('"') and v.endswith('"'):
+                info["name"] = v[1:-1]
+            elif k == "run/main_scene" and len(v) >= 2 and v.startswith('"') and v.endswith('"'):
+                info["main_scene"] = v[1:-1]
+            elif k == "run/low_processor_mode":
+                info["low_processor_mode"] = v == "true"
+            if k == "config/features":
+                feats = re.findall(r'"([^"]+)"', v)
+                info["features"] = feats
+                if any("C#" in f or f == "dotnet" for f in feats):
+                    info["has_csharp"] = True
+                for f in feats:
+                    m = re.fullmatch(r"(\d+\.\d+)(?:\.\d+)?", f)
+                    if m:
+                        info["minor_version"] = m.group(1)
+                        break
+        elif section == "rendering" and k.startswith("renderer/rendering_method") and ".mobile" not in k:
+            info["rendering_method"] = v.strip('"')
+        elif section == "display":
+            if k == "window/size/viewport_width" and v.isdigit():
+                info["vp_width"] = int(v)
+            elif k == "window/size/viewport_height" and v.isdigit():
+                info["vp_height"] = int(v)
+        elif section == "autoload":
+            info["autoload_count"] += 1
+    if list(pg_path.parent.glob("*.csproj")):
+        info["has_csharp"] = True
+    return info
+
+
+def resolve_godot_tag(minor: Optional[str], explicit_ver: Optional[str]) -> str:
+    if explicit_ver:
+        v = explicit_ver.strip()
+        if v.endswith("-stable"):
+            return v
+        if re.fullmatch(r"\d+\.\d+\.\d+", v):
+            return f"{v}-stable"
+        if re.fullmatch(r"\d+\.\d+", v):
+            minor = v
+        else:
+            return v
+    if not minor:
+        return DEFAULT_GODOT_TAG
+    fallback = VERIFIED_FALLBACK_TAGS.get(minor, "")
+    # git ls-remote nutzt NICHT api.github.com (umgeht das 60/h-Limit):
+    try:
+        rc, out, _, _ = run_proc(
+            ["git", "ls-remote", "--tags", "--refs", "https://github.com/godotengine/godot"],
+            cwd=Path("/var/tmp") if Path("/var/tmp").exists() else None,
+            timeout_s=20,
+        )
+        if rc == 0:
+            pat = re.compile(rf"refs/tags/({re.escape(minor)}(?:\.\d+)?)-stable$")
+            tags = []
+            for ln in out.splitlines():
+                m = pat.search(ln)
+                if m:
+                    tv = m.group(1)
+                    tags.append((tuple(int(x) for x in tv.split(".")), tv))
+            if tags:
+                return f"{max(tags, key=lambda x: x[0])[1]}-stable"
+    except Exception:
+        pass
+    return fallback or DEFAULT_GODOT_TAG
+
+
+def download_file(url: str, dest: Path, timeout_s: float = 180) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    curl = shutil.which("curl")
+    if curl:
+        rc, out, err, to = run_proc([curl, "-fSL", "--retry", "2", url, "-o", str(dest)], timeout_s=timeout_s)
+        if rc == 0 and dest.exists() and dest.stat().st_size > 1024:
+            return
+        raise RuntimeError(f"Download fehlgeschlagen für {url} (curl rc={rc}, timeout={to}): {err[-300:]}")
+    req = urllib.request.Request(url, headers={"User-Agent": "GameSight/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout_s) as r, open(dest, "wb") as f:
+        shutil.copyfileobj(r, f)
+
+
+def ensure_godot_binary(args: argparse.Namespace, minor: Optional[str], work_base: Path, mono: bool = False) -> Tuple[str, str]:
+    tag = resolve_godot_tag(minor, args.godot_version)
+    explicit = args.godot_bin or os.environ.get("GODOT_BIN")
+    if explicit and Path(explicit).expanduser().exists():
+        if not mono:
+            return str(Path(explicit).expanduser().resolve()), f"explizit angegeben (Projekt-Minor: {minor or 'unbekannt'}, Wunsch-Tag: {tag})"
+        rc_e, out_e, err_e, _ = run_proc([str(Path(explicit).expanduser().resolve()), "--version"], timeout_s=20)
+        ver_e = ((out_e or "") + (err_e or "")).strip()
+        if ".mono" in ver_e.lower():
+            return str(Path(explicit).expanduser().resolve()), f"explizit angegeben, Mono-fähig ({ver_e.splitlines()[0] if ver_e else ''})"
+        if args.godot_bin:
+            return str(Path(explicit).expanduser().resolve()), f"explizit per --godot-bin angegeben, aber --version ohne .mono ({ver_e.splitlines()[0] if ver_e else ''})"
+        log(f"Hinweis: Env GODOT_BIN ({explicit}) ist keine Mono/.NET-Build ({ver_e.splitlines()[0] if ver_e else '?'}). Für C#-Projekt wird die .NET-Mono-Variante genutzt.")
+    # Vorhandenes godot im PATH (wenn Version grob passt und kein .NET-Zwang besteht)
+    if not mono:
+        for cand in ("godot", "godot4"):
+            p = shutil.which(cand)
+            if p:
+                rc, out, err, _ = run_proc([p, "--version"], timeout_s=15)
+                vs = (out + " " + err).strip().splitlines()[0] if (out + err).strip() else ""
+                if minor is None or minor in vs:
+                    return p, f"im PATH gefunden ({vs})"
+    # Cache auf echter Festplatte (nicht im tmpfs /tmp, das oft nur 1 GB hat):
+    for cd in (work_base / "godot_cache", Path.home() / ".cache" / "game_sight" / "godot"):
+        try:
+            cd = cd.resolve()
+            cd.mkdir(parents=True, exist_ok=True)
+            if shutil.disk_usage(cd).free / (1024 ** 3) >= 1.2:
+                cache_dir = cd
+                break
+        except Exception:
+            continue
+    else:
+        cache_dir = Path(tempfile.mkdtemp(prefix="godot_cache_"))
+
+    # Wichtig (live per HTTP 206 verifiziert am 20.12.2026):
+    # - Standard-ZIP auf GitHub heißt: Godot_v<tag>_linux.x86_64.zip (Binary ebenso flach im Archiv-Root)
+    # - Mono-ZIP heißt:                Godot_v<tag>_mono_linux_x86_64.zip  <-- UNTERSCORES in linux_x86_64!
+    #   Darin liegt Ordner "Godot_v<tag>_mono_linux_x86_64/" mit Binary "Godot_v<tag>_mono_linux.x86_64" (Punkt!)
+    #   und Geschwisterordner "GodotSharp/" (muss neben der Binary bleiben!).
+    if mono:
+        zip_base = f"Godot_v{tag}_mono_linux_x86_64"
+        inner_bin_name = f"Godot_v{tag}_mono_linux.x86_64"
+    else:
+        zip_base = f"Godot_v{tag}_linux.x86_64"
+        inner_bin_name = zip_base
+
+    bin_dir = cache_dir / (tag + ("_mono" if mono else ""))
+    cand_paths = [
+        bin_dir / zip_base / inner_bin_name,
+        bin_dir / inner_bin_name,
+        cache_dir / tag / (inner_bin_name if mono else "") if mono else cache_dir / tag / inner_bin_name,
+    ]
+    # Auch bisherigen Standard-Cache (cache_dir/tag/inner_bin_name) mitprüfen:
+    for extra_p in [cache_dir / tag / inner_bin_name, cache_dir / tag / zip_base / inner_bin_name]:
+        if extra_p not in cand_paths:
+            cand_paths.append(extra_p)
+    for cand_bin in cand_paths:
+        if cand_bin.exists() and cand_bin.is_file():
+            if mono and not (cand_bin.parent / "GodotSharp").is_dir():
+                continue
+            return str(cand_bin), f"Cache ({tag}{'_mono (.NET)' if mono else ''})"
+
+    log(f"Lade Godot {tag}{' (.NET/Mono)' if mono else ''} von GitHub herunter (Cache: {cache_dir}) ...")
+    zip_url = f"https://github.com/godotengine/godot/releases/download/{tag}/{zip_base}.zip"
+    zf_path = cache_dir / f"{zip_base}.zip"
+    download_file(zip_url, zf_path, timeout_s=300)
+    if bin_dir.exists():
+        shutil.rmtree(bin_dir)
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    dest_res = bin_dir.resolve()
+    with zipfile.ZipFile(zf_path) as z:
+        for info in z.infolist():
+            mp = (bin_dir / info.filename).resolve()
+            if mp != dest_res and dest_res not in mp.parents:
+                raise RuntimeError(f"Unsicherer Pfad im Godot-Archiv: {info.filename}")
+        z.extractall(bin_dir)
+    try:
+        zf_path.unlink()
+    except Exception:
+        pass
+    exe_path = None
+    for p in cand_paths[:2] + [bin_dir / zip_base / inner_bin_name, bin_dir / inner_bin_name]:
+        if p.exists() and p.is_file():
+            exe_path = p
+            break
+    if exe_path is None:
+        for p in bin_dir.rglob(inner_bin_name):
+            if p.is_file() and (not mono or (p.parent / "GodotSharp").is_dir()):
+                exe_path = p
+                break
+    if exe_path is None:
+        raise RuntimeError(f"Keine Godot-Binary ({inner_bin_name}) nach dem Entpacken in {bin_dir} gefunden.")
+    exe_path.chmod(0o755)
+    return str(exe_path), f"heruntergeladen von GitHub Releases ({tag}{' Mono/.NET' if mono else ''})"
+
+
+def ensure_dotnet_sdk(args: argparse.Namespace, work_base: Path) -> Tuple[str, Dict[str, str], str]:
+    """
+    Liefert (dotnet_binary, extra_env, hinweis). Bevorzugt vorhandenes System-dotnet,
+    sonst gecachtes SDK unter work_base/dotnet_sdk, sonst Installation ohne Root nach dort
+    via offizielles dotnet-install.sh (kein globaler Paketmanager nötig!).
+    """
+    denv_common: Dict[str, str] = {
+        "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+        "DOTNET_NOLOGO": "1",
+        "MSBUILDDISABLENODEREUSE": "1",
+    }
+    cli_home = work_base / "dotnet_cli_home"
+    nuget_cache = work_base / "nuget_cache"
+    for d in (cli_home, nuget_cache, work_base / "tmp_io"):
+        d.mkdir(parents=True, exist_ok=True)
+    denv_common["DOTNET_CLI_HOME"] = str(cli_home)
+    denv_common["NUGET_PACKAGES"] = str(nuget_cache)
+    denv_common["TMPDIR"] = str(work_base / "tmp_io")
+
+    def wrap(found_exe: str, root_dir: Optional[Path], note: str) -> Tuple[str, Dict[str, str], str]:
+        e = dict(denv_common)
+        if root_dir is not None:
+            e["DOTNET_ROOT"] = str(root_dir)
+            e["PATH"] = str(root_dir) + os.pathsep + os.environ.get("PATH", "")
+        return found_exe, e, note
+
+    w = shutil.which("dotnet")
+    if w:
+        rc, out, err, _ = run_proc([w, "--version"], timeout_s=20)
+        if rc == 0:
+            ver = (out + " " + err).strip().splitlines()[0] if (out + err).strip() else "?"
+            rroot = Path(w).resolve().parent
+            return wrap(w, rroot, f"System-dotnet im PATH ({ver}) gefunden")
+    # Rootless-Cache unter work_base:
+    cached_root = work_base / "dotnet_sdk"
+    cached_exe = cached_root / "dotnet"
+    if cached_exe.exists() and cached_exe.is_file():
+        rc, out, err, _ = run_proc([str(cached_exe), "--version"], timeout_s=25)
+        if rc == 0:
+            ver = (out + " " + err).strip().splitlines()[0]
+            return wrap(str(cached_exe), cached_root, f"Rootless .NET SDK aus Cache ({ver}, {cached_root})")
+
+    if getattr(args, "no_dotnet_install", False):
+        return "", dict(denv_common), "dotnet nicht im PATH und Auto-Installation durch --no-dotnet-install deaktiviert."
+
+    channel = "8.0"
+    # Offiziell: Godot 4.8+ benötigt .NET 10 oder höher (c_sharp_basics.html)
+    ver_guess = str(getattr(args, "godot_version", "") or "")
+    if channel == "8.0" and any(x in ver_guess for x in ("4.8", "4.9")):
+        channel = "10.0"
+
+    script_path = work_base / "dotnet-install.sh"
+    for url in ("https://dot.net/v1/dotnet-install.sh", "https://builds.dotnet.microsoft.com/dotnet/scripts/v1/dotnet-install.sh"):
+        try:
+            download_file(url, script_path, timeout_s=60)
+            head_txt = script_path.read_text(encoding="utf-8", errors="replace")[:400]
+            if "dotnet-install" in head_txt and script_path.stat().st_size > 10000:
+                break
+        except Exception:
+            continue
+    if not script_path.exists():
+        return "", dict(denv_common), "Konnte dotnet-install.sh nicht von Microsoft laden."
+
+    bash_bin = shutil.which("bash") or "/bin/bash"
+    env_install = make_isolated_env(work_base, denv_common)
+    log(f"Installiere .NET SDK ({channel}) rootless nach {cached_root} (Download ca. 200 MB, nur bei C#-Projekten ohne dotnet) ...")
+    rc, out, err, to = run_proc(
+        [bash_bin, str(script_path), "--channel", channel, "--install-dir", str(cached_root)],
+        cwd=work_base, env=env_install, timeout_s=420, log_file=work_base / "dotnet_install.log",
+    )
+    if rc != 0 or not cached_exe.exists():
+        tail = (out + "\n" + err)[-500:]
+        return "", dict(denv_common), f"Rootless .NET SDK Installation schlug fehl (rc={rc}, timeout={to}): {tail}"
+    rc2, out2, err2, _ = run_proc([str(cached_exe), "--version"], timeout_s=30, env=env_install)
+    if rc2 != 0:
+        return "", dict(denv_common), f"Frisch installiertes dotnet meldet Fehler bei --version (rc={rc2}): {(out2 + err2)[-300:]}"
+    ver = (out2 + " " + err2).strip().splitlines()[0]
+    return wrap(str(cached_exe), cached_root, f"Rootless .NET SDK ({ver}) automatisch nach {cached_root} installiert")
+
+
+def _cs_sanitize_project_name(raw: str) -> str:
+    """Exakt nach Godots modules/mono/utils/path_utils.cpp (get_csharp_project_name)."""
+    invalid = [":", "*", "?", '"', "<", ">", "|", "/", "\\", ";", "'", "=", ","]
+    nm = (raw or "").strip()
+    for c in invalid:
+        nm = nm.replace(c, "-")
+    return nm or "UnnamedProject"
+
+
+def prepare_csharp_on_copy(iso: Path, godot_ver_str: str, pg: Dict[str, Any]) -> Tuple[Path, str, List[str]]:
+    """
+    Bereitet .csproj und project.godot [dotnet] project/assembly_name AUSSCHLIESSLICH in iso vor.
+    Hintergrund (aus offiziellem Godot-Quelltext modules/mono/utils/path_utils.cpp Z.232ff):
+    Hat project.godot keinen dotnet/project/assembly_name, sucht Godot die DLL nach
+    application/config/name! Das muss zur Assembly der .csproj passen.
+    """
+    notes: List[str] = []
+    csprojs = sorted([p for p in iso.iterdir() if p.is_file() and p.suffix == ".csproj"])
+    mver = re.search(r"(\d+\.\d+\.\d+)", godot_ver_str or "")
+    sdk_ver = mver.group(1) if mver else f"{pg.get('minor_version') or '4.7'}.0"
+    minor_parts = str(pg.get("minor_version") or "4.7").split(".")
+    major_i = int(minor_parts[0]) if minor_parts[0].isdigit() else 4
+    minor_i = int(minor_parts[1]) if len(minor_parts) > 1 and minor_parts[1].isdigit() else 7
+    tfm = "net8.0" if (major_i, minor_i) < (4, 8) else "net10.0"
+
+    if not csprojs:
+        asm_base = _cs_sanitize_project_name(str(pg.get("name") or iso.name))
+        csproj = iso / f"{asm_base}.csproj"
+        csproj.write_text(
+            f'<Project Sdk="Godot.NET.Sdk/{sdk_ver}">\n'
+            f'  <PropertyGroup>\n'
+            f'    <TargetFramework>{tfm}</TargetFramework>\n'
+            f'    <EnableDynamicLoading>true</EnableDynamicLoading>\n'
+            f'  </PropertyGroup>\n'
+            f'</Project>\n',
+            encoding="utf-8",
+        )
+        csprojs = [csproj]
+        notes.append(
+            f"Im Projekt lag keine .csproj im Wurzelordner — Game Sight hat auf der isolierten Kopie eine Ersatz-Datei `{csproj.name}` "
+            f"(Godot.NET.Sdk {sdk_ver}, TargetFramework {tfm}) angelegt. Original wurde nicht verändert."
+        )
+    csproj_path = csprojs[0]
+    asm_name = csproj_path.stem
+    try:
+        ctext = csproj_path.read_text(encoding="utf-8", errors="replace")
+        m_an = re.search(r"<AssemblyName>\s*([^<\s]+)\s*</AssemblyName>", ctext)
+        if m_an:
+            asm_name = m_an.group(1)
+    except Exception:
+        pass
+
+    pg_file = iso / "project.godot"
+    ptxt = pg_file.read_text(encoding="utf-8", errors="replace")
+    new_line = f'project/assembly_name="{asm_name}"'
+    if re.search(r"^\[dotnet\]\s*$", ptxt, re.M):
+        # [dotnet]-Sektion vorhanden -> Wert in dieser Sektion ersetzen oder direkt nach [dotnet] eintragen
+        msec = re.search(r"(?ms)^\[dotnet\]\s*\n(.*?)(?=^\[|\Z)", ptxt)
+        if msec:
+            sec_body = msec.group(1)
+            if re.search(r"(?m)^project/assembly_name\s*=", sec_body):
+                new_sec = re.sub(r"(?m)^project/assembly_name\s*=.*$", new_line, sec_body, count=1)
+            else:
+                new_sec = new_line + "\n" + sec_body
+            ptxt = ptxt[:msec.start(1)] + new_sec + ptxt[msec.end(1):]
+        else:
+            ptxt = ptxt.rstrip() + "\n\n[dotnet]\n" + new_line + "\n"
+    else:
+        ptxt = ptxt.rstrip() + "\n\n[dotnet]\n" + new_line + "\n"
+    pg_file.write_text(ptxt, encoding="utf-8")
+    notes.append(f"Für Godot-Assembly-Laden in der Kopie festgelegt: [dotnet] project/assembly_name='{asm_name}' (passend zu {csproj_path.name}).")
+    return csproj_path, asm_name, notes
+
+
+
+def find_scenes_in_proj(proj: Path) -> List[str]:
+    scenes: List[str] = []
+    for dirpath, dirnames, filenames in os.walk(proj):
+        p = Path(dirpath)
+        rel_parts = [x for x in p.relative_to(proj).parts if x != "."]
+        dirnames[:] = sorted(d for d in dirnames if d not in (".godot", ".git", "node_modules") and not d.startswith("_game_sight"))
+        if rel_parts and rel_parts[0] in ("addons", "tests", "test"):
+            continue
+        for fn in filenames:
+            if fn.endswith(".tscn"):
+                rp = "/".join(rel_parts + [fn]) if rel_parts else fn
+                scenes.append("res://" + rp)
+    def score(s: str) -> Tuple[int, int, str]:
+        sl = s.lower()
+        stem = sl.rsplit("/", 1)[-1].replace(".tscn", "")
+        tokens = re.split(r"[_\-.\s]+", stem)
+        folder = sl.rsplit("/", 2)[-2] if "/" in sl else ""
+        pri = 45
+        # Echte Levels / Welten / Karten / Menüs haben höchste Priorität in der Stichprobe:
+        if any(re.search(rf"(^|[_\-.]){k}", stem) or folder == k for k in ("level", "map", "world", "stage", "zone", "dungeon")):
+            pri = 5
+        elif any(re.search(rf"(^|[_\-.]){k}", stem) for k in ("menu", "title", "main", "game", "play", "intro", "hub", "lobby")) and not stem.startswith("player"):
+            pri = 15
+        # Einzelne Objekt-/Gegner-/Item-Prefabs lieber NACH Levels/Menüs anzeigen (ohne Level-Welt sind sie oft nur allein auf grauem Grund):
+        elif any(t in ("player", "mob", "enemy", "enemies", "bullet", "projectile", "coin", "npc", "item", "pickup", "particle", "vfx", "sfx", "music", "musicplayer", "sound", "joystick", "touch", "virtual", "hud") for t in tokens) or stem in ("player", "mob", "bullet", "musicplayer"):
+            pri = 80
+        elif any(k in stem for k in ("shop", "inventory", "craft", "settings", "ui", "menu", "select")):
+            pri = 28
+        depth = len(sl.split("/"))
+        return (pri, depth, s)
+    return sorted(set(scenes), key=score)
+
+
+# ============================================================================
+# Eingebettete GDScript-Helfer
+# ============================================================================
+
+GODOT_PROBE_GD = r'''extends Node
+# GameSight Probe — temporärer Autoload, nur in einer isolierten Projektkopie aktiv.
+
+var _f: int = 0
+var _t0: int = 0
+var _out: String = "/var/tmp/game_sight_shots"
+var _tag: String = "main"
+var _mode: String = "main"
+
+var _main_frames: Array = []
+var _auto_click: bool = false
+var _click_frame: int = 25
+var _click_done: bool = false
+var _next_in_frame: int = -1
+var _in_step: int = 0
+var _in_pre_scene: String = ""
+var _in_pre_texts: String = ""
+var _kind_clicked: Array = []
+
+var _batch: Array = []
+var _per_scene_frames: int = 26
+var _per_scene_ms: int = 3500
+var _b_idx: int = -1
+var _b_state: String = "idle" # idle, waiting_load, shot_taken, load_failed
+var _b_wait: int = 0
+var _b_t0: int = 0
+var _b_cur_path: String = ""
+
+var _records: Array = []
+var _pending_shots: int = 0
+var _done_shots: int = 0
+var _last_frame_sched: int = 10
+var _max_ms: int = 60000
+var _finishing: bool = false
+var _fallback_scene: String = ""
+var _batch_extras: Array = []
+var _last_cam_note: String = ""
+var _aabb: AABB = AABB()
+var _has_aabb: bool = false
+
+func _val(a: String) -> String:
+	var i := a.find("=")
+	return a.substr(i + 1) if i >= 0 else ""
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	OS.set_low_processor_usage_mode(false)
+	_t0 = Time.get_ticks_msec()
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--gs-out="):
+			_out = _val(a)
+		elif a.begins_with("--gs-tag="):
+			_tag = _val(a)
+		elif a.begins_with("--gs-mode="):
+			_mode = _val(a)
+		elif a.begins_with("--gs-frames="):
+			for s in _val(a).split(",", false):
+				if s.is_valid_int():
+					_main_frames.append(int(s))
+		elif a.begins_with("--gs-auto-click="):
+			_auto_click = _val(a) == "1"
+		elif a.begins_with("--gs-click-frame="):
+			_click_frame = int(_val(a))
+		elif a.begins_with("--gs-batch="):
+			for p in _val(a).split(";", false):
+				if p != "":
+					_batch.append(p)
+		elif a.begins_with("--gs-per-scene-frames="):
+			_per_scene_frames = maxi(5, int(_val(a)))
+		elif a.begins_with("--gs-per-scene-ms="):
+			_per_scene_ms = maxi(200, int(_val(a)))
+		elif a.begins_with("--gs-max-ms="):
+			_max_ms = int(_val(a))
+		elif a.begins_with("--gs-fallback-scene="):
+			_fallback_scene = _val(a)
+	_main_frames.sort()
+	if _main_frames.size() > 0:
+		_last_frame_sched = int(_main_frames[_main_frames.size() - 1])
+	DirAccess.make_dir_recursive_absolute(_out)
+	print("[GS-PROBE] ready mode=" + _mode + " frames=" + str(_main_frames) + " batch_count=" + str(_batch.size()))
+
+func _process(_delta: float) -> void:
+	if _finishing:
+		return
+	_f += 1
+	if Time.get_ticks_msec() - _t0 > _max_ms:
+		print("[GS-INFO] max_ms erreicht bei Frame " + str(_f) + ", Shots=" + str(_done_shots))
+		if _done_shots == 0 and _mode == "main":
+			_save_image("last_resort", _cur_scene_path(), "", true)
+			_done_shots += 1
+		_finish()
+		return
+	if _mode == "main":
+		_process_main()
+	else:
+		_process_batch()
+
+func _schedule_frame(fr: int) -> void:
+	if not _main_frames.has(fr):
+		_main_frames.append(fr)
+	_main_frames.sort()
+	_last_frame_sched = maxi(_last_frame_sched, fr)
+
+func _ensure_shot_after_last_input(min_gap: int) -> void:
+	var min_fr := _f + min_gap
+	for fr in _main_frames:
+		if int(fr) >= min_fr:
+			return
+	_schedule_frame(min_fr)
+
+func _process_main() -> void:
+	if _auto_click and not _click_done and _f >= _click_frame:
+		_click_done = true
+		_in_step = 1
+		_in_pre_scene = _cur_scene_path()
+		_in_pre_texts = JSON.stringify(_collect_ui_texts(get_tree().root))
+		print("[GS-CLICK] Schritt 1: " + _stage_input(1))
+		_next_in_frame = _f + 12
+		_ensure_shot_after_last_input(12)
+	elif _auto_click and _click_done and _in_step >= 1 and _in_step <= 3 and _next_in_frame > 0 and _f >= _next_in_frame:
+		var now_txt := JSON.stringify(_collect_ui_texts(get_tree().root))
+		if _cur_scene_path() != _in_pre_scene or now_txt != _in_pre_texts:
+			print("[GS-INFO] Szene oder sichtbare Texte haben auf Eingabe bereits reagiert — keine weiteren Blind-Klicks.")
+			_in_step = 99
+			_next_in_frame = -1
+		else:
+			var next_stage: int = _in_step + 1
+			_in_step = next_stage
+			print("[GS-CLICK] Schritt " + str(next_stage) + ": " + _stage_input(next_stage))
+			if next_stage < 3:
+				_next_in_frame = _f + 12
+				_ensure_shot_after_last_input(12)
+			else:
+				_next_in_frame = -1
+				_ensure_shot_after_last_input(14)
+	# Sichere Frame-Schüsse (mehrere Shots am selben Ziel-Frame zusammenfassen):
+	while _main_frames.size() > 0 and _f >= int(_main_frames[0]):
+		var fr := int(_main_frames.pop_front())
+		_take_shot_async("f" + str(fr).pad_zeros(4), _cur_scene_path(), "")
+	if _f == 8 and get_tree().current_scene == null and _fallback_scene != "":
+		print("[GS-INFO] current_scene war null -> lade Fallback " + _fallback_scene)
+		get_tree().change_scene_to_file(_fallback_scene)
+		_last_frame_sched = maxi(_last_frame_sched, _f + 35)
+		_main_frames.append(_f + 22)
+		_main_frames.sort()
+	if _main_frames.is_empty() and _f >= _last_frame_sched + 6 and _pending_shots == 0 and _done_shots >= 1:
+		_finish()
+
+func _process_batch() -> void:
+	if _b_state == "idle":
+		if _f >= 3:
+			_next_batch()
+		return
+	if _b_state == "waiting_load":
+		_b_wait += 1
+		if _b_wait >= _per_scene_frames or (Time.get_ticks_msec() - _b_t0) >= _per_scene_ms:
+			_last_cam_note = _ensure_batch_3d_camera()
+			_take_shot_async("s" + str(_b_idx + 1).pad_zeros(2), _cur_scene_path(), _b_cur_path)
+			_b_state = "shot_taken"
+			_b_wait = 0
+	elif _b_state == "shot_taken":
+		_b_wait += 1
+		if _b_wait >= 2 and _pending_shots == 0:
+			_next_batch()
+	elif _b_state == "load_failed":
+		_b_wait += 1
+		if _b_wait >= 3:
+			_next_batch()
+
+func _cleanup_extras() -> void:
+	for n in _batch_extras:
+		if is_instance_valid(n):
+			(n as Node).queue_free()
+	_batch_extras.clear()
+
+func _collect_aabb_3d(n: Node) -> void:
+	if n == null:
+		return
+	if n is VisualInstance3D:
+		var vi := n as VisualInstance3D
+		if vi.is_visible_in_tree() and not (vi is GPUParticles3D):
+			var la := vi.get_aabb()
+			if la.size.length() > 0.01 and la.size.length() < 100000.0:
+				var gab: AABB = vi.global_transform * la
+				if _has_aabb:
+					_aabb = _aabb.merge(gab)
+				else:
+					_aabb = gab
+					_has_aabb = true
+	for ch in n.get_children():
+		_collect_aabb_3d(ch)
+
+func _ensure_batch_3d_camera() -> String:
+	var vp := get_viewport()
+	if vp.get_camera_3d() != null:
+		return ""
+	_aabb = AABB()
+	_has_aabb = false
+	var root_node: Node = get_tree().current_scene if get_tree().current_scene != null else get_tree().root
+	_collect_aabb_3d(root_node)
+	if not _has_aabb:
+		return ""
+	var center := _aabb.get_center()
+	var ext := _aabb.size
+	var maxd: float = maxf(maxf(ext.x, ext.y), ext.z)
+	var dist: float = clampf(maxd * 1.15, 5.0, 500.0)
+	var cam := Camera3D.new()
+	cam.name = "GSBatchOverviewCam"
+	cam.fov = 60.0
+	cam.far = 6000.0
+	cam.near = 0.05
+	get_tree().root.add_child(cam)
+	cam.global_position = center + Vector3(dist * 0.75, dist * 0.7, dist)
+	if cam.global_position.distance_to(center) > 0.05:
+		cam.look_at(center, Vector3.UP)
+	cam.current = true
+	_batch_extras.append(cam)
+	# Licht hinzufügen, damit unbeleuchtete Mesh-Importe ohne Umgebungslicht nicht komplett schwarz sind:
+	var sun := DirectionalLight3D.new()
+	sun.name = "GSBatchOverviewLight"
+	sun.light_energy = 1.0
+	sun.rotation_degrees = Vector3(-55, 35, 0)
+	get_tree().root.add_child(sun)
+	_batch_extras.append(sun)
+	return "Game Sight hat für dieses Bild temporär eine Übersichts-Camera3D + Licht ergänzt (die Szene allein hatte keine aktive Camera3D — im Spiel kommt sie evtl. vom Player)."
+
+func _next_batch() -> void:
+	_cleanup_extras()
+	_last_cam_note = ""
+	_b_idx += 1
+	if _b_idx >= _batch.size():
+		_finish()
+		return
+	_b_cur_path = str(_batch[_b_idx])
+	_b_wait = 0
+	_b_t0 = Time.get_ticks_msec()
+	print("[GS-SCENE-MARK] " + _b_cur_path)
+	var err := get_tree().change_scene_to_file(_b_cur_path)
+	if err != OK:
+		var emsg := error_string(err)
+		print("[GS-SCENE-ERR] path=" + _b_cur_path + " err=" + str(err) + " (" + emsg + ")")
+		_records.append({"requested_scene": _b_cur_path, "loaded": false, "error_code": err, "error_msg": emsg, "shot_file": "", "png_path": "", "ui_texts": [], "active_scene": _cur_scene_path()})
+		_b_state = "load_failed"
+		return
+	_b_state = "waiting_load"
+
+func _take_shot_async(label: String, cur_scene: String, requested: String) -> void:
+	_pending_shots += 1
+	_do_async_shot(label, cur_scene, requested)
+
+func _do_async_shot(label: String, cur_scene: String, requested: String) -> void:
+	await RenderingServer.frame_post_draw
+	_save_image(label, cur_scene, requested, true)
+	_pending_shots -= 1
+	_done_shots += 1
+
+func _save_image(label: String, cur_scene: String, requested: String, do_record: bool) -> void:
+	var img: Image = null
+	var vp := get_viewport()
+	if vp != null and vp.get_texture() != null:
+		img = vp.get_texture().get_image()
+	var fname := _tag + "_" + label + ".png"
+	var full := _out.path_join(fname)
+	if img != null and not img.is_empty():
+		img.save_png(full)
+		print("[GS-SHOT] " + full)
+	else:
+		print("[GS-ERR] Viewport-Bild war leer bei " + label)
+		full = ""
+	if do_record:
+		_records.append({
+			"label": label,
+			"tag": _tag,
+			"frame": _f,
+			"wall_ms": Time.get_ticks_msec() - _t0,
+			"requested_scene": requested,
+			"active_scene": cur_scene if cur_scene != "" else _cur_scene_path(),
+			"shot_file": fname if full != "" else "",
+			"png_path": full,
+			"width": img.get_width() if img != null and not img.is_empty() else 0,
+			"height": img.get_height() if img != null and not img.is_empty() else 0,
+			"ui_texts": _collect_ui_texts(get_tree().root),
+			"nodes_in_tree": _count_nodes(get_tree().root),
+			"cam_note": _last_cam_note,
+			"tree_paused": get_tree().paused,
+		})
+
+func _cur_scene_path() -> String:
+	if get_tree().current_scene != null:
+		return get_tree().current_scene.scene_file_path
+	return "(keine current_scene)"
+
+func _count_nodes(n: Node) -> int:
+	var c := 1
+	for ch in n.get_children():
+		c += _count_nodes(ch)
+		if c > 6000:
+			return c
+	return c
+
+func _collect_ui_texts(n: Node) -> Array:
+	var out: Array = []
+	_collect_ui_rec(n, out)
+	return out
+
+func _collect_ui_rec(n: Node, out: Array) -> void:
+	if out.size() >= 30:
+		return
+	if n is Control:
+		var c := n as Control
+		if not c.is_visible_in_tree():
+			return
+		if n is RichTextLabel:
+			var t := (n as RichTextLabel).get_parsed_text().strip_edges()
+			if t != "" and not out.has(t):
+				out.append(t.substr(0, 100))
+		elif "text" in n:
+			var t2 := str(n.get("text")).strip_edges()
+			if t2 != "" and not out.has(t2):
+				out.append(t2.substr(0, 100))
+	elif n is Label3D and n.is_visible_in_tree():
+		var t3 := str(n.get("text")).strip_edges()
+		if t3 != "" and not out.has(t3):
+			out.append(t3.substr(0, 100))
+	for ch in n.get_children():
+		_collect_ui_rec(ch, out)
+		if out.size() >= 30:
+			return
+
+func _all_buttons(n: Node, out: Array) -> void:
+	if out.size() >= 80:
+		return
+	if n != self and n is BaseButton:
+		var b := n as BaseButton
+		if b.is_visible_in_tree() and not b.disabled and b.get_global_rect().size.x > 5.0 and b.get_global_rect().size.y > 5.0:
+			out.append(b)
+	for ch in n.get_children():
+		_all_buttons(ch, out)
+
+func _all_touch_buttons(n: Node, out: Array) -> void:
+	if out.size() >= 60:
+		return
+	if n is TouchScreenButton:
+		var ts := n as TouchScreenButton
+		var is_dis: bool = false
+		if "disabled" in ts:
+			is_dis = bool(ts.get("disabled"))
+		if ts.is_visible_in_tree() and not is_dis:
+			out.append(ts)
+	for ch in n.get_children():
+		_all_touch_buttons(ch, out)
+
+func _best_touch_button(ts_arr: Array) -> TouchScreenButton:
+	if ts_arr.is_empty():
+		return null
+	var best: TouchScreenButton = ts_arr[0]
+	var best_score: int = -1000
+	var words := ["start", "play", "spielen", "starten", "los", "go", "begin", "touch", "ok"]
+	for item in ts_arr:
+		var t := item as TouchScreenButton
+		var label := (str(t.get("action")) + " " + str(t.name)).to_lower()
+		var sc := 0
+		for w in words:
+			if label.find(w) >= 0:
+				sc += 100
+		if sc > best_score:
+			best_score = sc
+			best = t
+	return best
+
+func _touch_click_desc_for(ts: TouchScreenButton) -> String:
+	var pos: Vector2 = ts.global_position
+	_do_touch_click(pos)
+	return "TouchScreenButton '" + str(ts.name) + "' (TouchScreenButton, kein BaseButton!) an " + str(pos) + " per InputEventScreenTouch bedient"
+
+func _stage_input(stage: int) -> String:
+	var pause_info := " [ACHTUNG: SceneTree ist pausiert (get_tree().paused=true)!]" if get_tree().paused else ""
+	var btns: Array = []
+	_all_buttons(get_tree().root, btns)
+	var tbs: Array = []
+	_all_touch_buttons(get_tree().root, tbs)
+
+	if stage == 1:
+		if not btns.is_empty():
+			var best: BaseButton = btns[0]
+			var best_score: int = -1000
+			var words := ["start", "play", "new game", "spielen", "starten", "los", "continue", "weiter", "retry", "restart", "begin", "beginnen"]
+			for item in btns:
+				var b := item as BaseButton
+				var label := (str(b.get("text")) + " " + str(b.name)).to_lower()
+				var sc := 0
+				for w in words:
+					if label.find(w) >= 0:
+						sc += 100
+				if sc > best_score:
+					best_score = sc
+					best = b
+			var btn := best
+			var pos := btn.get_global_rect().get_center()
+			_kind_clicked.append("mouse_button")
+			_do_mouse_click(pos)
+			return "Button '" + str(btn.get("text") if "text" in btn else btn.name) + "' (Node '" + str(btn.name) + "') an " + str(pos) + " geklickt" + pause_info
+		elif not tbs.is_empty():
+			var tb := _best_touch_button(tbs)
+			_kind_clicked.append("touch_button")
+			return _touch_click_desc_for(tb) + pause_info
+		else:
+			_kind_clicked.append("mouse_center")
+			var cpos: Vector2 = get_viewport().get_visible_rect().size * Vector2(0.5, 0.45)
+			_do_mouse_click(cpos)
+			return "Kein BaseButton und kein TouchScreenButton sichtbar -> Mausklick bei " + str(cpos) + " gesendet" + pause_info
+	elif stage == 2:
+		if not tbs.is_empty() and not _kind_clicked.has("touch_button") and not _kind_clicked.has("mouse_button"):
+			_kind_clicked.append("touch_button")
+			return _touch_click_desc_for(_best_touch_button(tbs)) + pause_info
+		_kind_clicked.append("key_space")
+		_do_key_press(KEY_SPACE)
+		return "Keine sichtbare Reaktion auf Schritt 1 -> Leertaste (ui_accept, InputEventKey) gesendet" + pause_info
+	else:
+		_kind_clicked.append("key_enter")
+		_do_key_press(KEY_ENTER)
+		return "Weiterhin keine Szene/Textänderung -> ENTER-Taste (ui_accept, InputEventKey) gesendet" + pause_info
+
+func _do_touch_click(pos: Vector2) -> void:
+	var mm := InputEventMouseMotion.new()
+	mm.position = pos
+	mm.global_position = pos
+	get_viewport().push_input(mm)
+	var down := InputEventScreenTouch.new()
+	down.index = 0
+	down.pressed = true
+	down.position = pos
+	get_viewport().push_input(down)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var up := InputEventScreenTouch.new()
+	up.index = 0
+	up.pressed = false
+	up.position = pos
+	get_viewport().push_input(up)
+
+func _make_key_ev(kc: Key, pressed: bool) -> InputEventKey:
+	var k := InputEventKey.new()
+	k.keycode = kc
+	k.physical_keycode = kc
+	k.pressed = pressed
+	k.echo = false
+	return k
+
+func _do_key_press(kc: Key) -> void:
+	get_viewport().push_input(_make_key_ev(kc, true))
+	await get_tree().process_frame
+	await get_tree().process_frame
+	get_viewport().push_input(_make_key_ev(kc, false))
+
+func _do_mouse_click(pos: Vector2) -> void:
+	var mm := InputEventMouseMotion.new()
+	mm.position = pos
+	mm.global_position = pos
+	get_viewport().push_input(mm)
+	var down := InputEventMouseButton.new()
+	down.button_index = MOUSE_BUTTON_LEFT
+	down.pressed = true
+	down.position = pos
+	down.global_position = pos
+	get_viewport().push_input(down)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var up := InputEventMouseButton.new()
+	up.button_index = MOUSE_BUTTON_LEFT
+	up.pressed = false
+	up.position = pos
+	up.global_position = pos
+	get_viewport().push_input(up)
+
+func _write_json(path: String, data: Array) -> void:
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify(data, "  "))
+		f.close()
+
+func _finish() -> void:
+	if _finishing:
+		return
+	_finishing = true
+	_cleanup_extras()
+	_write_json(_out.path_join(_tag + "_records.json"), _records)
+	print("[GS-DONE] tag=" + _tag + " records=" + str(_records.size()) + " shots=" + str(_done_shots))
+	get_tree().quit(0)
+'''
+
+
+GODOT_SHEET_GD = r'''extends SceneTree
+
+func _initialize() -> void:
+	var spec_path := ""
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--spec="):
+			spec_path = a.substr(7)
+	var f := FileAccess.open(spec_path, FileAccess.READ)
+	if f == null:
+		push_error("Spec fehlt: " + spec_path)
+		quit(2)
+		return
+	var data = JSON.parse_string(f.get_as_text())
+	f.close()
+	var images: Array = data.get("images", [])
+	var out_files: Array = []
+	var cols: int = int(data.get("cols", 3))
+	var tw: int = int(data.get("tile_w", 440))
+	var th: int = int(data.get("tile_h", 250))
+	var per_sheet: int = int(data.get("per_sheet", 9))
+	var out_dir: String = data.get("out_dir", "/var/tmp")
+	DirAccess.make_dir_recursive_absolute(out_dir)
+	var bar_h: int = 24
+	for start in range(0, images.size(), per_sheet):
+		var group: Array = images.slice(start, mini(start + per_sheet, images.size()))
+		var rows: int = int(ceil(float(group.size()) / float(cols)))
+		var gap := 8
+		var W: int = cols * tw + (cols + 1) * gap
+		var H: int = rows * (th + bar_h) + (rows + 1) * gap
+		var sheet := Image.create(W, H, false, Image.FORMAT_RGBA8)
+		sheet.fill(Color(0.13, 0.14, 0.17, 1.0))
+		for i in range(group.size()):
+			var it: Dictionary = group[i]
+			var im := Image.load_from_file(str(it.get("path", "")))
+			var col: int = i % cols
+			var row: int = i / cols
+			var x0: int = gap + col * (tw + gap)
+			var y0: int = gap + row * (th + bar_h + gap)
+			sheet.fill_rect(Rect2i(x0, y0, tw, bar_h), Color(0.22, 0.47, 0.85, 1.0))
+			if im != null and not im.is_empty():
+				im.convert(Image.FORMAT_RGBA8)
+				var sx: float = float(tw) / float(maxi(1, im.get_width()))
+				var sy: float = float(th) / float(maxi(1, im.get_height()))
+				var sc: float = minf(sx, sy)
+				var dw: int = maxi(1, int(im.get_width() * sc))
+				var dh: int = maxi(1, int(im.get_height() * sc))
+				im.resize(dw, dh, Image.INTERPOLATE_BILINEAR)
+				var ox: int = x0 + int((tw - dw) / 2)
+				var oy: int = y0 + bar_h + int((th - dh) / 2)
+				sheet.blit_rect(im, Rect2i(0, 0, dw, dh), Vector2i(ox, oy))
+			var num: int = start + i + 1
+			for k in range(num):
+				sheet.fill_rect(Rect2i(x0 + 5 + k * 8, y0 + 8, 5, bar_h - 16), Color(1, 1, 1, 1))
+		var outp: String = out_dir.path_join("kontaktblatt_" + str(out_files.size() + 1).pad_zeros(2) + ".png")
+		sheet.save_png(outp)
+		out_files.append(outp)
+	var fo := FileAccess.open(out_dir.path_join("gdscript_sheets.json"), FileAccess.WRITE)
+	if fo != null:
+		fo.store_string(JSON.stringify(out_files))
+		fo.close()
+	quit(0)
+'''
+
+
+# ============================================================================
+# Projekt-Kopie vorbereiten: Autoload nur in der Kopie eintragen, Log-Analyse
+# ============================================================================
+
+def inject_autoload(proj_dir: Path, gd_code: str, script_name: str = "game_sight_probe.gd", autoload_name: str = "GameSightProbe") -> None:
+    script_path = proj_dir / script_name
+    script_path.write_text(gd_code, encoding="utf-8")
+    pg = proj_dir / "project.godot"
+    text = pg.read_text(encoding="utf-8", errors="replace")
+    entry = f'{autoload_name}="*res://{script_name}"'
+    if autoload_name in text and script_name in text:
+        return
+    m = re.search(r"(?m)^\[autoload\][ \t]*\r?\n", text)
+    if m:
+        text = text[:m.end()] + entry + "\n" + text[m.end():]
+    else:
+        if not text.endswith("\n"):
+            text += "\n"
+        text += f"\n[autoload]\n{entry}\n"
+    pg.write_text(text, encoding="utf-8")
+
+
+def parse_config_version(proj_dir: Path) -> int:
+    try:
+        txt = (proj_dir / "project.godot").read_text(encoding="utf-8", errors="replace")
+        m = re.search(r"config_version\s*=\s*(\d+)", txt)
+        if m:
+            return int(m.group(1))
+    except Exception:
+        pass
+    return 0
+
+
+HARMLESS_SUBSTR = (
+    "resources still in use at exit",
+    "ObjectDB instances leaked at exit",
+    "Leaked instance:",
+    "libpng warning:",
+    "XDG_DATA_DIRS environment variable is not set",
+    "Audio driver: Dummy",
+    "WARNING: V-Sync",
+    "vSync",
+)
+
+
+def is_harmless_noise(line: str) -> bool:
+    return any(k in line for k in HARMLESS_SUBSTR)
+
+
+def parse_godot_log(text: str, tag: str) -> Dict[str, Any]:
+    """
+    Analysiert Godot-Stdout/Stderr:
+    - Extrahiert echte SCRIPT ERROR / Parse Error / USER ERROR / ERROR-Zeilen samt GDScript-Datei:Zeile.
+    - Trennt harmloses Rauschen beim Beenden ('2 resources still in use at exit') in 'hinweise' statt 'fehler'.
+    - Zerlegt das Log an [GS-SCENE-MARK]-Markern -> Fehler werden der richtigen Szene zugeordnet.
+    """
+    lines = text.splitlines()
+    segment = "__start_oder_hauptszene__"
+    errors_by_seg: Dict[str, List[Dict[str, Any]]] = {}
+    all_err_map: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    hints_set: List[str] = []
+    warnings_set: List[str] = []
+    click_info: List[str] = []
+    missing_res: List[str] = []
+
+    def _add_error(seg: str, kind: str, msg: str, loc: str = "") -> None:
+        key = (kind, msg.strip()[:240] + "|" + loc)
+        if key in all_err_map:
+            all_err_map[key]["count"] += 1
+            if seg not in all_err_map[key]["segments"]:
+                all_err_map[key]["segments"].append(seg)
+        else:
+            all_err_map[key] = {
+                "run_tag": tag, "kind": kind, "message": msg.strip()[:360], "location": loc,
+                "segments": [seg], "count": 1,
+            }
+        bucket = errors_by_seg.setdefault(seg, [])
+        bucket.append({"kind": kind, "message": msg.strip()[:240], "location": loc})
+
+    i = 0
+    while i < len(lines):
+        raw = lines[i]
+        line = raw.strip()
+        i += 1
+        if not line:
+            continue
+        if line.startswith("[GS-SCENE-MARK]"):
+            segment = line.split("]", 1)[1].strip()
+            continue
+        if line.startswith("[GS-CLICK]"):
+            click_info.append(line.split("]", 1)[1].strip())
+            continue
+        if is_harmless_noise(line):
+            msg_clean = line.replace("ERROR:", "").replace("WARNING:", "").strip()
+            if msg_clean not in hints_set and len(hints_set) < 20:
+                hints_set.append(msg_clean[:220])
+            continue
+        # Resource-Ladefehler gezielt sammeln:
+        m_fail = re.search(r"(Failed loading resource:\s*res://[^\s,]+|Failed to load scene[^\n]{0,140}|Cannot open file 'res://[^']+')", line)
+        if m_fail:
+            mr = m_fail.group(1)
+            if mr not in missing_res and len(missing_res) < 40:
+                missing_res.append(mr)
+
+        is_err = (
+            line.startswith("SCRIPT ERROR:")
+            or line.startswith("USER ERROR:")
+            or line.startswith("Parse Error:")
+            or line.startswith("ERROR:")
+            or ("SCRIPT ERROR:" in line)
+            or ("Parse Error:" in line and not line.startswith("at:"))
+        )
+        if is_err:
+            kind = "script_error"
+            if "Parse Error:" in line:
+                kind = "parse_error"
+            elif line.startswith("USER ERROR:"):
+                kind = "user_error"
+            elif not line.startswith("SCRIPT ERROR:"):
+                kind = "engine_error"
+            msg = line
+            # Bereinige Prefix, behalte aber INFO für Agenten:
+            if msg.startswith("ERROR:"):
+                msg = msg[len("ERROR:"):].strip()
+            # Folgezeilen nach 'at:' oder 'res://' einlesen (nur eingerückte GDScript-Zeilen)
+            loc = ""
+            extra_ctx = 0
+            j = i
+            while j < len(lines) and extra_ctx < 3:
+                nl = lines[j]
+                if not nl.startswith((" ", "\t")):
+                    break
+                s = nl.strip()
+                j += 1
+                extra_ctx += 1
+                if s.startswith("at:") or (s.startswith("res://") and ".gd:" in s):
+                    loc = (loc + " ; " + s).strip(" ;")
+                    i = j
+                    if loc:
+                        break
+                elif "GDScript backtrace" in s:
+                    i = j
+            _add_error(segment, kind, msg, loc)
+            continue
+        if line.startswith("WARNING:"):
+            w = line[8:].strip()
+            # Sehr wiederkehrende OpenGL-Vsync-Warnungen etc. nicht mit hundertfacher Wiederholung spammen
+            if w not in warnings_set and len(warnings_set) < 20:
+                warnings_set.append(w[:240])
+
+    all_errors = sorted(all_err_map.values(), key=lambda e: -e["count"])
+    # Segment-Buckets deduplizieren und auf Top 20 je Szene begrenzen
+    clean_seg: Dict[str, List[Dict[str, Any]]] = {}
+    for seg, items in errors_by_seg.items():
+        seen = set()
+        uniq = []
+        for it in items:
+            k = (it["kind"], it["message"])
+            if k in seen:
+                continue
+            seen.add(k)
+            uniq.append(it)
+            if len(uniq) >= 20:
+                break
+        clean_seg[seg] = uniq
+
+    return {
+        "errors": all_errors[:80],
+        "errors_total_distinct": len(all_errors),
+        "errors_by_segment": clean_seg,
+        "hints": hints_set,
+        "warnings_top": warnings_set[:15],
+        "click_info": click_info,
+        "missing_resources": missing_res,
+    }
+
+
+def compute_project_resolution(pg: Dict[str, Any], res_arg: str) -> Tuple[int, int]:
+    if res_arg and res_arg.lower() != "auto" and "x" in res_arg.lower():
+        parts = res_arg.lower().split("x")
+        try:
+            return max(160, int(parts[0])), max(120, int(parts[1]))
+        except ValueError:
+            pass
+    w = max(64, int(pg.get("vp_width") or 1280))
+    h = max(64, int(pg.get("vp_height") or 720))
+    # Nur verkleinern, wenn größer als sinnvoller Software-Render-Rahmen — Seitenverhältnis IMMER behalten!
+    scale = min(1.0, 1280.0 / w, 960.0 / h, math.sqrt((1280 * 720) / float(w * h)))
+    return int(round(w * scale / 2) * 2), int(round(h * scale / 2) * 2)
+
+
+def run_godot_session(
+    godot_bin: str,
+    iso: Path,
+    env: Dict[str, str],
+    log_dir: Path,
+    gs_out: Path,
+    tag: str,
+    mode: str,
+    res_w: int,
+    res_h: int,
+    method: str,
+    timeout_s: float,
+    extra_user_args: List[str],
+    positional_scene: str = "",
+    driver: str = "opengl3",
+    extra_env: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    gs_out.mkdir(parents=True, exist_ok=True)
+    user_args = [
+        f"--gs-out={gs_out}",
+        f"--gs-tag={tag}",
+        f"--gs-mode={mode}",
+    ] + extra_user_args
+
+    godot_args = [
+        godot_bin,
+        "--path", str(iso),
+        "--audio-driver", "Dummy",
+        "--windowed",
+        "--rendering-driver", driver,
+        "--rendering-method", method,
+        "--resolution", f"{res_w}x{res_h}",
+    ]
+    if positional_scene:
+        godot_args.append(positional_scene)
+    godot_args += ["--"] + user_args
+
+    cmd = ["xvfb-run", "-a", "-s", "-screen 0 1920x1200x24"] + godot_args
+    # Fallback, falls xvfb-run fehlt aber Xvfb da ist:
+    if not shutil.which("xvfb-run"):
+        log("Warnung: xvfb-run nicht im PATH gefunden! Versuche direkten Start (benötigt DISPLAY) ...")
+        cmd = godot_args
+    lfile = log_dir / f"run_{tag}.log"
+    run_env = dict(env)
+    if extra_env:
+        run_env.update(extra_env)
+    rc, out, err, timed_out = run_proc(cmd, cwd=iso, env=run_env, timeout_s=timeout_s, log_file=lfile)
+    combined = (out or "") + "\n" + (err or "")
+    # Logs könnten auch im lfile stehen (run_proc hat full gespeichert) -> Text aus Datei ist vollständig:
+    try:
+        combined_full = lfile.read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        combined_full = combined
+    parsed = parse_godot_log(combined_full, tag)
+    return {
+        "tag": tag, "mode": mode, "rc": rc, "timed_out": timed_out,
+        "log_path": str(lfile), "log_text": combined_full, "log_analysis": parsed,
+        "gs_out": str(gs_out),
+    }
+
+
+def collect_records_from_run(gs_out: Path, tag: str, iso: Path, out_shots_dir: Path, run_log_text: str) -> List[Dict[str, Any]]:
+    rec_file = gs_out / f"{tag}_records.json"
+    records: List[Dict[str, Any]] = []
+    if rec_file.exists():
+        try:
+            data = json.loads(rec_file.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                records = data
+        except Exception:
+            pass
+    # Falls Prozess abgestürzt/beendet wurde, bevor JSON geschrieben wurde:
+    if not records:
+        # Aus [GS-SHOT]-Zeilen + PNG-Dateien rekonstruieren!
+        shots_in_log = re.findall(r"\[GS-SHOT\]\s*(\S+\.png)", run_log_text)
+        existing_pngs = sorted(p for p in gs_out.glob(f"{tag}_*.png"))
+        by_name = {p.name: p for p in existing_pngs}
+        ordered_names = []
+        for sp in shots_in_log:
+            nm = Path(sp).name
+            if nm in by_name and nm not in ordered_names:
+                ordered_names.append(nm)
+        for nm in ordered_names + [p.name for p in existing_pngs if p.name not in ordered_names]:
+            records.append({
+                "label": Path(nm).stem,
+                "tag": tag, "frame": 0, "wall_ms": 0,
+                "requested_scene": "", "active_scene": "(rekonstruiert aus Log nach Abbruch)",
+                "shot_file": nm, "png_path": str(by_name[nm]),
+                "width": 0, "height": 0, "ui_texts": [], "nodes_in_tree": 0,
+            })
+        # Fehlgeschlagenen Szenen aus [GS-SCENE-ERR] rekonstruieren:
+        for m in re.finditer(r"\[GS-SCENE-ERR\] path=(\S+) err=(\d+)(?: \(([^)]*)\))?", run_log_text):
+            sc, code, emsg = m.group(1), int(m.group(2)), m.group(3) or ""
+            if not any(r.get("requested_scene") == sc for r in records):
+                records.append({
+                    "requested_scene": sc, "loaded": False, "error_code": code,
+                    "error_msg": emsg, "shot_file": "", "png_path": "",
+                    "ui_texts": [], "active_scene": "(Fehler beim Szenenwechsel)",
+                })
+    # Bilder vom schnellen Arbeitslauf in den persistenten Ausgabeordner kopieren:
+    out_shots_dir.mkdir(parents=True, exist_ok=True)
+    final_records: List[Dict[str, Any]] = []
+    for r in records:
+        nm = r.get("shot_file") or ""
+        src_p = gs_out / nm if nm else None
+        if src_p and src_p.exists() and src_p.stat().st_size > 0:
+            dst_p = out_shots_dir / nm
+            if dst_p.exists():
+                # gleiche Quelldatei -> überschreiben ok
+                pass
+            shutil.copy2(src_p, dst_p)
+            r["png_path"] = str(dst_p)
+            r["has_image"] = True
+        else:
+            r["png_path"] = ""
+            r["has_image"] = False
+        if "loaded" not in r:
+            r["loaded"] = bool(r["has_image"])
+        final_records.append(r)
+    return final_records
+
+
+# ============================================================================
+# Bild-Analyse und Kontaktblätter (mit Pillow — Fallback via Godot Image-Klasse)
+# ============================================================================
+
+def analyze_image(png_path: Path) -> Dict[str, Any]:
+    """Liefert eine kleine Einschätzung zum Bildinhalt (nur Statistik, kein 'Sehen'!)."""
+    info: Dict[str, Any] = {}
+    try:
+        from PIL import Image  # type: ignore
+        with Image.open(png_path) as im:
+            w, h = im.size
+            info["width"], info["height"] = w, h
+            rgb = im.convert("RGB")
+            small = rgb.resize((64, 64))
+            px = list(small.get_flattened_data()) if hasattr(small, "get_flattened_data") else list(small.getdata())
+            lums = [0.299 * r + 0.587 * g + 0.114 * b for r, g, b in px]
+            mean_l = sum(lums) / len(lums)
+            var = sum((v - mean_l) ** 2 for v in lums) / len(lums)
+            std_l = math.sqrt(var)
+            dark_frac = sum(1 for l in lums if l < 12) / len(lums)
+            # Quantisierte dominante Farbe (auf 8x8 Blockungen):
+            qmap: Dict[Tuple[int, int, int], int] = {}
+            for r, g, b in px:
+                key = (r // 16, g // 16, b // 16)
+                qmap[key] = qmap.get(key, 0) + 1
+            dom_frac = max(qmap.values()) / len(px)
+            info["mean_lum"] = round(mean_l, 1)
+            info["std_lum"] = round(std_l, 1)
+            info["dark_frac"] = round(dark_frac, 3)
+            info["dom_color_frac"] = round(dom_frac, 3)
+            notes = []
+            if mean_l < 5.0 or dark_frac > 0.985:
+                notes.append("wirkt nahezu komplett schwarz")
+            elif dom_frac > 0.96:
+                notes.append(f"wirkt nahezu einfarbig (eine Farbe auf ~{int(dom_frac*100)}% der Fläche)")
+            elif std_l < 4.0:
+                notes.append("sehr geringer Kontrast")
+            info["visual_note"] = "; ".join(notes)
+            # Thumbnail-Signatur für Pixel-Diff:
+            info["_sig"] = [int(round(v)) for v in lums]
+    except Exception:
+        pass
+    return info
+
+
+def sig_diff_pct(a: Optional[Dict[str, Any]], b: Optional[Dict[str, Any]]) -> Optional[float]:
+    sa = (a or {}).get("_sig")
+    sb = (b or {}).get("_sig")
+    if not sa or not sb or len(sa) != len(sb):
+        return None
+    d = sum(abs(x - y) for x, y in zip(sa, sb)) / (len(sa) * 255.0) * 100.0
+    return round(d, 2)
+
+
+def short_scene_label(path_str: str, max_len: int = 28) -> str:
+    if not path_str:
+        return ""
+    s = path_str
+    if s.startswith("res://"):
+        s = s[len("res://"):]
+    s = re.sub(r"\.tscn$", "", s)
+    base = s.rsplit("/", 1)[-1]
+    return base[:max_len]
+
+
+def make_contact_sheets(
+    items: List[Dict[str, Any]],
+    out_dir: Path,
+    godot_bin: str,
+    env: Dict[str, str],
+    work_dir: Path,
+    per_sheet: int = 9,
+    cols: int = 3,
+    tile_w: int = 420,
+    tile_h: int = 250,
+) -> Tuple[List[str], Dict[int, Dict[str, Any]]]:
+    """
+    Baut nummerierte Kontaktblätter. Gibt (pfade_zu_bildern, legende_map_global_nr -> info) zurück.
+    items-Einträge haben schon 'path' und 'caption'. Nummerierung ist 1-basiert über alle Blätter hinweg.
+    """
+    legend: Dict[int, Dict[str, Any]] = {}
+    for idx, it in enumerate(items, start=1):
+        legend[idx] = it
+
+    sheet_paths: List[Path] = []
+    try:
+        from PIL import Image, ImageDraw, ImageFont  # type: ignore
+        font = None
+        has_ttf = False
+        for ttf in (
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "C:/Windows/Fonts/arial.ttf",
+        ):
+            if Path(ttf).exists():
+                try:
+                    font = ImageFont.truetype(ttf, 16)
+                    has_ttf = True
+                    break
+                except Exception:
+                    pass
+        if font is None:
+            try:
+                font = ImageFont.load_default(size=16)
+            except Exception:
+                font = ImageFont.load_default()
+
+        def _safe_txt(s: str) -> str:
+            if has_ttf:
+                return s
+            # Nur wenn wirklich Fallback-Bitmap-Font aktiv ist: Umlaute umwandeln, damit kein □-Kästchen erscheint:
+            repl = {"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ß": "ss", "—": "-", "–": "-"}
+            return "".join(repl.get(ch, ch) for ch in s)
+        gap = 10
+        bar_h = 30
+        W = cols * tile_w + (cols + 1) * gap
+        for start in range(0, len(items), per_sheet):
+            group = items[start:start + per_sheet]
+            rows = int(math.ceil(len(group) / float(cols)))
+            H = rows * (tile_h + bar_h) + (rows + 1) * gap + 34
+            sheet = Image.new("RGB", (W, H), (22, 24, 30))
+            draw = ImageDraw.Draw(sheet)
+            hdr = f"Game Sight - Bilder {start + 1} bis {start + len(group)} (insgesamt {len(items)})"
+            draw.text((gap + 4, 8), _safe_txt(hdr), fill=(235, 238, 245), font=font)
+            for i, it in enumerate(group):
+                num = start + i + 1
+                col = i % cols
+                row = i // cols
+                x0 = gap + col * (tile_w + gap)
+                y0 = 34 + gap + row * (tile_h + bar_h + gap)
+                draw.rectangle([x0, y0, x0 + tile_w, y0 + bar_h], fill=(40, 95, 165))
+                cap = f"{num}. {_safe_txt(str(it.get('caption', '')))}"[:52]
+                draw.text((x0 + 8, y0 + 6), cap, fill=(255, 255, 255), font=font)
+                draw.rectangle([x0, y0 + bar_h, x0 + tile_w, y0 + bar_h + tile_h], fill=(8, 8, 10))
+                try:
+                    with Image.open(it["path"]) as im:
+                        rgb = im.convert("RGB")
+                        sc = min(tile_w / float(rgb.width), tile_h / float(rgb.height))
+                        dw, dh = max(1, int(rgb.width * sc)), max(1, int(rgb.height * sc))
+                        res = rgb.resize((dw, dh), Image.LANCZOS)
+                        ox = x0 + (tile_w - dw) // 2
+                        oy = y0 + bar_h + (tile_h - dh) // 2
+                        sheet.paste(res, (ox, oy))
+                except Exception as e:
+                    draw.text((x0 + 10, y0 + bar_h + 20), f"(Bild nicht lesbar: {e})"[:48], fill=(255, 120, 120), font=font)
+            sp = out_dir / f"{len(sheet_paths) + 1:02d}_kontaktblatt.jpg"
+            sheet.save(sp, format="JPEG", quality=88, optimize=True)
+            sheet_paths.append(sp)
+        return [str(p.resolve()) for p in sheet_paths], legend
+    except Exception as e:
+        log(f"Pillow nicht verfügbar oder fehlgeschlagen ({e}) -> Kontaktblatt-Fallback über Godot Image-Klasse.")
+
+    if not godot_bin:
+        log("Fallback-Kontaktblatt nicht möglich (kein Pillow und kein Godot-Binary für die Image-Klasse) -> nenne Einzelbildpfade im Bericht.")
+        return [], legend
+
+    # Fallback ohne Pillow: Godot --headless mit Image.create/blit_rect (Pixel funktionieren im headless-Image-Kontext!)
+    # Es gibt hier keine Schrift, daher Balken mit Strichmarken (Kachel 1 = 1 Strich, Kachel 10 = 10 Striche) + Legende im Bericht.
+    spec = {
+        "images": [{"path": str(Path(it["path"]).resolve())} for it in items],
+        "cols": cols, "tile_w": tile_w, "tile_h": tile_h, "per_sheet": per_sheet,
+        "out_dir": str(work_dir / "fallback_sheets"),
+    }
+    sdir = out_dir / "logs" / "_sheet_fallback_work"
+    sdir.mkdir(parents=True, exist_ok=True)
+    spec["out_dir"] = str(sdir)
+    spec_p = sdir / "sheet_spec.json"
+    spec_p.write_text(json.dumps(spec, indent=2), encoding="utf-8")
+    gd_p = sdir / "make_sheet.gd"
+    gd_p.write_text(GODOT_SHEET_GD, encoding="utf-8")
+    run_proc([godot_bin, "--headless", "-s", str(gd_p), "--", f"--spec={spec_p}"], cwd=sdir, env=env, timeout_s=90, log_file=sdir / "make_sheet.log")
+    out_gd = spec["out_dir"]
+    made = sorted(Path(out_gd).glob("kontaktblatt_*.png")) if Path(out_gd).exists() else []
+    final_sheets: List[str] = []
+    for p in made:
+        dst = out_dir / f"{len(final_sheets) + 1:02d}_kontaktblatt.png"
+        shutil.copy2(p, dst)
+        final_sheets.append(str(dst.resolve()))
+    shutil.rmtree(sdir, ignore_errors=True)
+    return final_sheets, legend
+
+
+# ============================================================================
+# Godot-End-to-End-Lauf
+# ============================================================================
+
+def inspect_godot(
+    iso: Path,
+    args: argparse.Namespace,
+    out_dir: Path,
+    work_base: Path,
+    run_dir: Path,
+) -> Dict[str, Any]:
+    pg_path = iso / "project.godot"
+    pg = parse_project_godot(pg_path)
+    cfg_ver = parse_config_version(iso)
+    pg["config_version"] = cfg_ver
+    log(f"Godot-Projekt erkannt: '{pg['name']}' (Features: {pg['features']}, Hauptszene: {pg['main_scene'] or 'KEINE'})")
+
+    warnings_report: List[str] = []
+    if cfg_ver == 3 or (pg["minor_version"] and pg["minor_version"].startswith("3.")):
+        warnings_report.append(
+            "ACHTUNG: Dieses Projekt hat config_version=3 (Godot 3.x!). Game Sight ist für Godot 4 optimiert. "
+            "Automatisch geladene Godot-4-Versionen können Godot-3-Projekte nicht korrekt öffnen. "
+            "Gib ggf. ein Godot-4-Projekt an oder teste --godot-version passend."
+        )
+    main_res = pg["main_scene"]
+    main_on_disk = iso / main_res[len("res://"):] if main_res.startswith("res://") else None
+    main_exists = bool(main_on_disk and main_on_disk.exists())
+    if main_res and not main_exists:
+        warnings_report.append(f"In project.godot steht run/main_scene = {main_res}, aber diese Datei existiert im Projekt NICHT!")
+    elif not main_res:
+        warnings_report.append("In project.godot ist KEINE run/main_scene eingetragen (Spiel ohne Startmenü-/Starthauptszene oder nur Editor-Szenen).")
+
+    scenes_all = find_scenes_in_proj(iso)
+    positional_scene = ""
+    fallback_scene = scenes_all[0] if scenes_all else ""
+    if not main_exists and fallback_scene:
+        positional_scene = fallback_scene[len("res://"):]  # relativer Szenenpfad als Positional-Argument
+        warnings_report.append(f"Game Sight startet stattdessen die erste gefundene Szene als Ersatz: {fallback_scene} (ohne Editor-Projektmanager).")
+    elif main_exists:
+        positional_scene = ""  # normalen Spielstart mit run/main_scene durchlaufen lassen!
+
+    has_cs_sources = bool(list(iso.glob("*.cs"))) or any(p.name.endswith(".cs") for p in iso.rglob("*.cs") if ".godot" not in p.parts)
+    if has_cs_sources:
+        pg["has_csharp"] = True
+
+    # Für C#-Projekte ggf. rootless .NET SDK bereitstellen (vor dem Import, damit Godot Mono dotnet findet):
+    csharp_info: Dict[str, Any] = {"detected": bool(pg["has_csharp"])}
+    denv: Dict[str, str] = {}
+    dotnet_exe = ""
+    if pg["has_csharp"]:
+        dotnet_exe, denv, dn_note = ensure_dotnet_sdk(args, work_base)
+        csharp_info["dotnet_note"] = dn_note
+        csharp_info["dotnet_exe"] = dotnet_exe
+        log(dn_note)
+        if dotnet_exe:
+            env_path_add = str(Path(dotnet_exe).resolve().parent)
+            # Relevante Umgebungsvariablen für dotnet (build) UND godot (hostfxr) kombinieren:
+            denv["PATH"] = env_path_add + os.pathsep + denv.get("PATH", os.environ.get("PATH", ""))
+
+    env = make_isolated_env(work_base, denv)
+    # PATH muss für Godot (damit es 'dotnet' findet) und für Subprozess-aufrufe stimmen:
+    if dotnet_exe:
+        dp_dir = str(Path(dotnet_exe).resolve().parent)
+        cur_path = env.get("PATH", os.environ.get("PATH", ""))
+        if dp_dir not in cur_path.split(os.pathsep):
+            env["PATH"] = dp_dir + os.pathsep + cur_path
+
+    godot_bin, godot_source = ensure_godot_binary(args, pg["minor_version"], work_base, mono=pg["has_csharp"])
+    rc_v, out_v, err_v, _ = run_proc([godot_bin, "--version"], cwd=iso, env=env, timeout_s=20)
+    godot_ver_str = ((out_v or "") + (err_v or "")).strip().splitlines()[-1] if (out_v or err_v).strip() else "unbekannt"
+    log(f"Verwendetes Godot: {godot_bin} ({godot_ver_str})")
+    if pg["has_csharp"] and ".mono" not in godot_ver_str.lower() and not (Path(godot_bin).parent / "GodotSharp").is_dir():
+        warnings_report.append(
+            f"C#-Projekt wurde mit einer Godot-Binary OHNE .NET-/Mono-Modul gestartet (`--version` meldet `{godot_ver_str}`). "
+            "Solche Builds können C#-Skripte (`*.cs`) nicht laden. Lass Game Sight die Mono-Variante automatisch wählen "
+            "(nicht --godot-bin auf die Nicht-Mono-Build zeigen lassen)."
+        )
+
+    csproj_path: Optional[Path] = None
+    cs_asm_name = ""
+    if pg["has_csharp"]:
+        csproj_path, cs_asm_name, cs_setup_notes = prepare_csharp_on_copy(iso, godot_ver_str, pg)
+        csharp_info["csproj_on_copy"] = csproj_path.name
+        csharp_info["assembly_name"] = cs_asm_name
+        csharp_info["setup_notes"] = cs_setup_notes
+        if not dotnet_exe:
+            warnings_report.append(
+                "Dieses Projekt enthält C# (csproj/.cs bzw. C#-Feature), aber es konnte kein 'dotnet' (.NET SDK) gefunden oder installiert werden — "
+                "C#-Skripte können so nicht kompiliert werden. GDScript-Teile/andere Szenen werden trotzdem gerendert. Grund: " + str(csharp_info.get("dotnet_note", ""))
+            )
+
+
+    log_dir = out_dir / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1) Import auf der isolierten Kopie (erzeugt .godot/imported — Original bleibt garantiert ohne .godot!)
+    import_info: Dict[str, Any] = {"skipped": bool(args.skip_import)}
+    if not args.skip_import:
+        log(f"Importiere Ressourcen in der isolierten Kopie (--headless --import, Timeout {args.import_timeout}s) ...")
+        imp_cmd = [godot_bin, "--headless", "--path", str(iso), "--import"]
+        imp_lfile = log_dir / "import.log"
+        irc, iout, ierr, ito = run_proc(imp_cmd, cwd=iso, env=env, timeout_s=args.import_timeout, log_file=imp_lfile)
+        imp_txt = imp_lfile.read_text(encoding="utf-8", errors="replace") if imp_lfile.exists() else (iout + ierr)
+        imp_parsed = parse_godot_log(imp_txt, "import")
+        imp_parsed["errors"] = [
+            e for e in imp_parsed["errors"]
+            if not ("is_cmdline_mode" in str(e.get("location", "")) or 'Parameter "singleton" is null' in str(e.get("message", "")))
+        ]
+        imp_dir = iso / ".godot" / "imported"
+        imp_count = sum(1 for _ in imp_dir.iterdir()) if imp_dir.exists() else 0
+        import_info.update({
+            "rc": irc, "timed_out": ito, "imported_cache_files": imp_count,
+            "errors": imp_parsed["errors"][:25], "missing_resources": imp_parsed["missing_resources"][:25],
+            "log_path": str(imp_lfile),
+        })
+        log(f"Import beendet (rc={irc}, Timeout={ito}, {imp_count} Dateien in .godot/imported).")
+
+    # C# Lösung auf Kopie bauen (dotnet build schreibt über Godot.NET.Sdk direkt in .godot/mono/temp/bin/Debug/<Assembly>.dll):
+    if pg["has_csharp"] and csproj_path is not None and dotnet_exe:
+        cs_timeout = int(getattr(args, "csharp_timeout", 180) or 180)
+        log(f"Kompiliere C#-Projekt auf Kopie mit dotnet build (Timeout {cs_timeout}s, ohne MSBuild-Server im RAM) ...")
+        b_log = log_dir / "dotnet_build.log"
+        brc, bout, berr, bto = run_proc(
+            [dotnet_exe, "build", str(csproj_path), "-c", "Debug", "-m:1", "-p:UseSharedCompilation=false", "--nologo"],
+            cwd=iso, env=env, timeout_s=cs_timeout, log_file=b_log,
+        )
+        btxt = b_log.read_text(encoding="utf-8", errors="replace") if b_log.exists() else (bout + berr)
+        clean_cs_errs: List[Dict[str, str]] = []
+        seen_ce = set()
+        for ln in btxt.splitlines():
+            mm = re.search(r"^\s*(.+?\.cs)\(\d+(?:,\d+)?\):\s*error\s+(CS\d+):\s+(.+?)\s*(?:\[.*\])?$", ln)
+            if mm:
+                key_ce = (mm.group(1), mm.group(2), mm.group(3))
+                if key_ce not in seen_ce:
+                    seen_ce.add(key_ce)
+                    clean_cs_errs.append({"file": mm.group(1), "msg": f"{mm.group(2)}: {mm.group(3).strip()}"})
+            else:
+                mm2 = re.search(r"error\s+(CS\d+):\s+(.+)$", ln)
+                if mm2:
+                    msg_s = f"{mm2.group(1)}: {mm2.group(2).split('[')[0].strip()}"
+                    if msg_s not in seen_ce:
+                        seen_ce.add(msg_s)
+                        clean_cs_errs.append({"file": "", "msg": msg_s})
+        csharp_info.update({
+            "build_rc": brc, "build_timed_out": bto, "build_log": str(b_log),
+            "errors": clean_cs_errs[:30],
+            "assembly_expected_dll": str(iso / ".godot" / "mono" / "temp" / "bin" / "Debug" / f"{cs_asm_name}.dll"),
+            "assembly_dll_exists": (iso / ".godot" / "mono" / "temp" / "bin" / "Debug" / f"{cs_asm_name}.dll").is_file(),
+        })
+        log(f"C# dotnet build beendet: rc={brc}, Timeout={bto}, {len(clean_cs_errs)} Fehlermeldungen im Log gezählt.")
+        if brc != 0:
+            warnings_report.append(
+                f"Der C#-Build auf der Kopie (`dotnet build`) ist mit rc={brc} fehlgeschlagen ({len(clean_cs_errs)} Fehler unten gelistet, volles Log: logs/dotnet_build.log). "
+                "Das ist ein echter Befund über den halbfertigen Code — Game Sight startet trotzdem und fotografiert, was ladbar ist!"
+            )
+
+    # Autoload erst NACH dem Import injizieren
+    inject_autoload(iso, GODOT_PROBE_GD)
+
+    res_w, res_h = compute_project_resolution(pg, args.resolution)
+    log(f"Fenster-/Render-Auflösung für diese Sichtung: {res_w}x{res_h} (Projekt-Viewport: {pg['vp_width']}x{pg['vp_height']})")
+
+    method = args.rendering_method or "gl_compatibility"
+    driver = "opengl3"
+    if method == "forward_plus":
+        driver = "vulkan"
+        warnings_report.append(
+            "Du hast --rendering-method forward_plus gewählt: das erzwingt Vulkan (falls --rendering-driver nicht geändert). "
+            "Achtung: Auf Vulkan mit lavapipe (CPU-Software-Vulkan) können komplexe 3D-Szenen in dieser 2-CPU-Sandbox extrem langsam sein (live beobachtet: Stillstand >60 s)! "
+            "Standardempfehlung: --rendering-method gl_compatibility (OpenGL3 auf Mesa llvmpipe)."
+        )
+    driver = args.rendering_driver or driver
+
+    extra_render_env = {}
+    if method == "forward_plus" and driver == "vulkan":
+        # Mesa lavapipe ICD falls vorhanden:
+        for icd in ("/usr/share/vulkan/icd.d/lvp_icd.x86_64.json", "/usr/share/vulkan/icd.d/lvp_icd.json"):
+            if Path(icd).exists():
+                extra_render_env["VK_ICD_FILENAMES"] = icd
+                break
+
+    gs_raw = run_dir / "gs_raw"
+    shots_dir = out_dir / "shots"
+
+    all_records: List[Dict[str, Any]] = []
+    runs_summary: List[Dict[str, Any]] = []
+
+    # 2) Hauptlauf A: ohne Klick (beobachtet Spielstart / automatisches Spielverhalten)
+    log("Starte Spiel in Xvfb (ohne --headless, OpenGL3 Compatibility via Mesa llvmpipe) ...")
+    max_ms_main = int(args.main_timeout * 0.78 * 1000)
+    r_main = run_godot_session(
+        godot_bin=godot_bin, iso=iso, env=env, log_dir=log_dir, gs_out=gs_raw,
+        tag="start", mode="main", res_w=res_w, res_h=res_h, method=method,
+        timeout_s=float(args.main_timeout),
+        extra_user_args=[f"--gs-frames={args.frames}", "--gs-auto-click=0", f"--gs-max-ms={max_ms_main}", f"--gs-fallback-scene={fallback_scene}"],
+        positional_scene=positional_scene, driver=driver, extra_env=extra_render_env,
+    )
+    rec_main = collect_records_from_run(gs_raw, "start", iso, shots_dir, r_main["log_text"])
+    rec_main.sort(key=lambda r: r.get("frame", 0))
+    runs_summary.append({k: v for k, v in r_main.items() if k != "log_text"})
+
+    # Pixel-Differenzen zwischen den Start-Bildern berechnen (zeigt, ob sich überhaupt etwas bewegt):
+    for i, r in enumerate(rec_main):
+        if r.get("has_image"):
+            im_info = analyze_image(Path(r["png_path"]))
+            r["image_stats"] = {k: v for k, v in im_info.items() if not k.startswith("_")}
+            prev_im = rec_main[i - 1] if i > 0 and rec_main[i - 1].get("has_image") else None
+            if prev_im is not None:
+                r["diff_to_prev_start_pct"] = sig_diff_pct(prev_im.get("_full_info"), im_info)
+            r["_full_info"] = im_info
+    for r in rec_main:
+        r.pop("_full_info", None)
+        r["gruppe"] = "Hauptspiel (ohne Klick)"
+        r["anlass"] = f"Automatischer Screenshot bei Frame {r.get('frame')}, nach {round(r.get('wall_ms', 0)/1000.0, 1)}s Laufzeit."
+    all_records.extend(rec_main)
+    log(f"Hauptlauf 'start' fertig: {sum(1 for r in rec_main if r.get('has_image'))} Screenshots, Timeout={r_main['timed_out']}, rc={r_main['rc']}.")
+
+    # 3) Hauptlauf B: mit Button-Klick (versucht Startmenü zu verlassen!)
+    click_text_from_log = ""
+    rec_click: List[Dict[str, Any]] = []
+    if not args.no_click:
+        log("Starte zweiten Durchlauf mit simuliertem Klick auf einen sichtbaren Button (z. B. Start/Play) ...")
+        click_fr = int(args.click_frame)
+        c_frames = args.click_frames
+        r_click = run_godot_session(
+            godot_bin=godot_bin, iso=iso, env=env, log_dir=log_dir, gs_out=gs_raw,
+            tag="click", mode="main", res_w=res_w, res_h=res_h, method=method,
+            timeout_s=float(args.main_timeout),
+            extra_user_args=[
+                f"--gs-frames={c_frames}", "--gs-auto-click=1", f"--gs-click-frame={click_fr}",
+                f"--gs-max-ms={max_ms_main}", f"--gs-fallback-scene={fallback_scene}",
+            ],
+            positional_scene=positional_scene, driver=driver, extra_env=extra_render_env,
+        )
+        rec_click = collect_records_from_run(gs_raw, "click", iso, shots_dir, r_click["log_text"])
+        rec_click.sort(key=lambda r: (0 if r.get("frame", 0) < click_fr else 1, r.get("frame", 0)))
+        runs_summary.append({k: v for k, v in r_click.items() if k != "log_text"})
+        for r in rec_click:
+            if r.get("has_image"):
+                im_info = analyze_image(Path(r["png_path"]))
+                r["image_stats"] = {k: v for k, v in im_info.items() if not k.startswith("_")}
+            fr = r.get("frame", 0)
+            r["gruppe"] = "Vor Klick" if fr < click_fr else "Nach Button-Klick"
+            r["ist_vor_klick"] = bool(fr < click_fr)
+            r["anlass"] = (f"Vor Klick (Frame {fr}) — zeigt Ausgangszustand." if fr < click_fr else f"Nach Klick auf sichtbaren Button (Frame {fr}, Klick war bei Frame {click_fr}).")
+            r["vorher_frame_davor"] = True
+        if r_click["log_analysis"]["click_info"]:
+            click_text_from_log = "; ".join(r_click["log_analysis"]["click_info"][:3])
+            for r in rec_click:
+                if r.get("frame", 0) >= click_fr:
+                    r["klick_ergebnis"] = click_text_from_log
+        all_records.extend(rec_click)
+        log(f"Klicklauf fertig: {sum(1 for r in rec_click if r.get('has_image'))} Screenshots, Timeout={r_click['timed_out']}, rc={r_click['rc']}. Klick: {click_text_from_log or '(kein Button geklickt)'}")
+
+    # 4) Szenen-Stichprobe (weitere Szenen direkt laden)
+    rec_scenes: List[Dict[str, Any]] = []
+    batch_errors_by_scene: Dict[str, List[Dict[str, Any]]] = {}
+    chosen_batch: List[str] = []
+    if args.scene_limit > 0 and not args.no_scenes:
+        # Hauptszene nicht doppelt nehmen (außer User hat wenige Szenen):
+        candidates = [s for s in scenes_all if s != main_res]
+        if not candidates and main_res and main_res in scenes_all:
+            candidates = [main_res]
+        # Nur Szenen ohne Semikolon/Zeilenumbruch (Trennzeichen in --gs-batch):
+        clean_cand = []
+        for s in candidates:
+            if ";" not in s and "\n" not in s and s.startswith("res://"):
+                clean_cand.append(s)
+        chosen_batch = clean_cand[:args.scene_limit]
+        if chosen_batch:
+            log(f"Starte Szenen-Stichprobe für {len(chosen_batch)} weitere Szenen ...")
+            b_max_ms = int(args.scene_timeout * 0.82 * 1000)
+            r_bat = run_godot_session(
+                godot_bin=godot_bin, iso=iso, env=env, log_dir=log_dir, gs_out=gs_raw,
+                tag="stichprobe", mode="batch", res_w=res_w, res_h=res_h, method=method,
+                timeout_s=float(args.scene_timeout),
+                extra_user_args=[
+                    f"--gs-batch={';'.join(chosen_batch)}",
+                    f"--gs-per-scene-frames={args.per_scene_frames}",
+                    f"--gs-per-scene-ms={int(args.per_scene_ms)}",
+                    f"--gs-max-ms={b_max_ms}",
+                ],
+                positional_scene="", driver=driver, extra_env=extra_render_env,
+            )
+            rec_scenes = collect_records_from_run(gs_raw, "stichprobe", iso, shots_dir, r_bat["log_text"])
+            # Reihenfolge exakt an chosen_batch ausrichten (auch load_failed-Einträge ohne Bild behalten!):
+            ordered_scenes: List[Dict[str, Any]] = []
+            used_ids = set()
+            for target in chosen_batch:
+                match = None
+                for idx, r in enumerate(rec_scenes):
+                    if idx in used_ids:
+                        continue
+                    if r.get("requested_scene") == target:
+                        match = r
+                        used_ids.add(idx)
+                        break
+                if match is None:
+                    match = {
+                        "requested_scene": target, "loaded": False, "has_image": False,
+                        "shot_file": "", "png_path": "", "ui_texts": [],
+                        "error_msg": "Kein Bild im Stichproben-Lauf für diese Szene erzeugt (Timeout/Abbruch/verdeckter Ladefehler).",
+                        "active_scene": "(unbekannt)",
+                    }
+                ordered_scenes.append(match)
+            rec_scenes = ordered_scenes
+            runs_summary.append({k: v for k, v in r_bat.items() if k != "log_text"})
+            b_err_map = r_bat["log_analysis"]["errors_by_segment"]
+            for r in rec_scenes:
+                req = r.get("requested_scene", "")
+                # Fehler zwischen [GS-SCENE-MARK] req und dem nächsten Marker:
+                seg_errs = b_err_map.get(req, [])
+                # Ladefehler in Batch können kurz vor dem nächsten Marker kommen, oder Godot ordnet sie Segment des vorherigen zu:
+                # Wir sammeln explizit Segment für diese Szene + Fehler, deren location/text diese Szene nennt:
+                if seg_errs:
+                    batch_errors_by_scene[req] = seg_errs[:10]
+                r["gruppe"] = "Szenen-Stichprobe"
+                im_info = analyze_image(Path(r["png_path"])) if r.get("has_image") else {}
+                if im_info:
+                    r["image_stats"] = {k: v for k, v in im_info.items() if not k.startswith("_")}
+                r["anlass"] = f"Direkt geladene Szene: {req} (Startmenü/Projektlogik wurde umgangen)."
+                r["scene_errors"] = seg_errs[:10]
+            ok_n = sum(1 for r in rec_scenes if r.get("has_image"))
+            log(f"Szenen-Stichprobe fertig: {ok_n}/{len(chosen_batch)} Szenen ergaben ein Bild.")
+
+    # Lösche temporäre Original-Rohbilder im Arbeitsordner später zusammen mit run_dir (Original bleibt unangetastet!).
+
+    return {
+        "engine": "godot",
+        "project_meta": {k: v for k, v in pg.items()},
+        "godot_bin": godot_bin,
+        "godot_version_str": godot_ver_str,
+        "godot_binary_source": godot_source,
+        "render_method_used": f"{method} ({driver} via Mesa llvmpipe/Xvfb, NICHT headless)",
+        "resolution_used": [res_w, res_h],
+        "import_info": import_info,
+        "csharp_info": csharp_info,
+        "warnings_report": warnings_report,
+        "runs": runs_summary,
+        "records": all_records + rec_scenes,
+        "batch_chosen": chosen_batch,
+        "batch_errors_by_scene": batch_errors_by_scene,
+        "all_scenes_count": len(scenes_all),
+        "scenes_list_preview": scenes_all[:40],
+        "env_for_tools": env,
+        "work_base": str(work_base),
+    }
+
+
+# ============================================================================
+# Web / HTML5-Spiele: HTTP-Server, Build-Fallback, Playwright/Chromium
+# ============================================================================
+
+import glob
+import functools
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+
+class GameSightHTTPHandler(SimpleHTTPRequestHandler):
+    extensions_map = dict(getattr(SimpleHTTPRequestHandler, "extensions_map", {}) or {})
+    extensions_map.update({
+        ".wasm": "application/wasm",
+        ".pck": "application/octet-stream",
+        ".mjs": "text/javascript",
+        ".js": "text/javascript",
+        ".json": "application/json",
+        ".gltf": "model/gltf+json",
+        ".glb": "model/gltf-binary",
+        ".ogg": "audio/ogg",
+        ".mp3": "audio/mpeg",
+        ".wav": "audio/wav",
+        ".css": "text/css",
+        ".html": "text/html; charset=utf-8",
+        ".svg": "image/svg+xml",
+    })
+
+    def log_message(self, format: str, *args: Any) -> None:
+        # Keine Ausgabe in stderr spammen, Fehler werden über send_error erfasst.
+        pass
+
+    def send_error(self, code: int, message: Optional[str] = None, explain: Optional[str] = None) -> None:
+        try:
+            self.server.http_errors.append({"code": code, "path": self.path})  # type: ignore[attr-defined]
+        except Exception:
+            pass
+        super().send_error(code, message, explain)
+
+    def end_headers(self) -> None:
+        self.send_header("Cache-Control", "no-store")
+        # COOP/COEP nur, wenn ein Godot-Web-Export (SharedArrayBuffer/Threads) im Ordner liegt:
+        if getattr(self.server, "enable_coi", False):  # type: ignore[attr-defined]
+            self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+            self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
+        super().end_headers()
+
+
+def find_chromium_binary(explicit: Optional[str] = None) -> str:
+    cands: List[Path] = []
+    if explicit:
+        cands.append(Path(explicit).expanduser())
+    for envk in ("CHROME_PATH", "CHROMIUM_PATH"):
+        if os.environ.get(envk):
+            cands.append(Path(os.environ[envk]).expanduser())
+    for pat in (
+        "/opt/playwright/browsers/chromium-*/chrome-linux64/chrome",
+        "/opt/playwright/browsers/chromium-*/chrome-linux/chrome",
+        str(Path.home() / ".cache/ms-playwright/chromium-*/chrome-linux/chrome"),
+        str(Path.home() / ".cache/ms-playwright/chromium-*/chrome-linux64/chrome"),
+        "/root/.cache/ms-playwright/chromium-*/chrome-linux/chrome",
+    ):
+        files = [Path(p) for p in glob.glob(pat)]
+        def vnum(p: Path) -> int:
+            m = re.search(r"chromium-(\d+)", str(p))
+            return int(m.group(1)) if m else 0
+        cands.extend(sorted(files, key=vnum, reverse=True))
+    for nm in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable"):
+        w = shutil.which(nm)
+        if w:
+            cands.append(Path(w))
+    for c in cands:
+        try:
+            if c.is_file() and os.access(c, os.X_OK):
+                return str(c.resolve())
+        except Exception:
+            continue
+    return ""
+
+
+def find_web_entry_in_copy(iso: Path) -> Tuple[Optional[Path], str]:
+    """Findet index.html im Arbeitsordner der isolierten Kopie (direkt oder in typischen Build-Unterordnern)."""
+    for sub in ("", "dist", "build", "public", "web", "out", "html5", "build/web"):
+        p = iso / sub / "index.html" if sub else iso / "index.html"
+        if p.is_file():
+            return p.parent, sub or "."
+    # Letzter Versuch: Tiefe <= 3 suchen (ohne .godot/node_modules):
+    for dirpath, dirnames, filenames in os.walk(iso):
+        p = Path(dirpath)
+        depth = len(p.relative_to(iso).parts)
+        dirnames[:] = [d for d in dirnames if d not in (".git", ".godot", "node_modules") and depth < 3]
+        if "index.html" in filenames:
+            rel = str(p.relative_to(iso))
+            return p, rel or "."
+    return None, ""
+
+
+def try_npm_build(iso: Path, env: Dict[str, str], log_dir: Path, work_base: Path) -> Tuple[bool, str, List[str]]:
+    notes: List[str] = []
+    npm_bin = shutil.which("npm")
+    if not npm_bin:
+        notes.append("Projekt hat package.json, aber 'npm' (Node.js) ist in dieser Sandbox nicht im PATH!")
+        return False, "", notes
+    nenv = dict(env)
+    ncache = work_base / "npm_cache"
+    ncache.mkdir(parents=True, exist_ok=True)
+    nenv["npm_config_cache"] = str(ncache)
+    # Prüfe package.json scripts:
+    scripts: Dict[str, str] = {}
+    try:
+        pkg = json.loads((iso / "package.json").read_text(encoding="utf-8", errors="replace"))
+        scripts = pkg.get("scripts", {}) if isinstance(pkg.get("scripts"), dict) else {}
+    except Exception:
+        pass
+    log("Installiere npm-Pakete auf der isolierten Kopie (npm install --no-audit --no-fund) ...")
+    rc1, o1, e1, to1 = run_proc(
+        [npm_bin, "install", "--no-audit", "--no-fund", "--loglevel=error"],
+        cwd=iso, env=nenv, timeout_s=200, log_file=log_dir / "npm_install.log",
+    )
+    if rc1 != 0:
+        tail = (o1 + "\n" + e1)[-1200:]
+        notes.append(f"`npm install` ist fehlgeschlagen (rc={rc1}, timeout={to1}). Siehe logs/npm_install.log. Kurzinfo: {tail[-500:]}")
+        # Trotzdem weiter versuchen zu bauen, manchmal sind Pakete schon teils vorhanden
+    build_script = "build" if "build" in scripts else ("export" if "export" in scripts else "")
+    if build_script:
+        log(f"Baue Web-Version im Kopier-Verzeichnis (npm run {build_script}) ...")
+        rc2, o2, e2, to2 = run_proc(
+            [npm_bin, "run", build_script],
+            cwd=iso, env=nenv, timeout_s=150, log_file=log_dir / "npm_build.log",
+        )
+        for cand_sub in ("dist", "build", "out", ".output/public"):
+            cand = iso / cand_sub
+            if (cand / "index.html").exists():
+                return True, str(cand), notes
+        if rc2 != 0:
+            tail2 = (o2 + "\n" + e2)[-1500:]
+            notes.append(f"`npm run {build_script}` schlug fehl (rc={rc2}, timeout={to2}). Ende der Ausgabe: {tail2[-600:]}")
+    else:
+        notes.append("In package.json ist kein `scripts.build`-Eintrag vorhanden.")
+    return False, "", notes
+
+
+def _web_frame_changed(p_a: Path, p_b: Path, min_pct: float = 0.35) -> bool:
+    """Prüft auf Grundlage zweier Viewport-Bilder (full_page=False!), ob sich das Bild sichtbar verändert hat."""
+    try:
+        from PIL import Image  # type: ignore
+        with Image.open(p_a) as ia, Image.open(p_b) as ib:
+            a = ia.convert("RGB").resize((64, 64))
+            b = ib.convert("RGB").resize((64, 64))
+            pa = list(a.get_flattened_data()) if hasattr(a, "get_flattened_data") else list(a.getdata())
+            pb = list(b.get_flattened_data()) if hasattr(b, "get_flattened_data") else list(b.getdata())
+            pa = list(pa)
+            pb = list(pb)
+            total = sum(abs(pa[i][k] - pb[i][k]) for i in range(len(pa)) for k in range(3))
+            pct = total / (len(pa) * 3 * 255.0) * 100.0
+            return pct >= min_pct
+    except Exception:
+        try:
+            return p_a.read_bytes() != p_b.read_bytes()
+        except Exception:
+            return True  # im Zweifel nicht blind weiterspamamen
+
+
+def _web_content_point(png_vp: Path, w: int, h: int, y_frac_of_content: float = 0.5) -> Optional[Tuple[int, int]]:
+    """
+    Bestimmt in einem Viewport-Screenshot (full_page=False -> Pixel (0,0) = Viewport-Koordinate (0,0)!)
+    den nicht-hintergrundigen Bildbereich (z. B. blaues 800x450-Feld auf grauem Godot-Canvas-Rand).
+    Liefert den Klickpunkt relativ zu diesem Bereich (x = 50% Mitte, y = y_frac_of_content).
+    """
+    try:
+        from PIL import Image  # type: ignore
+        with Image.open(png_vp) as im:
+            iw, ih = im.size
+            sx, sy = w / max(1, iw), h / max(1, ih)
+            sm = im.convert("RGB").resize((88, 68))
+            px = list(sm.get_flattened_data()) if hasattr(sm, "get_flattened_data") else list(sm.getdata())
+            px = list(px)
+            buckets: Dict[Tuple[int, int, int], int] = {}
+            for r, g, b in px:
+                key = (r // 16, g // 16, b // 16)
+                buckets[key] = buckets.get(key, 0) + 1
+            dom_k = max(buckets, key=lambda k: buckets[k])
+            bg_r, bg_g, bg_b = dom_k[0] * 16 + 8, dom_k[1] * 16 + 8, dom_k[2] * 16 + 8
+            xs, ys = [], []
+            for idx, (r, g, b) in enumerate(px):
+                if abs(r - bg_r) + abs(g - bg_g) + abs(b - bg_b) > 55:
+                    xs.append(idx % 88)
+                    ys.append(idx // 88)
+            if len(xs) < 25:
+                return None
+            gx0, gx1 = min(xs), max(xs)
+            gy0, gy1 = min(ys), max(ys)
+            gw_px = max(20.0, (gx1 - gx0 + 1) / 88.0 * iw * sx)
+            gh_px = max(20.0, (gy1 - gy0 + 1) / 68.0 * ih * sy)
+            x0_px = (gx0 / 88.0) * iw * sx
+            y0_px = (gy0 / 68.0) * ih * sy
+            cx = x0_px + gw_px * 0.5
+            cy = y0_px + gh_px * y_frac_of_content
+            return int(max(4, min(w - 5, cx))), int(max(4, min(h - 5, cy)))
+    except Exception:
+        return None
+
+
+def inspect_web(
+    iso: Path,
+    args: argparse.Namespace,
+    out_dir: Path,
+    work_base: Path,
+) -> Dict[str, Any]:
+    env = make_isolated_env(work_base)
+    log_dir = out_dir / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    shots_dir = out_dir / "shots"
+    shots_dir.mkdir(parents=True, exist_ok=True)
+
+    notes: List[str] = []
+    warnings_report: List[str] = []
+    build_info: Dict[str, Any] = {}
+
+    # Prüfen, ob Vite/Build nötig ist, obwohl index.html im Root liegt:
+    root_has_index = (iso / "index.html").is_file()
+    pkg_json = iso / "package.json"
+    needs_build = False
+    if pkg_json.is_file():
+        try:
+            pj = json.loads(pkg_json.read_text(encoding="utf-8", errors="replace"))
+            deps = {}
+            deps.update(pj.get("dependencies", {}) or {})
+            deps.update(pj.get("devDependencies", {}) or {})
+            scripts = pj.get("scripts", {}) or {}
+            is_vite = "vite" in deps or any("vite" in str(v) for v in scripts.values())
+            if is_vite and not (iso / "dist" / "index.html").exists():
+                needs_build = True
+        except Exception:
+            pass
+    if not root_has_index:
+        # Vielleicht liegt index.html in dist/ oder build/ (vorheriger Build im Repo!):
+        for cand_sub in ("dist", "build", "out"):
+            if (iso / cand_sub / "index.html").exists():
+                log(f"Kein index.html im Root, aber fertiger Build in {cand_sub}/index.html -> nutze diesen Ordner.")
+                break
+        else:
+            if pkg_json.is_file():
+                needs_build = True
+
+    served_dir: Optional[Path] = None
+    served_rel = "."
+    if needs_build:
+        ok, bdir, bnotes = try_npm_build(iso, env, log_dir, work_base)
+        notes.extend(bnotes)
+        build_info = {"attempted": True, "succeeded": ok}
+        if ok and bdir:
+            served_dir = Path(bdir)
+            served_rel = str(served_dir.relative_to(iso)) or "."
+    if served_dir is None:
+        fdir, frel = find_web_entry_in_copy(iso)
+        served_dir = fdir
+        served_rel = frel
+
+    if served_dir is None:
+        warnings_report.append(
+            "Konnte im Projekt keine index.html finden (auch nicht in dist/, build/ oder Unterordnern) und es wurde kein Build erzeugt. "
+            "Details siehe 'Hinweise / Build-Meldungen' und logs/."
+        )
+        return {
+            "engine": "web", "served_dir": str(iso), "served_subdir": "", "build_info": build_info,
+            "warnings_report": warnings_report, "web_notes": notes, "records": [],
+            "js_errors": [], "console_errors": [], "http_errors": [], "request_failures": [],
+            "browser_backend": "kein Start möglich (keine index.html)",
+            "logs": {}, "all_html_found": [str(p.relative_to(iso)) for p in iso.rglob("*.html")][:20],
+        }
+
+    enable_coi = args.web_coop_coep
+    if not enable_coi:
+        # Automatisch an, wenn Godot-Web-Export-Dateien direkt daneben liegen:
+        try:
+            enable_coi = any(p.suffix.lower() in (".wasm", ".pck") for p in served_dir.iterdir() if p.is_file())
+        except Exception:
+            pass
+
+    http_errors: List[Dict[str, Any]] = []
+    handler = functools.partial(GameSightHTTPHandler, directory=str(served_dir))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server.daemon_threads = True
+    server.http_errors = http_errors  # type: ignore[attr-defined]
+    server.enable_coi = enable_coi    # type: ignore[attr-defined]
+    srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    srv_thread.start()
+    port = server.server_address[1]
+    url = f"http://127.0.0.1:{port}/"
+    log(f"Lokaler Webserver läuft auf {url} (Ordner: {served_dir})")
+
+    try:
+        w, h = 1280, 720
+        if args.web_size and "x" in args.web_size.lower():
+            try:
+                wp, hp = args.web_size.lower().split("x")
+                w, h = max(240, int(wp)), max(180, int(hp))
+            except ValueError:
+                pass
+
+        chrome_bin = find_chromium_binary(args.chrome)
+        records: List[Dict[str, Any]] = []
+        js_errors: List[Dict[str, Any]] = []
+        console_errors: List[Dict[str, Any]] = []
+        req_failures: List[str] = []
+        page_infos: Dict[str, Any] = {}
+        browser_backend = ""
+        logs_info: Dict[str, str] = {}
+
+        use_pw = True
+        pw_mod = None
+        try:
+            from playwright.sync_api import sync_playwright  # type: ignore
+            pw_mod = sync_playwright
+        except Exception as e:
+            use_pw = False
+            notes.append(f"Python-Paket 'playwright' konnte nicht importiert werden ({e}) -> nutze Chromium-CLI-Fallback.")
+
+        if use_pw and pw_mod is not None:
+            browser_backend = "Playwright (Python) + Chromium (SwiftShader WebGL)"
+            try:
+                with pw_mod() as p:
+                    launch_kwargs: Dict[str, Any] = {
+                        "headless": True,
+                        "args": [
+                            "--no-sandbox",
+                            "--disable-dev-shm-usage",
+                            "--disable-gpu-sandbox",
+                            "--use-gl=angle",
+                            "--use-angle=swiftshader",
+                            "--enable-unsafe-swiftshader",
+                            "--ignore-gpu-blocklist",
+                            "--autoplay-policy=no-user-gesture-required",
+                        ],
+                    }
+                    if chrome_bin:
+                        launch_kwargs["executable_path"] = chrome_bin
+                    elif args.chrome:
+                        launch_kwargs["executable_path"] = args.chrome
+                    try:
+                        browser = p.chromium.launch(**launch_kwargs)
+                    except Exception as e_launch:
+                        # Zweiter Versuch mit anderem gefundenen Chrome falls vorhanden:
+                        alt = find_chromium_binary(None)
+                        if alt and launch_kwargs.get("executable_path") != alt:
+                            launch_kwargs["executable_path"] = alt
+                            browser = p.chromium.launch(**launch_kwargs)
+                        else:
+                            raise RuntimeError(
+                                f"Chromium konnte nicht gestartet werden ({str(e_launch)[:600]}). "
+                                f"Gefundener Pfad: {chrome_bin or 'keiner'}."
+                            )
+                    context = browser.new_context(viewport={"width": w, "height": h}, device_scale_factor=1, ignore_https_errors=True)
+                    page = context.new_page()
+                    page.set_default_timeout(15000)
+
+                    def on_pageerror(exc: Any) -> None:
+                        s = str(exc).strip()
+                        if s and len(js_errors) < 60:
+                            js_errors.append({"message": s[:450]})
+
+                    def on_console(msg: Any) -> None:
+                        try:
+                            if msg.type == "error":
+                                t = str(msg.text).strip()
+                                if t and len(console_errors) < 80:
+                                    loc_obj = msg.location
+                                    loc_str = str(loc_obj.get("url", "")) if isinstance(loc_obj, dict) else str(loc_obj)
+                                    console_errors.append({"text": t[:400], "location": loc_str[:200]})
+                        except Exception:
+                            pass
+
+                    def on_reqfailed(req: Any) -> None:
+                        try:
+                            f = getattr(req, "failure", None)
+                            s = f"{req.url} ({f})"
+                            if s not in req_failures and len(req_failures) < 60:
+                                req_failures.append(s[:400])
+                        except Exception:
+                            pass
+
+                    def on_response(resp: Any) -> None:
+                        try:
+                            if resp.status >= 400:
+                                item = {"status": resp.status, "url": resp.url[:300]}
+                                if item not in http_errors and len(http_errors) < 80:
+                                    http_errors.append(item)
+                        except Exception:
+                            pass
+
+                    page.on("pageerror", on_pageerror)
+                    page.on("console", on_console)
+                    page.on("requestfailed", on_reqfailed)
+                    page.on("response", on_response)
+
+                    goto_note = "ok"
+                    try:
+                        page.goto(url, wait_until="domcontentloaded", timeout=args.web_nav_timeout * 1000)
+                    except Exception as eg:
+                        goto_note = f"page.goto meldete: {str(eg)[:300]} (Screenshots werden trotzdem versucht)"
+                        notes.append(goto_note)
+
+                    # Bei Godot-Web-Exporten: Warten bis der Ladewald-Schirm (#status) abgebaut wurde,
+                    # sonst knipst man nur den Ladebalken und Klicks gehen ins Leere!
+                    web_boot_s = 0.0
+                    saw_status_overlay = False
+                    boot_timed_out = False
+                    boot_done_info = ""
+                    t_boot = time.time()
+                    boot_budget = max(0, int(getattr(args, "web_boot_timeout", 40) or 40))
+                    while True:
+                        try:
+                            st_ov = page.evaluate("""() => {
+                                const s = document.getElementById('status');
+                                if (!s) return {exists: false, done: true, info: 'Ladeoverlay nicht im DOM'};
+                                const cs = window.getComputedStyle(s);
+                                const n = document.getElementById('status-notice');
+                                const noticeTxt = (n && n.innerText) ? n.innerText.trim() : '';
+                                if (cs.visibility === 'hidden' || cs.display === 'none') return {exists: true, done: true, info: 'Ladeoverlay verborgen'};
+                                if (noticeTxt) return {exists: true, done: true, info: 'Godot-Startmeldung im Overlay: ' + noticeTxt.slice(0, 280)};
+                                return {exists: true, done: false, info: 'Ladeoverlay sichtbar'};
+                            }""")
+                        except Exception:
+                            st_ov = {"exists": False, "done": True, "info": "DOM-Prüfung nicht möglich"}
+                        if st_ov.get("exists"):
+                            saw_status_overlay = True
+                        boot_done_info = st_ov.get("info", "")
+                        if st_ov.get("done") or (time.time() - t_boot) >= boot_budget:
+                            boot_timed_out = not bool(st_ov.get("done"))
+                            break
+                        time.sleep(0.5)
+                    web_boot_s = round(time.time() - t_boot, 1)
+                    if saw_status_overlay:
+                        notes.append(
+                            f"Web-Startoverlay (#status) wurde nach {web_boot_s}s verlassen ({boot_done_info}). "
+                            + (f"ACHTUNG: Wartezeit-Limit (--web-boot-timeout {boot_budget}s) erreicht — Ladeschirm war noch da, Bilder zeigen evtl. nur Ladefortschritt!" if boot_timed_out else "Screenshots folgen jetzt erst nach dem Engine-Start.")
+                        )
+                        if boot_timed_out:
+                            warnings_report.append(f"Godot-/Web-Ladeoverlay war nach {boot_budget}s noch nicht fertig abgebaut ({boot_done_info}).")
+                    time.sleep(max(0.2, args.web_first_wait_ms / 1000.0))
+
+                    prev_st_with_sig: List[Optional[Dict[str, Any]]] = [None]
+
+                    def do_web_shot(idx: int, name: str, label: str, anlass: str) -> None:
+                        fp = shots_dir / f"{idx:02d}_{name}.png"
+                        title = ""
+                        body_txt = ""
+                        canvases = -1
+                        try:
+                            title = page.title()
+                        except Exception:
+                            pass
+                        try:
+                            body_txt = page.evaluate("() => (document.body && document.body.innerText) ? document.body.innerText.slice(0, 900) : ''")
+                        except Exception:
+                            pass
+                        try:
+                            canvases = len(page.query_selector_all("canvas"))
+                        except Exception:
+                            pass
+                        try:
+                            page.screenshot(path=str(fp), full_page=True, timeout=12000)
+                            st = analyze_image(fp)
+                            diff_p = sig_diff_pct(prev_st_with_sig[0], st) if prev_st_with_sig[0] is not None else None
+                            prev_st_with_sig[0] = st
+                            r = {
+                                "tag": "web", "label": label, "shot_file": fp.name, "png_path": str(fp.resolve()),
+                                "has_image": True, "width": st.get("width", w), "height": st.get("height", h),
+                                "gruppe": label, "anlass": anlass,
+                                "web_title": title, "web_body_text": body_txt, "web_canvas_count": canvases,
+                                "image_stats": {k: v for k, v in st.items() if not k.startswith("_")},
+                            }
+                            if diff_p is not None:
+                                r["web_diff_pct"] = diff_p
+                            records.append(r)
+                        except Exception as es:
+                            notes.append(f"Screenshot '{name}' fehlgeschlagen: {str(es)[:250]}")
+                            records.append({
+                                "tag": "web", "label": label, "shot_file": "", "png_path": "",
+                                "has_image": False, "loaded": False, "gruppe": label, "anlass": anlass + f" (Screenshot-Fehler: {str(es)[:120]})",
+                            })
+
+                    do_web_shot(1, "anfang", "Webseite geladen (früh)", f"Erster Screenshot kurz nach Laden von {url}.")
+
+                    time.sleep(max(0.2, args.web_second_wait_ms / 1000.0))
+                    do_web_shot(2, "nach_warten", "Nach weiterem Warten", "Zweiter Screenshot nach weiterer Laufzeit.")
+
+                    # Interaktion mit echten Maus-/Tastaturereignissen (Playwright page.mouse / keyboard),
+                    # und falls die ersten Eingaben das Bild NICHT verändern, folgt ein gezielter zweiter Versuch
+                    # im tatsächlich gerenderten (nicht grauen) Inhaltsbereich!
+                    clicked_desc_parts: List[str] = []
+                    pre_vp = shots_dir / "_gs_web_pre_vp.png"
+                    chk_vp = shots_dir / "_gs_web_chk_vp.png"
+                    pre_taken = False
+                    try:
+                        page.screenshot(path=str(pre_vp), full_page=False, timeout=12000)
+                        pre_taken = True
+                    except Exception:
+                        pass
+
+                    dom_btn = None
+                    try:
+                        dom_btn = page.evaluate("""() => {
+                            const els = Array.from(document.querySelectorAll('button, [role=button], a, input[type=button], input[type=submit], .btn'));
+                            const words = ['start', 'play', 'spielen', 'starten', 'loslegen', 'continue', 'weiter', 'begin'];
+                            let bestEl = null, bestSc = 0, bestTxt = '';
+                            for (const el of els) {
+                                const style = window.getComputedStyle(el);
+                                if (style.display === 'none' || style.visibility === 'hidden') continue;
+                                const r0 = el.getBoundingClientRect();
+                                if (r0.width < 4 || r0.height < 4) continue;
+                                const txt = (String(el.innerText || '') + ' ' + String(el.value || '') + ' ' + String(el.id || '')).toLowerCase();
+                                let sc = 0;
+                                for (const wd of words) { if (txt.includes(wd)) sc += 100; }
+                                if (el.tagName === 'BUTTON' || el.getAttribute('role') === 'button') sc += 8;
+                                if (sc > bestSc) {
+                                    bestSc = sc; bestEl = el;
+                                    bestTxt = (el.innerText || el.value || el.id || 'unbenannt').slice(0, 60);
+                                }
+                            }
+                            if (!bestEl) return null;
+                            bestEl.scrollIntoView({block: 'center', inline: 'center'});
+                            const r = bestEl.getBoundingClientRect();
+                            return {x: r.x, y: r.y, w: r.width, h: r.height, label: bestTxt};
+                        }""")
+                    except Exception:
+                        dom_btn = None
+
+                    acted_changed = False
+                    try:
+                        if dom_btn and dom_btn.get("w", 0) > 0:
+                            bx = float(dom_btn["x"]) + float(dom_btn["w"]) / 2.0
+                            by = float(dom_btn["y"]) + float(dom_btn["h"]) / 2.0
+                            bx = max(2.0, min(float(w) - 2.0, bx))
+                            by = max(2.0, min(float(h) - 2.0, by))
+                            page.mouse.move(bx, by)
+                            page.mouse.click(bx, by)
+                            clicked_desc_parts.append(f"Echte Playwright-Maus auf Start-/Play-Element '{dom_btn['label']}' an ({int(bx)}, {int(by)}) geklickt (kein reines JS-el.click(), damit auch mousedown/pointerdown laeuft)")
+                        else:
+                            pt1 = _web_content_point(pre_vp, w, h, 0.5) if pre_taken else None
+                            if pt1 is None:
+                                try:
+                                    cr = page.evaluate("""() => {
+                                        const cs = Array.from(document.querySelectorAll('canvas'));
+                                        for (const c of cs) {
+                                            const r = c.getBoundingClientRect();
+                                            if (r.width > 20 && r.height > 20) return [r.x, r.y, r.width, r.height];
+                                        }
+                                        return null;
+                                    }""")
+                                except Exception:
+                                    cr = None
+                                if cr:
+                                    pt1 = (int(max(5, min(w - 5, cr[0] + cr[2] * 0.5))), int(max(5, min(h - 5, cr[1] + cr[3] * 0.5))))
+                            if pt1 is None:
+                                pt1 = (w // 2, int(h * 0.45))
+                            page.mouse.click(pt1[0], pt1[1])
+                            clicked_desc_parts.append(f"Kein beschrifteter DOM-Button gefunden -> Echte Maus auf Bild-/Canvasbereich bei {pt1} geklickt")
+                        time.sleep(max(0.2, args.web_after_input_ms / 1000.0))
+                        if pre_taken:
+                            page.screenshot(path=str(chk_vp), full_page=False, timeout=12000)
+                            acted_changed = _web_frame_changed(pre_vp, chk_vp)
+                    except Exception as e_in1:
+                        clicked_desc_parts.append(f"Schritt 1 Eingabe-Fehler: {str(e_in1)[:120]}")
+                        acted_changed = True  # nicht noch blind draufklicken, wenn Playwright selbst Fehler wirft
+
+                    if not acted_changed:
+                        try:
+                            ref_for_pt = chk_vp if chk_vp.exists() else pre_vp
+                            pt2 = _web_content_point(ref_for_pt, w, h, 0.58) if ref_for_pt and ref_for_pt.exists() else None
+                            if pt2 is None:
+                                pt2 = (w // 2, int(h * 0.58))
+                            page.mouse.click(pt2[0], pt2[1])
+                            time.sleep(0.6)
+                            page.keyboard.press("Space")
+                            page.keyboard.press("ArrowUp")
+                            clicked_desc_parts.append(f"Schritt 1 änderte Bild nicht -> 2. Klick bei {pt2} + Leertaste & Pfeil-hoch gesendet")
+                            time.sleep(max(0.4, min(args.web_after_input_ms, 2000) / 1000.0))
+                        except Exception as e_in2:
+                            clicked_desc_parts.append(f"Schritt 2 Eingabe-Fehler: {str(e_in2)[:120]}")
+
+                    for tmpf in (pre_vp, chk_vp):
+                        try:
+                            tmpf.unlink(missing_ok=True)
+                        except Exception:
+                            pass
+
+                    clicked_desc = " | ".join(clicked_desc_parts) if clicked_desc_parts else "Keine Interaktion simuliert."
+                    do_web_shot(3, "nach_input", "Nach Klick / Tastendruck", f"Nach simulierter Interaktion ({clicked_desc[:110]}).")
+                    for r in records:
+                        if r.get("gruppe", "").startswith("Nach Klick"):
+                            r["klick_ergebnis"] = clicked_desc
+
+                    try:
+                        context.close()
+                    except Exception:
+                        pass
+                    try:
+                        browser.close()
+                    except Exception:
+                        pass
+            except Exception as e_pw:
+                notes.append(f"Playwright-Lauf brach ab ({str(e_pw)[:600]}). Versuche, soweit möglich, direkten Chromium-CLI-Fallback ...")
+                log(f"Playwright-Fehler, wechsle in CLI-Fallback: {e_pw}")
+                if not records:
+                    use_pw = False
+
+        if not use_pw:
+            browser_backend = "Chromium-CLI-Fallback (--headless=new, ohne Playwright-Paket; keine echte Klick-Interaktion)"
+            chrome_use = chrome_bin or find_chromium_binary(None)
+            if not chrome_use:
+                notes.append("Für Chromium-CLI-Fallback wurde kein Chrome/Chromium-Binary gefunden. Installiere 'playwright' und/oder Chromium (siehe README).")
+            else:
+                for i, budget in enumerate((2000, 6000), start=1):
+                    prof = work_base / f"chrome_prof_{i}_{int(time.time())}"
+                    prof.mkdir(parents=True, exist_ok=True)
+                    fp = shots_dir / f"cli_{i:02d}.png"
+                    cmd = [
+                        chrome_use, "--headless=new", "--no-sandbox", "--disable-dev-shm-usage",
+                        "--disable-gpu-sandbox", "--use-gl=angle", "--use-angle=swiftshader",
+                        "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist",
+                        f"--user-data-dir={prof}", f"--window-size={w},{h}",
+                        f"--virtual-time-budget={budget}", f"--screenshot={fp}", url,
+                    ]
+                    rc, out, err, to = run_proc(cmd, cwd=work_base, env=env, timeout_s=35, log_file=log_dir / f"chrome_cli_{i}.log")
+                    if fp.exists() and fp.stat().st_size > 0:
+                        st = analyze_image(fp)
+                        records.append({
+                            "tag": "web", "label": f"CLI-Budget {budget}ms", "shot_file": fp.name,
+                            "png_path": str(fp.resolve()), "has_image": True, "loaded": True,
+                            "gruppe": f"Web (CLI {budget}ms)", "anlass": f"Chromium --screenshot mit virtual-time-budget={budget}ms (timeout={to}, rc={rc}).",
+                            "image_stats": {k: v for k, v in st.items() if not k.startswith("_")},
+                        })
+                    else:
+                        # Hilfreiche stderr-Meldung sichern:
+                        logf = log_dir / f"chrome_cli_{i}.log"
+                        tail = logf.read_text(encoding="utf-8", errors="replace")[-500:] if logf.exists() else ""
+                        notes.append(f"Chromium-CLI Screenshot {i} lieferte kein Bild (rc={rc}, timeout={to}): {tail[-300:]}")
+            # Dedup html-Dateien aus Fällen mit 0 index.html nicht nötig hier
+        # Server-404 zusätzlich zur Liste http_errors hinzufügen (in einheitlichem Format):
+        for he in http_errors:
+            if isinstance(he, dict) and "code" in he:
+                # Handler-Format normalisieren
+                pass
+        normalized_http: List[Any] = []
+        seen_paths = set()
+        # Zuerst lokale Server-Einträge (präziser Pfad), dann Playwright-Antworten (falls Pfad neu):
+        ordered_he = [x for x in http_errors if "path" in x] + [x for x in http_errors if "url" in x]
+        for he in ordered_he:
+            if "path" in he:
+                p_part = he.get("path", "")
+                code_n = he.get("code")
+            else:
+                p_part = he.get("url", "")
+                code_n = he.get("status")
+            clean_p = p_part.split("?", 1)[0]
+            if clean_p.endswith("/favicon.ico"):
+                # Browser fordern favicon.ico automatisch an — kein echtes Spielproblem:
+                continue
+            if clean_p in seen_paths:
+                continue
+            seen_paths.add(clean_p)
+            normalized_http.append(f"HTTP {code_n} für Pfad/URL: {p_part}")
+
+        # Sehr wichtig für Web-Spiele mit Pixi/Three: WebGL-Check
+        warnings_report.extend(notes)
+
+        all_html = [str(p.relative_to(iso)) for p in iso.rglob("*.html") if ".godot" not in str(p)][:20]
+        return {
+            "engine": "web", "served_dir": str(served_dir), "served_subdir": served_rel,
+            "build_info": build_info, "warnings_report": warnings_report, "web_notes": notes,
+            "records": records,
+            "js_errors": js_errors, "console_errors": console_errors,
+            "http_errors": normalized_http, "request_failures": req_failures,
+            "browser_backend": browser_backend,
+            "web_boot_s": locals().get("web_boot_s", 0.0),
+            "chrome_binary_used": chrome_bin, "url_local": url,
+            "resolution_used": [w, h], "all_html_found": all_html,
+        }
+    finally:
+        try:
+            server.shutdown()
+            server.server_close()
+        except Exception:
+            pass
+
+
+# ============================================================================
+# Berichte, Offline-Galerie und Hauptfunktion
+# ============================================================================
+
+def _img_data_uri(path_str: str, max_w: int = 900, quality: int = 80) -> str:
+    import base64 as _b64
+    p = Path(path_str)
+    if not p.exists():
+        return ""
+    try:
+        from PIL import Image  # type: ignore
+        with Image.open(p) as im:
+            im = im.convert("RGB")
+            if im.width > max_w:
+                nh = int(im.height * (max_w / float(im.width)))
+                im = im.resize((max_w, max(1, nh)), Image.LANCZOS)
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=quality)
+            return "data:image/jpeg;base64," + _b64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        try:
+            raw = p.read_bytes()
+            if len(raw) > 1_200_000:
+                return ""
+            mime = "image/png" if p.suffix.lower() == ".png" else "image/jpeg"
+            return f"data:{mime};base64," + _b64.b64encode(raw).decode("ascii")
+        except Exception:
+            return ""
+
+
+import io  # noqa: E402  (für BytesIO in _img_data_uri)
+
+
+def _html_esc(s: Any) -> str:
+    t = str(s if s is not None else "")
+    return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def write_reports(
+    out_dir: Path,
+    args: argparse.Namespace,
+    src_info: Dict[str, Any],
+    res: Dict[str, Any],
+    elapsed_s: float,
+) -> Dict[str, Any]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    engine = res.get("engine", args.engine)
+    records_all: List[Dict[str, Any]] = res.get("records", [])
+    with_img = [r for r in records_all if r.get("has_image") and r.get("png_path") and Path(r["png_path"]).exists()]
+    without_img = [r for r in records_all if r not in with_img]
+
+    items_for_sheet: List[Dict[str, Any]] = []
+    rec_to_num: Dict[int, int] = {}
+    for idx, r in enumerate(with_img, start=1):
+        rec_to_num[id(r)] = idx
+        if engine == "godot":
+            tag = r.get("tag", "")
+            if tag == "start":
+                cap = f"Start F{r.get('frame', 0)} · {short_scene_label(r.get('active_scene', ''), 17)}"
+            elif tag == "click":
+                pre = "vor Klick" if r.get("ist_vor_klick", "vor" in str(r.get("gruppe", "")).lower()) else "nach Klick"
+                cap = f"{pre} F{r.get('frame', 0)}"
+            else:
+                sc = r.get("requested_scene") or r.get("active_scene") or ""
+                cap = short_scene_label(sc, 25) or r.get("label", "Szene")
+        else:
+            cap = str(r.get("label", f"Bild {idx}"))[:28]
+        items_for_sheet.append({"path": r["png_path"], "caption": cap})
+
+    godot_bin_for_fb = res.get("godot_bin", "")
+    env_fb = res.get("env_for_tools") or make_isolated_env(Path(res.get("work_base") or tempfile.gettempdir()))
+    wb = Path(res.get("work_base") or tempfile.gettempdir())
+    sheet_paths: List[str] = []
+    legend: Dict[int, Dict[str, Any]] = {i: it for i, it in enumerate(items_for_sheet, 1)}
+    if items_for_sheet:
+        sheet_paths, legend = make_contact_sheets(items_for_sheet, out_dir, godot_bin_for_fb, env_fb, wb)
+    legend_map: List[Dict[str, Any]] = []
+    for r in with_img:
+        rr = dict(r)
+        rr["kachel_nr"] = rec_to_num[id(r)]
+        legend_map.append(rr)
+
+    # Fehler sammeln (sauber aufbereitet):
+    all_problems: List[Dict[str, str]] = []
+
+    def add_prob(cat: str, msg: str, loc: str = "") -> None:
+        msg = (msg or "").strip()
+        if not msg:
+            return
+        all_problems.append({"category": cat, "message": msg[:400], "location": (loc or "")[:240]})
+
+    warnings_list: List[str] = list(res.get("warnings_report", []))
+    pg = res.get("project_meta", {})
+    if pg.get("low_processor_mode"):
+        warnings_list.append(
+            "Im Projekt ist 'application/run/low_processor_mode=true' eingetragen (typisch für UI-Tools!). "
+            "Godot würde dann im Leerlauf keine neuen Frames zeichnen. Die Game-Sight-Probe hat dies im Testlauf automatisch deaktiviert (OS.set_low_processor_usage_mode(false))."
+        )
+    if engine == "godot" and str(pg.get("rendering_method", "")) != "gl_compatibility" and res.get("render_method_used", "").find("gl_compatibility") >= 0:
+        warnings_list.append(
+            f"Das Projekt ist ursprünglich für '{pg.get('rendering_method')}' konfiguriert. Damit es ohne echte GPU zuverlässig auf CPU (llvmpipe) rendert, "
+            f"rendert Game Sight standardmäßig mit 'gl_compatibility' (OpenGL 3.3 / Mesa llvmpipe). Einzelne moderne Shader oder Beleuchtung können sich deshalb vom Zielrenderer unterscheiden."
+        )
+
+    # Haupt- und Klicklauf-Fehler deduplizieren:
+    run_errs: Dict[str, Dict[str, Any]] = {}
+    scene_segment_notes: List[str] = []
+    if engine == "godot":
+        for run in res.get("runs", []):
+            tname = run.get("tag", "")
+            la = run.get("log_analysis", {})
+            for e in la.get("errors", []):
+                k = e["kind"] + "|" + e["message"][:180] + "|" + e.get("location", "")
+                label_e = f"[Lauf '{tname}'] {e['kind']}: {e['message']}"
+                if k not in run_errs:
+                    run_errs[k] = {"message": label_e, "loc": e.get("location", ""), "count": e.get("count", 1), "segs": list(e.get("segments", []))}
+                else:
+                    run_errs[k]["count"] += int(e.get("count", 1))
+                    for sg in e.get("segments", []):
+                        if sg not in run_errs[k]["segs"]:
+                            run_errs[k]["segs"].append(sg)
+            for mres in la.get("missing_resources", [])[:10]:
+                add_prob("Nicht gefundene Ressourcen (im Lauf)", mres, tname)
+        for v in run_errs.values():
+            segs = [s for s in v["segs"] if s not in ("__start_oder_hauptszene__", "")]
+            seg_note = f" (Log-Abschnitt: {', '.join(segs[:2])})" if segs else ""
+            add_prob("Fehler im laufenden Spiel (Start/Klick)", v["message"] + seg_note, v["loc"])
+        for im_err in (res.get("import_info", {}).get("errors") or [])[:18]:
+            add_prob("Fehler beim Import (--headless --import)", im_err.get("message", ""), im_err.get("location", ""))
+        for mr in (res.get("import_info", {}).get("missing_resources") or [])[:10]:
+            add_prob("Beim Import nicht gefundene Ressource", mr)
+        for ce in (res.get("csharp_info", {}).get("errors") or [])[:25]:
+            add_prob("C#-Kompilierfehler (dotnet build auf Kopie)", ce.get("msg", ""), ce.get("file", ""))
+    elif engine == "web":
+        seen_msg = set()
+        for e in res.get("js_errors", []):
+            m = e.get("message", "")
+            if m and m not in seen_msg:
+                seen_msg.add(m)
+                add_prob("JavaScript-Fehler (uncaught / pageerror)", m)
+        for e in res.get("console_errors", []):
+            m = e.get("text", "")
+            # 'Failed to load resource' oft schon in http_errors:
+            if m and m not in seen_msg:
+                seen_msg.add(m)
+                add_prob("Browser-Konsole: console.error", m, e.get("location", ""))
+        for h in res.get("http_errors", []):
+            add_prob("HTTP-Fehler / fehlende Datei (404 usw.)", h)
+        for rf in (res.get("request_failures", []) or [])[:20]:
+            add_prob("Netzwerk-Anfrage fehlgeschlagen", rf)
+    else:
+        for w in res.get("warnings_report", []):
+            add_prob("Vorbereitung / Quelle", w)
+
+    # Per-Szene Stichproben-Zusammenfassung (auch für scene_errors aus Batch):
+    scene_table: List[Dict[str, Any]] = []
+    for r in records_all:
+        if r.get("tag") == "stichprobe":
+            entry = {
+                "requested_scene": r.get("requested_scene", ""),
+                "loaded": bool(r.get("has_image")),
+                "active_scene": r.get("active_scene", ""),
+                "kachel": rec_to_num.get(id(r), 0),
+                "ui_texts": [str(x).replace("\n", " ") for x in (r.get("ui_texts", []) or [])[:8]],
+                "error_msg": r.get("error_msg", "") if not r.get("has_image") else "",
+                "errors": r.get("scene_errors", [])[:6],
+                "cam_note": r.get("cam_note", ""),
+            }
+            scene_table.append(entry)
+            if r.get("scene_errors") and entry["errors"]:
+                # Script-Fehler beim Laden genau dieser Szene sichtbar in Szenen-Tabelle UND im Fehlerblock markieren:
+                pass
+
+    proj_summary = {
+        "version": VERSION,
+        "elapsed_s": round(elapsed_s, 2),
+        "engine": engine,
+        "out_dir": str(out_dir.resolve()),
+        "source_info": src_info,
+        "source_hint_orig_path": src_info.get("original_path") or src_info.get("found_at") or src_info.get("repo_url") or src_info.get("zip") or "automatisch gesucht",
+        "godot_binary": res.get("godot_bin", ""),
+        "godot_version": res.get("godot_version_str", ""),
+        "render_method": res.get("render_method_used") or f"Browser ({res.get('browser_backend', '')})",
+        "resolution": res.get("resolution_used"),
+        "screenshots_count": len(with_img),
+        "contact_sheets": [str(Path(p).resolve()) for p in sheet_paths],
+        "warnings": warnings_list,
+        "problems": all_problems,
+        "problem_counts_by_cat": {},
+        "records": legend_map,
+        "not_rendered_records": [{k: v for k, v in r.items() if k != "image_stats"} for r in without_img],
+        "scene_table": scene_table,
+        "details": {k: v for k, v in res.items() if k not in ("records", "env_for_tools")},
+    }
+    pcats: Dict[str, int] = {}
+    for pr in all_problems:
+        pcats[pr["category"]] = pcats.get(pr["category"], 0) + 1
+    proj_summary["problem_counts_by_cat"] = pcats
+
+    # ---- Markdown-Bericht (primär für die KI, auch für Menschen lesbar) ----
+    md: List[str] = []
+    md.append(f"# Game Sight — Sichtungsbericht ({res.get('project_meta', {}).get('name') or Path(proj_summary['source_hint_orig_path']).name})")
+    md.append("")
+    md.append(f"- **Engine:** {('Godot ' + res.get('godot_version_str', '') if engine == 'godot' else ('Web/HTML5 (' + res.get('browser_backend', '') + ')'))}")
+    md.append(f"- **Quelle:** `{proj_summary['source_hint_orig_path']}`")
+    md.append(f"- **Wie untersucht:** Ausschließlich auf einer **isolierten Kopie** (`{src_info.get('original_path') and 'Kopie aus --project' or 'Arbeitskopie in /var/tmp'}`)! Dein Originalprojekt im Workspace wurde **nicht** mit `.godot`, Builds oder Eingriffen verändert.")
+    md.append(f"- **Ergebnis in Zahlen:** **{len(with_img)} echte Screenshots** auf **{len(sheet_paths)} Kontaktblatt/Blättern**, {len(all_problems)} gemeldete Fehlermeldung(en) aus Logs (gruppiert siehe unten), Laufzeit **{round(elapsed_s, 1)} s**.")
+    md.append(f"- **Render-Weg:** `{proj_summary['render_method']}` bei Auflösung `{res.get('resolution_used')}` (2D/3D-Echtzeil-Pixel aus dem laufenden Viewport, nicht simulierte Mockups!).")
+    md.append("")
+
+    md.append("## 1. JETZT SEHEN — Anleitung für den KI-Agenten (unbedingt lesen!)")
+    md.append("")
+    if sheet_paths:
+        md.append("Du hast das Spiel **nicht** als Code behandelt, sondern es gerendert. Jetzt musst du dir die Bilder auch wirklich **in deinen Kontext laden**:")
+        md.append("")
+        md.append("1. Rufe jetzt dein **Werkzeug zum Lesen von Dateien/Bildern (`read_file`)** auf den folgenden **absoluten Pfad(en)** auf:")
+        for sp in sheet_paths:
+            md.append(f"   - `read_file(path=\"{sp}\")`  ->  Dateipfad: `{sp}`")
+        md.append("2. **Wichtig — Unterschied zwischen Werkzeugen:** `present_file` öffnet eine Datei nur im Fenster **für den Menschen** und schickt dir selbst **kein Bild** zurück. Damit **du selbst** die Pixel siehst, musst du `read_file` benutzen (oder das entsprechende Bild-Lese-Tool deiner Umgebung)!")
+        md.append("3. Beschreibe dem Menschen danach in deiner Antwort **konkret und ehrlich**, was du auf den Bildern **wirklich** siehst — mit Bezug auf die Kachel-Nummern aus der Legende unten. Nicht raten, nicht erfinden!")
+        md.append("4. **Ehrlicher Fallback (falls dein Modell/diese Session keine Bildpixel aus `read_file` bekommt):** Behaupte dann niemals, du hättest das Spiel „gesehen“! Sage stattdessen klar: „Das Tool hat mir die Bilddatei nicht als Bild in meinen Kontext geladen“, zeige dem Menschen die Dateien mit `present_file` an (Pfade unten bzw. `galerie.html`) und stütze deine Aussagen auf die unten aufgelisteten UI-Texte und Engine-Fehler.")
+        if sheet_paths[0].endswith(".png"):
+            md.append("5. Hinweis zu den Blättern im Format `.png` (ohne Pillow erstellt): Die Nummer einer Kachel steht als Anzahl weißer Striche im blauen Balken links (Kachel 1 = 1 Strich, Kachel 2 = 2 Striche, …). Die Zuordnung steht exakt in der Legende unten.")
+    else:
+        md.append("Es wurde kein zusammenhängendes Kontaktblatt erzeugt (siehe Begründung unter Fehler/Hinweise). Versuche für diese Einzelbilder `read_file`:")
+        for k, r in enumerate(with_img[:12], start=1):
+            md.append(f"- Bild {k}: `{r['png_path']}` (über `read_file`) — {r.get('anlass', '')}")
+        md.append("Falls gar keine Screenshots existieren: Verlasse dich auf die Fehlerliste unten und sage dem Menschen offen, dass kein Bild gerendert werden konnte — behaupte nichts Gesehenes!")
+
+    if sheet_paths:
+        md.append("")
+        md.append("## 2. Legende zu den Kontaktblatt-Kacheln (Nummern 1 … " + str(len(with_img)) + ")")
+        md.append("")
+        ui_col_hdr = "UI-Texte (DOM; Canvas-Text steht nur im Bild!)" if engine == "web" else "Sichtbare UI-Texte (maschinell aus der Engine ausgelesen!)"
+        md.append(f"| Kachel | Gruppe / Zeitpunkt | Aktive Szene / Motiv | {ui_col_hdr} | Bild-Analyse & Besonderheit | Einzelbild (falls Kachel zu klein) |")
+        md.append("|---|---|---|---|---|---|")
+        for r in legend_map:
+            kn = r["kachel_nr"]
+            grp = (r.get("gruppe") or r.get("anlass") or "") if engine == "web" else (r.get("anlass") or r.get("gruppe") or "")
+            grp = grp.replace("|", "/")[:90]
+            sc = (r.get("active_scene") or r.get("web_title") or (f"HTML-Seite ({r.get('web_canvas_count')} canvas-Element(e))" if engine == "web" else ""))[:48].replace("|", "/")
+            if engine == "web":
+                bt = (r.get("web_body_text") or "").replace("\n", " ").strip()
+                ui = ("Text auf Seite: " + bt) if bt else f"Canvas-Elemente auf der Seite: {r.get('web_canvas_count')}"
+            else:
+                uts = r.get("ui_texts") or []
+                ui = (" / ".join(uts[:7])) if uts else "(keine sichtbaren Control-Textfelder gefunden)"
+            ui = ui.replace("|", "/").replace("\n", " ")[:160]
+            istat = r.get("image_stats") or {}
+            notes_b = []
+            if istat.get("visual_note"):
+                notes_b.append(istat["visual_note"])
+            notes_b.append(f"{istat.get('width', r.get('width', '?'))}x{istat.get('height', r.get('height', '?'))} px")
+            if "diff_to_prev_start_pct" in r and r["diff_to_prev_start_pct"] is not None:
+                notes_b.append(f"Pixeländerung zum vorherigen Bild: {r['diff_to_prev_start_pct']}%")
+            if r.get("klick_ergebnis"):
+                notes_b.append("Klick: " + str(r["klick_ergebnis"])[:140])
+            if r.get("tree_paused"):
+                notes_b.append("ACHTUNG: SceneTree war pausiert (get_tree().paused=true)")
+            if r.get("web_diff_pct") is not None:
+                notes_b.append(f"Bildänderung gegenüber dem vorherigen Shot: {r['web_diff_pct']}%")
+            if r.get("cam_note"):
+                notes_b.append("Kamera-Hinweis: Übersichtskamera von Game Sight ergänzt")
+            nb_s = ("; ".join(notes_b)).replace("|", "/")[:180]
+            pth = str(Path(r["png_path"]).resolve())
+            md.append(f"| **{kn}** | {grp} | `{sc}` | {ui} | {nb_s} | `{pth}` |")
+
+    if without_img:
+        md.append("")
+        md.append("## 2b. Szenen / Ansichten, die **kein** Bild liefern konnten")
+        md.append("")
+        for r in without_img[:30]:
+            req = r.get("requested_scene") or r.get("label") or "?"
+            errm = r.get("error_msg") or ""
+            md.append(f"- **{req}** — aktive Szene war `{r.get('active_scene', '?')}`, Grund: {(errm or r.get('anlass', 'kein Screenshot erstellt (Timeout/Abbruch)'))}.")
+
+    md.append("")
+    md.append("## 3. Auffälligkeiten & Warnungen für die Einschätzung")
+    md.append("")
+    if warnings_list:
+        for w in warnings_list[:20]:
+            md.append(f"- {w}")
+    else:
+        md.append("- Keine besonderen Vorbehalte von Game Sight (im Zweifel siehst du Details in den Logs).")
+    if engine == "godot":
+        imp = res.get("import_info", {})
+        ci = res.get("csharp_info") or {}
+        if ci.get("detected"):
+            md.append(f"- **C#-Projekt:** Godot-Binary `{Path(res.get('godot_bin', '')).name}` mit .NET-Unterstützung. {ci.get('dotnet_note', '')} · C#-Build-Exit-Code `{ci.get('build_rc', 'n/a')}` (DLL erwartet unter `.godot/mono/temp/bin/Debug/{ci.get('assembly_name', '?')}.dll`, vorhanden: `{ci.get('assembly_dll_exists', False)}`). Für die Assembly-Zuordnung wurde auf der Kopie `project.godot` um `[dotnet] project/assembly_name` ergänzt (Original unverändert).")
+        for run in res.get("runs", []):
+            if run.get("timed_out"):
+                md.append(f"- **Timeout im Lauf '{run.get('tag')}'** nach {args.main_timeout if run.get('tag') != 'stichprobe' else args.scene_timeout}s (externe Absicherung): Das Spiel hat sich nicht rechtzeitig von selbst beendet. Bilder, die bis dahin schon gespeichert wurden, sind oben **trotzdem** enthalten und sichtbar.")
+        if res.get("records") and len(with_img) == 0:
+            md.append("- **Kein einziges Bild** konnte aus dem Viewport gespeichert werden. Typische Gründe: Fehler schon im Autoload/der Hauptszene vor Frame 1, eine blockierende Schleife auf dem Haupt-Thread, fehlgeschlagener Import oder Fenster/Einstellung mit 0-Größe. Schau unten in die Logs/Fehler!")
+    if engine == "web" and res.get("served_subdir"):
+        md.append(f"- **Web-Ordner:** Ausgeliefert wurde `{res.get('served_subdir')}` (unter `{url_or_local(res)}`). `{len(res.get('all_html_found', []))}` HTML-Datei(en) im Projekt gefunden: `{', '.join(res.get('all_html_found', [])[:8])}`.")
+        if any(str(r.get("web_body_text", "")).strip() == "" for r in with_img):
+            md.append("- **Canvas-Spiel (z. B. Godot HTML5):** Diese Webseite zeichnet Texte und Buttons **direkt in das `<canvas>`** (DOM `innerText` ist leer, es gibt keine `<button>`-Elemente im DOM). Das ist normal! Deshalb werden Klicks mit **echten Mausereignissen (`page.mouse.click`)** in den sichtbaren Bildbereich und Tasten (`Space`, `ArrowUp`) gesendet. **Ob das Spiel auf den Klick reagiert hat, siehst du im echten Pixelvergleich der Kacheln 1/2 gegen Kachel 3 auf dem Kontaktblatt** (plus Bildänderung in % oben in der Tabelle) — nicht an DOM-Texten!")
+            last_web = [r for r in with_img if r.get("label") == "Nach Klick / Tastendruck"]
+            if last_web and last_web[-1].get("web_diff_pct") is not None and float(last_web[-1]["web_diff_pct"]) < 0.25:
+                md.append(f"- **Hinweis zum Klick auf dieses Canvas-Spiel:** Das letzte Bild nach Klick/Taste unterscheidet sich nur um `{last_web[-1]['web_diff_pct']}%` vom direkt vorherigen Bild — möglicherweise ist das Spiel noch im Startmenü! Schau dir Kachel 2 und 3 mit `read_file` direkt an und klicke ggf. selbst nach, bevor du behauptest, das Spiel sei gestartet.")
+
+    md.append("")
+    md.append("## 4. Fehler aus Logs (zugeordnet — Script-/Parse-/Engine-Fehler, HTTP-404s, JS-Exceptions)")
+    md.append("")
+    if scene_table:
+        md.append("### 4.1 Szenen-Stichprobe im Detail (welche Szene lädt und rendert wirklich?)")
+        md.append("")
+        for s in scene_table:
+            stat = f"OK — Bild auf Kachel {s['kachel']}" if s["loaded"] else f"NICHT geladen / kein Bild ({s['error_msg'] or 'Fehler'})"
+            md.append(f"- **`{s['requested_scene']}`**: {stat} · aktive Szene: `{s['active_scene']}` · sichtbare Texte: `{', '.join(s['ui_texts']) or 'keine'}`")
+            if s.get("cam_note"):
+                md.append(f"    - Kamera-Hinweis: {s['cam_note']}")
+            for se in s["errors"][:5]:
+                loc_s = f" ({se['location']})" if se.get("location") else ""
+                md.append(f"    - Fehler in diesem Abschnitt: `{se['message']}`{loc_s}")
+        md.append("")
+    if all_problems:
+        # Nach Kategorie gruppieren, Anzahl sichtbar machen
+        by_cat: Dict[str, List[Dict[str, str]]] = {}
+        for pr in all_problems:
+            by_cat.setdefault(pr["category"], []).append(pr)
+        for cat, plist in by_cat.items():
+            md.append(f"### {cat} ({len(plist)})")
+            for p in plist[:25]:
+                loc_txt = f" — `{p['location']}`" if p.get("location") else ""
+                md.append(f"- `{p['message']}`{loc_txt}")
+            if len(plist) > 25:
+                md.append(f"- … ({len(plist) - 25} weitere gleiche/ähnliche Einträge stehen in `report.json` und `logs/`.)")
+            md.append("")
+    else:
+        md.append("- **Keine `SCRIPT ERROR`-, `Parse Error`-, `ERROR:`- oder JavaScript-Ausnahmen** in den Läufen gefunden! (Normale Godot-Aufräumhinweise beim Beenden wie `2 resources still in use at exit` werden bewusst nicht als Bugs aufgeblasen — sie stehen in `report.json` unter `details`.)")
+        md.append("")
+
+    # Andere gefundene Projekte im Repo/ZIP -> hilfreich gegen "falsches Projekt"
+    others = (src_info.get("other_projects_in_source") or []) + (src_info.get("other_projects_in_zip") or []) + (src_info.get("other_projects_found") or []) + (src_info.get("other_web_projects_found") or [])
+    others_clean = [o for o in others if o and o not in (".", "")]
+    md.append("## 5. Weitere Projekte im Repo / ZIP und technische Pfade")
+    md.append("")
+    if others_clean:
+        md.append("In derselben Quelle wurden **weitere Projekte/Spiele gefunden, die in diesem Bericht NICHT dargestellt sind**:")
+        for o in others_clean[:15]:
+            md.append(f"- `{o}`")
+        md.append("Wenn dein eigentliches Spiel eines davon ist, starte Game Sight noch einmal gezielt mit `--project <Ordner>` oder `--engine web` bzw. `--engine godot`.")
+    else:
+        md.append("- Keine weiteren konkurrierenden Spielprojekte an prominenter Stelle gefunden.")
+
+    script_abs = str(Path(__file__).resolve())
+    md.append("")
+    md.append("**Befehl zum erneuten Ausführen (in dieser Sandbox):**")
+    md.append("```bash")
+    cmd_hint = f"python3 {script_abs}"
+    if src_info.get("original_path"):
+        cmd_hint += f" --project {src_info['original_path']}"
+    elif src_info.get("repo_url"):
+        cmd_hint += f" --repo {src_info['repo_url']}"
+    elif src_info.get("zip"):
+        cmd_hint += f" --zip {src_info['zip']}"
+    cmd_hint += f" --out {str(out_dir.resolve())}"
+    md.append(cmd_hint)
+    md.append("```")
+    md.append("")
+
+    md.append("## 6. Was du dem Menschen zeigen / sagen kannst")
+    md.append("")
+    md.append(f"- **Galerie für den Menschen (zeigt alle Bilder hübsch an, Offline-HTML):** `{str((out_dir / 'galerie.html').resolve())}` — kannst du dem Menschen mit `present_file` öffnen.")
+    md.append(f"- **Kontaktblatt-Dateien (zum Herunterladen oder erneuten Hochladen in einen anderen Chat — JPG/PNG sind offizielle Arena-Upload-Formate, Limit 25 MB/Datei):**")
+    for sp in sheet_paths:
+        md.append(f"  - `{sp}`")
+    md.append(f"- **Alle Einzelbilder in Originalgröße:** `{str((out_dir / 'shots').resolve())}`")
+    md.append(f"- **Vollständige Logs und JSON-Daten:** `{str((out_dir / 'logs').resolve())}` und `{str((out_dir / 'report.json').resolve())}`")
+    md.append("")
+
+    md_path = out_dir / "BERICHT_FUER_AGENTEN.md"
+    md_path.write_text("\n".join(md) + "\n", encoding="utf-8")
+
+    # ---- report.json ----
+    (out_dir / "report.json").write_text(json.dumps(proj_summary, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # ---- galerie.html (selbst-enthalten, ohne externes CSS/JS/Bilder -> funktioniert im Offline-Vorschau-iframe!) ----
+    html: List[str] = []
+    proj_name = _html_esc(res.get("project_meta", {}).get("name") or Path(proj_summary["source_hint_orig_path"]).name)
+    html.append(f"""<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Game Sight Galerie — {proj_name}</title>
+<style>
+body {{ margin:0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:#111318; color:#e8ecf3; line-height:1.5; }}
+.wrap {{ max-width: 1260px; margin: 0 auto; padding: 22px; }}
+h1 {{ font-size: 24px; margin: 0 0 8px; }}
+.meta {{ color:#9aa7bd; font-size: 14px; margin-bottom: 18px; }}
+.badges {{ display:flex; flex-wrap:wrap; gap:10px; margin-bottom:20px; }}
+.badge {{ background:#1d2330; border:1px solid #2f3b52; padding:6px 12px; border-radius:8px; font-size:13px; }}
+.card {{ background:#181c25; border:1px solid #2b3345; border-radius:12px; padding:16px; margin-bottom:20px; }}
+.card img {{ width:100%; height:auto; border-radius:8px; display:block; background:#000; }}
+.grid {{ display:grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap:16px; }}
+.gitem {{ background:#181c25; border:1px solid #2b3345; border-radius:10px; overflow:hidden; }}
+.gitem .cap {{ padding:10px 12px; font-size:13px; background:#1d2638; font-weight:600; }}
+.gitem img {{ width:100%; display:block; background:#000; }}
+.gitem .info {{ padding:10px 12px; font-size:12.5px; color:#b9c3d4; word-break:break-word; }}
+.warn {{ background:#3a2c14; border-color:#7a5a22; color:#f5d38c; padding:10px 12px; border-radius:8px; margin:6px 0; font-size:13.5px; }}
+.err {{ background:#3a181c; border-color:#7c2b32; color:#ffb3b8; padding:10px 12px; border-radius:8px; margin:6px 0; font-size:13px; word-break:break-word; }}
+details summary {{ cursor:pointer; font-weight:700; font-size:17px; padding:4px 0; }}
+code {{ color:#b9d6ff; font-family: ui-monospace, monospace; font-size:12px; }}
+a {{ color:#7cb8ff; }}
+</style></head><body><div class="wrap">
+<h1>Game Sight — Visuelle Galerie</h1>
+<div class="meta">Projekt: <strong>{proj_name}</strong> · Quelle: <code>{_html_esc(proj_summary['source_hint_orig_path'])}</code><br>
+Untersucht wurde eine isolierte Kopie — dein Originalprojekt wurde nicht verändert. Laufzeit: {round(elapsed_s,1)}s.</div>
+<div class="badges">
+<span class="badge">Engine: {_html_esc(('Godot ' + res.get('godot_version','')) if engine == 'godot' else 'Web/HTML5')}</span>
+<span class="badge">{len(with_img)} Screenshots auf {len(sheet_paths)} Kontaktblatt/Blättern</span>
+<span class="badge">{len(all_problems)} gemeldete Fehlermeldungen</span>
+</div>
+""")
+    if sheet_paths:
+        html.append('<details class="card" open><summary>Kontaktblätter (alle Bilder zusammen, wie der Agent sie sieht)</summary>')
+        for i, sp in enumerate(sheet_paths, start=1):
+            uri = _img_data_uri(sp, max_w=1200, quality=84)
+            html.append(f"<p style='color:#b9c3d4;font-size:13px'>Kontaktblatt {i}: <code>{_html_esc(sp)}</code></p>")
+            if uri:
+                html.append(f'<img src="{uri}" alt="Kontaktblatt {i}">')
+        html.append("</details>")
+
+    if with_img:
+        html.append(f'<details class="card" open><summary>Einzelbilder in guter Qualität ({len(with_img)})</summary><div class="grid" style="margin-top:14px">')
+        for r in legend_map:
+            uri = _img_data_uri(r["png_path"], max_w=560, quality=80)
+            kn = r["kachel_nr"]
+            stxt = ", ".join(r.get("ui_texts", [])[:6]) if engine == "godot" else (r.get("web_body_text", "")[:160])
+            html.append('<div class="gitem">')
+            html.append(f'<div class="cap">Kachel {kn}: {_html_esc(str(r.get("anlass", r.get("label", "")))[:85])}</div>')
+            if uri:
+                html.append(f'<img src="{uri}" alt="Kachel {kn}">')
+            info_line = f"Aktive Szene/Seite: {_html_esc(r.get('active_scene') or r.get('web_title') or '-')}"
+            if stxt:
+                info_line += "<br>Sichtbarer Text: " + _html_esc(stxt[:170])
+            istat = r.get("image_stats") or {}
+            if istat.get("visual_note"):
+                info_line += "<br>⚠ " + _html_esc(istat["visual_note"])
+            info_line += f"<br><code>{_html_esc(r['png_path'])}</code>"
+            html.append(f'<div class="info">{info_line}</div></div>')
+        html.append("</div></details>")
+
+    if without_img:
+        html.append(f'<details class="card" open><summary>Kein Bild erzeugt / nicht ladbar ({len(without_img)})</summary>')
+        for r in without_img[:30]:
+            html.append(f'<div class="err"><strong>{_html_esc(r.get("requested_scene") or r.get("label") or "?")}</strong>: {_html_esc(r.get("error_msg") or r.get("anlass") or "kein Bild")}</div>')
+        html.append("</details>")
+
+    html.append(f'<details class="card" open><summary>Warnungen &amp; Fehler ({len(warnings_list)} Hinweise, {len(all_problems)} Fehlermeldungen)</summary>')
+    for w in warnings_list[:20]:
+        html.append(f'<div class="warn">{_html_esc(w)}</div>')
+    if all_problems:
+        by_cat = {}
+        for pr in all_problems:
+            by_cat.setdefault(pr["category"], []).append(pr)
+        for cat, plist in by_cat.items():
+            html.append(f"<h3 style='margin-top:16px;font-size:15px'>{_html_esc(cat)} ({len(plist)})</h3>")
+            for p in plist[:25]:
+                loc_t = f" ({p['location']})" if p.get("location") else ""
+                html.append(f'<div class="err">{_html_esc(p["message"] + loc_t)}</div>')
+    else:
+        html.append('<div class="meta">Keine SCRIPT ERROR / Parse Error / HTTP 404 / JS-Exceptions im Bericht gefunden.</div>')
+    html.append("</details>")
+    html.append(f'<div class="meta">Maschinenlesbar: <code>{_html_esc(str((out_dir / "report.json").resolve()))}</code> · Bericht für Agenten: <code>{_html_esc(str(md_path.resolve()))}</code></div>')
+    html.append("</div></body></html>")
+    (out_dir / "galerie.html").write_text("\n".join(html), encoding="utf-8")
+
+    return proj_summary
+
+
+def url_or_local(res: Dict[str, Any]) -> str:
+    return res.get("url_local") or "lokal"
+
+
+# ============================================================================
+# CLI
+# ============================================================================
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="see_game.py",
+        description=(
+            "Game Sight — rendert halbfertige Godot-4- und HTML5-Spiele ohne GPU zu echten Screenshots "
+            "(Kontaktblätter + Bericht), damit ein KI-Agent in Arena Agent Mode sieht, was schon gebaut ist."
+        ),
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    src = p.add_argument_group("Quelle (eine davon — oder ganz ohne Angabe Auto-Suche im Workspace)")
+    src.add_argument("--project", help="Ordner (oder project.godot-Datei) deines Spiels im Sandbox-Filesystem.")
+    src.add_argument("--repo", help="Git-URL oder Kurzform OWNER/REPO (öffentliches Repo, oder mit GITHUB_TOKEN im ENV für private).")
+    src.add_argument("--ref", help="Branch, Tag oder Commit für --repo.")
+    src.add_argument("--zip", help="Pfad zu einem lokalen ZIP des Spiels ODER direkte https://-/file://-URL zu einem .zip (Game Sight lädt es selbst per curl auf die Festplatte — praktisch für Links statt Chat-Upload, da .zip nicht in Arenas offiziellen Upload-Formaten steht!). Akzeptiert auch lokale Textdateien mit Base64-ZIP.")
+
+    opt = p.add_argument_group("Modus & Ausgabe")
+    opt.add_argument("--engine", choices=["auto", "godot", "web"], default="auto", help="Engine erzwingen oder automatisch erkennen.")
+    opt.add_argument("--out", default="/home/user/game_sight_out", help="Ausgabeordner für Kontaktblätter, Bericht und Galerie (Default: /home/user/game_sight_out — persistent im Workspace, NICHT im flüchtigen /tmp!).")
+    opt.add_argument("--work-dir", default=None, help="Temporärer Ordner für Arbeitskopien (Default: /var/tmp/game_sight_work auf Festplatte, nicht RAM-tmpfs).")
+    opt.add_argument("--keep-work", action="store_true", help="Isolierte Arbeitskopien nach dem Lauf behalten (zum Debuggen).")
+
+    g = p.add_argument_group("Godot 4 Einstellungen")
+    g.add_argument("--godot-bin", default=None, help="Pfad zu einer vorhandenen Godot-Binary (sonst passende Version automatisch von GitHub laden / Cache nutzen).")
+    g.add_argument("--godot-version", default=None, help="Z. B. '4.7' oder '4.7.2-stable', wenn Auto-Version nicht stimmt.")
+    g.add_argument("--rendering-method", choices=["gl_compatibility", "forward_plus", "mobile"], default="gl_compatibility",
+                   help="Default 'gl_compatibility' rendert über OpenGL3/Mesa llvmpipe am schnellsten und stabilsten ohne GPU. 'forward_plus' nutzt Vulkan (lavapipe kann langsam sein).")
+    g.add_argument("--rendering-driver", default="", help="Optionaler Godot --rendering-driver Override (z. B. 'opengl3' oder 'vulkan').")
+    g.add_argument("--resolution", default="auto", help="Fenstergröße WxH (z. B. '960x540'). Default 'auto' = Projektauflösung (Seitenverhältnis bleibt erhalten), maximal 1280px Breite.")
+    g.add_argument("--import-timeout", type=int, default=180, help="Timeout in Sekunden für godot --headless --import.")
+    g.add_argument("--csharp-timeout", type=int, default=180, help="Timeout in Sekunden für den C#-Build (dotnet build) auf der isolierten Kopie.")
+    g.add_argument("--no-dotnet-install", action="store_true", help="Bei C#-Projekten ohne dotnet im PATH nicht automatisch ein rootless .NET SDK 8 (via dotnet-install.sh) nach work-dir installieren.")
+    g.add_argument("--skip-import", action="store_true", help="Schritt --headless --import überspringen (nur sinnvoll, wenn .godot schon da ist).")
+    g.add_argument("--frames", default="8,40", help="Komma-getrennte Frame-Nummern für Screenshots ohne Klick.")
+    g.add_argument("--main-timeout", type=int, default=50, help="Maximale echte Laufzeit (Sekunden) pro Hauptspiel-Durchlauf.")
+    g.add_argument("--no-click", action="store_true", help="Zweiten Durchlauf mit simuliertem Start-Button-Klick überspringen.")
+    g.add_argument("--click-frame", type=int, default=16, help="Frame, in dem auf einen sichtbaren Button geklickt wird (bevorzugt Start/Play).")
+    g.add_argument("--click-frames", default="10,50", help="Frame-Nummern für Screenshots im Klick-Durchlauf (Default '10,50' = vor und nach Klick).")
+    g.add_argument("--no-scenes", action="store_true", help="Szenen-Stichprobe komplett abschalten.")
+    g.add_argument("--scene-limit", type=int, default=5, help="Wie viele weitere .tscn-Szenen zusätzlich direkt geladen und fotografiert werden (Default 5).")
+    g.add_argument("--scene-timeout", type=int, default=80, help="Maximale echte Laufzeit der gesamten Szenen-Stichprobe in Sekunden.")
+    g.add_argument("--per-scene-frames", type=int, default=22, help="Nach wie vielen Frames eine Stichproben-Szene fotografiert wird.")
+    g.add_argument("--per-scene-ms", type=int, default=3200, help="Spätestens nach so vielen Millisekunden wird eine Stichproben-Szene fotografiert (gut bei langsamem 3D!).")
+
+    w = p.add_argument_group("Web / HTML5 Einstellungen")
+    w.add_argument("--web-size", default="1100x850", help="Browser-Viewportgröße WxH (Screenshots werden mit full_page aufgenommen, damit auch längere Seiten komplett sichtbar sind).")
+    w.add_argument("--web-nav-timeout", type=int, default=20, help="Timeout in Sekunden beim Laden der Webseite.")
+    w.add_argument("--web-first-wait-ms", type=int, default=1500, help="Wartezeit (ms) vor dem ersten Web-Screenshot.")
+    w.add_argument("--web-second-wait-ms", type=int, default=2500, help="Zusätzliche Wartezeit (ms) vor dem zweiten Web-Screenshot.")
+    w.add_argument("--web-after-input-ms", type=int, default=2000, help="Wartezeit (ms) nach Klick/Tastendruck vor dem dritten Web-Screenshot.")
+    w.add_argument("--web-boot-timeout", type=int, default=40, help="Maximale Wartezeit (Sekunden) auf den Engine-Ladeschirm (#status) bei Web-Exporten wie Godot HTML5, bevor der 1. Screenshot kommt.")
+    w.add_argument("--web-coop-coep", action="store_true", help="Cross-Origin-Isolation-Header erzwingen (wird bei Godot-Web-Exporten mit .wasm/.pck automatisch erkannt).")
+    w.add_argument("--chrome", default="", help="Pfad zur Chromium/Chrome-Binary (findet sonst /opt/playwright/browsers/... automatisch).")
+
+    gitg = p.add_argument_group("Private Repositories")
+    gitg.add_argument("--token-env", default="GITHUB_TOKEN", help="Name der Umgebungsvariablen mit einem GitHub-Token (wird niemals geloggt, nur im git-HTTP-Header verwendet).")
+    gitg.add_argument("--no-token", action="store_true", help="Keinen vorhandenen GITHUB_TOKEN verwenden (anonymes git clone).")
+
+    misc = p.add_argument_group("Verbesserte Nutzung für KI-Agenten")
+    misc.add_argument("--check", action="store_true",
+                      help="Umgebungs-Health-Check ausführen (Godot/dotnet/Chromium/Pillow/Playwright) und ausdrucken, was fehlt — ohne Spiel zu starten. Empfohlen als ERSTES Schritt vor einem Lauf.")
+    misc.add_argument("--guide", action="store_true",
+                      help="Nach dem Lauf eine strukturierte, nummerierte Anweisung an den Agenten ausdrucken (was mit read_file/present_file zu tun ist).")
+    misc.add_argument("--quick", action="store_true",
+                      help="Schneller Lauf: weniger Frames (1,20), keine Szenen-Stichprobe, kürzere Timeouts — ideal für erste Einblicke.")
+    misc.add_argument("--list-projects", action="store_true",
+                      help="Alle im Workspace/Repo/ZIP gefundenen Projekte auflisten und abbrechen (damit --project das richtige gewählt wird).")
+    misc.add_argument("--json-summary", action="store_true",
+                      help="Nach dem Lauf eine kompakte Machine-Readable-Zusammenfassung (JSON) in die Konsole ausgeben.")
+    misc.add_argument("--version", action="store_true", help="Version ausgeben und abbrechen.")
+    misc.add_argument("--dry-run", action="store_true",
+                      help="QUELLE PRÜFEN OHNE AUFNAHME: Quellen-Vorbereitung, Engine-Erkennung und Start-Check — aber KEINE Screenshots. "
+                           "Ideal, um vor dem eigentlichen Lauf zu prüfen, ob das Projekt startklar ist (schnell, preiswert).")
+    misc.add_argument("--json-check", action="store_true",
+                      help="Health-Check als Machine-Readable JSON ausgeben (statt Tabelle) — für Agenten, die den Umgebungsstatus programmatisch verarbeiten.")
+    return p
+
+
+_JSON_CHECK_ACTIVE = False
+
+
+def run_check() -> int:
+    """Environment health-check: tells the agent what is ready and what is missing."""
+    import importlib.util as _ilu
+    global _JSON_CHECK_ACTIVE
+    _JSON_CHECK_ACTIVE = getattr(_GS_ARGS, "json_check", False) if "_GS_ARGS" in globals() else False
+    if _JSON_CHECK_ACTIVE:
+        print(f"[GameSight] Health-Check (v{VERSION}) — Prüfe Umgebung (JSON-Modus) ...")
+    else:
+        print(f"[GameSight] Health-Check (v{VERSION}) — Prüfe Umgebung ...\n")
+    results: List[Tuple[str, bool, str]] = []
+
+    # Python version
+    pyv = sys.version_info
+    results.append(("Python", True, f"{pyv.major}.{pyv.minor}.{pyv.micro}"))
+
+    # Pillow
+    try:
+        import PIL
+        results.append(("Pillow", True, getattr(PIL, "__version__", "installed")))
+    except Exception:
+        results.append(("Pillow", False, "nicht installiert -> Godot-Image-Fallback für Kontaktblätter"))
+
+    # Playwright
+    try:
+        import playwright  # noqa: F401
+        results.append(("Playwright", True, "installiert"))
+    except Exception:
+        results.append(("Playwright", False, "nicht installiert -> Chromium-CLI-Fallback für Web-Screenshots"))
+
+    # Chromium / Chrome
+    chromium = ""
+    try:
+        chromium = find_chromium_binary(None)
+    except Exception:
+        chromium = ""
+    if chromium:
+        results.append(("Chromium/Chrome", True, chromium))
+    else:
+        results.append(("Chromium/Chrome", False, "nicht gefunden -> Web-Modus ohne Browser nicht möglich"))
+
+    # Godot in PATH
+    godot_path = ""
+    for cand in ("godot", "godot4", "godot4.7"):
+        w = shutil.which(cand)
+        if w:
+            godot_path = w
+            break
+    if godot_path:
+        results.append(("Godot in PATH", True, godot_path))
+    else:
+        results.append(("Godot in PATH", False, "nicht in PATH -> Game Sight lädt die passende Version automatisch von GitHub (beim ersten Lauf)"))
+
+    # dotnet
+    dotnet = shutil.which("dotnet")
+    if dotnet:
+        results.append((".NET SDK (dotnet)", True, dotnet))
+    else:
+        results.append((".NET SDK (dotnet)", False, "nicht in PATH -> Game Sight installiert rootless .NET SDK 8 automatisch (beim ersten C#-Projekt)"))
+
+    # git
+    git = shutil.which("git")
+    results.append(("git", bool(git), git or "nicht installiert -> --repo/--zip-Download nicht möglich"))
+
+    # Disk space for work dir
+    try:
+        work = safe_work_root(None)
+        free_gb = shutil.disk_usage(work).free / (1024 ** 3)
+        results.append(("Festplatte (work-dir)", True, f"{work} ({free_gb:.1f} GB frei)"))
+    except Exception as e:
+        results.append(("Festplatte (work-dir)", False, str(e)))
+
+    print(f"{'Komponente':<28} {'Status':<8} Info")
+    print("-" * 90)
+    all_ok = True
+    for name, ok, info in results:
+        status = "OK" if ok else "FEHLT"
+        if not ok:
+            all_ok = False
+        print(f"{name:<28} {status:<8} {info}")
+    print("-" * 90)
+    if all_ok:
+        print("[GameSight] Alle Kern-Komponenten sind bereit. Game Sight kann direkt ausgeführt werden.")
+    else:
+        print("[GameSight] Einige Komponenten fehlen — Game Sight hat eingebaute Fallbacks, siehe oben.")
+        print("[GameSight] Für C#-Projekte wird dotnet beim ersten Lauf automatisch installiert (~200 MB, einmalig).")
+
+    if _JSON_CHECK_ACTIVE:
+        payload = {
+            "version": VERSION,
+            "all_ok": all_ok,
+            "components": [
+                {"name": name, "ok": ok, "info": info} for name, ok, info in results
+            ],
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
+def run_list_projects(args: argparse.Namespace, work_base: Path) -> int:
+    """List all discovered projects in workspace / repo / zip and exit."""
+    print(f"[GameSight] Suche alle Projekte (v{VERSION}) ...\n")
+    run_dir = work_base / f"run_{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = Path(args.out).expanduser().resolve()
+    try:
+        iso, src_info = prepare_source(args, run_dir, out_dir)
+    except Exception as e:
+        log(f"Fehler beim Quellen-Vorbereiten: {e}")
+        return 2
+
+    godots = find_project_godots(iso, max_depth=7, extra_skip=[out_dir])
+    webs = find_web_roots(iso, max_depth=5, extra_skip=[out_dir])
+
+    print("Gefundene Godot-Projekte (project.godot):")
+    if godots:
+        for g in godots:
+            print(f"  - {g.parent}")
+    else:
+        print("  (keine)")
+    print()
+    print("Gefundene Web-Projekte (index.html / package.json):")
+    if webs:
+        for w in webs:
+            print(f"  - {w}")
+    else:
+        print("  (keine)")
+    print()
+    print("Nutze --project <pfad> um ein spezifisches Projekt zu sichten, oder --engine godot/web.")
+    return 0
+
+
+def run_dry_run(args: argparse.Namespace, work_base: Path, out_dir: Path) -> int:
+    """Prepare source, detect engine, verify startability — WITHOUT screenshots."""
+    print(f"[GameSight] Dry-Run (v{VERSION}) — Quelle prüfen ohne Aufnahme ...\n")
+    run_dir = work_base / f"run_{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    problems: List[str] = []
+    try:
+        iso, src_info = prepare_source(args, run_dir, out_dir)
+        log(f"Quelle vorbereitet: {src_info.get('desc', 'unbekannt')} -> {iso}")
+    except Exception as e:
+        log(f"FEHLER beim Quellen-Vorbereiten: {e}")
+        print(f"[GameSight] DRY-RUN FEHLGESCHLAGEN: {e}")
+        return 2
+
+    # Engine-Erkennung (wie im Hauptlauf, aber ohne Inspektions-Lauf)
+    chosen_engine = args.engine
+    if chosen_engine == "auto":
+        if (iso / "project.godot").exists():
+            chosen_engine = "godot"
+        else:
+            subs_g = find_project_godots(iso, max_depth=3, extra_skip=[out_dir])
+            idx_p, _ = find_web_entry_in_copy(iso)
+            if subs_g and not idx_p:
+                chosen_engine = "godot"
+            elif subs_g and (iso / "project.godot").exists():
+                chosen_engine = "godot"
+            elif idx_p:
+                chosen_engine = "web"
+            elif (iso / "package.json").exists():
+                chosen_engine = "web"
+            else:
+                deep_g = find_project_godots(iso, max_depth=7, extra_skip=[out_dir])
+                chosen_engine = "godot" if deep_g else "web"
+    args.engine = chosen_engine
+    log(f"Erkannter Modus: {chosen_engine}.")
+
+    # Start-Check (ohne Screenshots)
+    if chosen_engine == "godot":
+        godot_iso = iso
+        if not (godot_iso / "project.godot").exists():
+            gs = find_project_godots(iso, max_depth=6, extra_skip=[out_dir])
+            if not gs:
+                problems.append("project.godot nicht gefunden")
+                print("[GameSight] DRY-RUN: KEIN Godot-Projekt gefunden.")
+            else:
+                godot_iso = gs[0].parent
+                log(f"Godot-Projektordner in Kopie: {godot_iso}")
+                print("[GameSight] DRY-RUN: Godot-Projekt erkannt.")
+        else:
+            print("[GameSight] DRY-RUN: Godot-Projekt erkannt.")
+    else:
+        idx_p, _ = find_web_entry_in_copy(iso)
+        if idx_p:
+            print("[GameSight] DRY-RUN: Web-Projekt erkannt (Einstiegspunkt gefunden).")
+        else:
+            problems.append("Web-Einstiegspunkt (index.html / package.json) nicht gefunden")
+            print("[GameSight] DRY-RUN: Web-Modus, aber Einstiegspunkt nicht sicher gefunden.")
+
+    if args.json_summary:
+        payload = {
+            "version": VERSION,
+            "mode": "dry-run",
+            "engine": args.engine,
+            "out_dir": str(out_dir),
+            "problems_count": len(problems),
+            "problems": problems,
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print("-" * 78)
+        if problems:
+            print("[GameSight] DRY-RUN: Probleme gefunden — siehe oben.")
+        else:
+            print("[GameSight] DRY-RUN: Projektstart ist möglich. Starte den vollen Lauf ohne --dry-run.")
+        print("-" * 78)
+    return 0 if not problems else 1
+
+
+def print_agent_guide(out_dir: Path, summary: Dict[str, Any]) -> None:
+    """Print structured, numbered instructions for the agent after the run."""
+    print()
+    print("=" * 78)
+    print("ANWEISUNG FÜR DEN KI-AGENTEN (Game Sight — direkt ausführen)")
+    print("=" * 78)
+    print("1. Prüfe vor dem Lauf die Umgebung mit --check (und --json-check für JSON).")
+    print("   Vor dem vollen Lauf kann --dry-run die Projekt-Startbarkeit prüfen (ohne Screenshots).")
+    print(f"2. Lies den Bericht: {(out_dir / 'BERICHT_FUER_AGENTEN.md').resolve()}")
+    sheets = summary.get("contact_sheets", [])
+    if sheets:
+        print(f"3. Lade JEDES Kontaktblatt mit deinem Werkzeug `read_file` in den Kontext:")
+        for s in sheets:
+            print(f"   - {s}")
+    print("4. `present_file` zeigt Bilder nur dem MENSCHEN — nicht dir!")
+    print("5. Beschreibe dem Menschen ehrlich, was du WIRKLICH auf den Bildern siehst.")
+    print("   Wenn read_file dir keine Pixel liefert, sage das offen — erfinde nichts.")
+    print(f"6. Zeige dem Menschen die Galerie mit: {(out_dir / 'galerie.html').resolve()}")
+    print("7. Wichtig bei verbundenem GitHub-Repo: Erledige das VOR Merge/Close des PRs!")
+    print("=" * 78)
+    print()
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = build_arg_parser().parse_args(argv)
+
+    if args.version:
+        print(f"Game Sight v{VERSION}")
+        return 0
+
+    if args.check:
+        global _GS_ARGS
+        _GS_ARGS = args
+        return run_check()
+
+    t_start = time.time()
+    out_dir = Path(args.out).expanduser().resolve()
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "logs").mkdir(parents=True, exist_ok=True)
+    except Exception as e:
+        log(f"Konnte Ausgabeordner {out_dir} nicht anlegen ({e}) -> nutze ./game_sight_out im aktuellen Verzeichnis.")
+        out_dir = Path.cwd() / "game_sight_out"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "logs").mkdir(parents=True, exist_ok=True)
+    work_base = safe_work_root(args.work_dir)
+    run_dir = work_base / f"run_{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.list_projects:
+        return run_list_projects(args, work_base)
+
+    if args.dry_run:
+        return run_dry_run(args, work_base, out_dir)
+
+    if args.quick:
+        args.frames = "1,20"
+        args.click_frames = "10"
+        args.scene_limit = 0
+        args.main_timeout = 25
+        args.import_timeout = 120
+        args.scene_timeout = 30
+        log("Schnellmodus aktiviert: reduzierte Frames, keine Szenen-Stichprobe, kürzere Timeouts.")
+
+    log(f"Starte Game Sight v{VERSION} — Arbeitsbasis: {work_base}, Ausgabe: {out_dir}")
+    try:
+        iso, src_info = prepare_source(args, run_dir, out_dir)
+        chosen_engine = args.engine
+        if chosen_engine == "auto":
+            if (iso / "project.godot").exists():
+                chosen_engine = "godot"
+            else:
+                # Unterordner mit project.godot vorhanden? Dann trotzdem godot; sonst web suchen:
+                subs_g = find_project_godots(iso, max_depth=3, extra_skip=[out_dir])
+                idx_p, _ = find_web_entry_in_copy(iso)
+                if subs_g and not idx_p:
+                    chosen_engine = "godot"
+                elif subs_g and (iso / "project.godot").exists():
+                    chosen_engine = "godot"
+                elif idx_p:
+                    chosen_engine = "web"
+                elif (iso / "package.json").exists():
+                    chosen_engine = "web"
+                else:
+                    # Auch eine tiefere Suche versuchen, bevor wir aufgeben:
+                    deep_g = find_project_godots(iso, max_depth=7, extra_skip=[out_dir])
+                    if deep_g:
+                        chosen_engine = "godot"
+                    else:
+                        chosen_engine = "web"
+        args.engine = chosen_engine
+        log(f"Modus: {chosen_engine}. Isolierte Projektkopie: {iso}")
+
+        if chosen_engine == "godot":
+            godot_iso = iso
+            if not (godot_iso / "project.godot").exists():
+                gs = find_project_godots(iso, max_depth=6, extra_skip=[out_dir])
+                if not gs:
+                    raise RuntimeError(f"--engine godot angefordert, aber in der isolierten Kopie {iso} wurde keine project.godot gefunden.")
+                godot_iso = gs[0].parent
+                log(f"Nutze Godot-Projektordner in Kopie: {godot_iso}")
+            res = inspect_godot(godot_iso, args, out_dir, work_base, run_dir)
+        else:
+            res = inspect_web(iso, args, out_dir, work_base)
+
+        elapsed = time.time() - t_start
+        summary = write_reports(out_dir, args, src_info, res, elapsed)
+
+        if args.json_summary:
+            jsum = {
+                "version": VERSION,
+                "engine": args.engine,
+                "out_dir": str(out_dir),
+                "screenshots_count": summary.get("screenshots_count", 0),
+                "contact_sheets": summary.get("contact_sheets", []),
+                "problems_count": len(summary.get("problems", [])),
+                "elapsed_s": round(elapsed, 1),
+                "report_md": str(out_dir / "BERICHT_FUER_AGENTEN.md"),
+                "galerie_html": str(out_dir / "galerie.html"),
+            }
+            print(json.dumps(jsum, ensure_ascii=False, indent=2))
+
+        if args.guide:
+            print_agent_guide(out_dir, summary)
+
+        log(f"FERTIG in {round(elapsed,1)}s! {summary['screenshots_count']} Screenshots, {len(summary['contact_sheets'])} Kontaktblatt/Blätter.")
+        for sp in summary["contact_sheets"]:
+            log(f"Kontaktblatt (bitte mit read_file ansehen!): {sp}")
+        log(f"Bericht für den Agenten: {(out_dir / 'BERICHT_FUER_AGENTEN.md').resolve()}")
+        log(f"Galerie für den Menschen (mit present_file zeigbar): {(out_dir / 'galerie.html').resolve()}")
+        return 0
+    except Exception as e:
+        import traceback
+        tb = traceback.format_exc()
+        elapsed = time.time() - t_start
+        err_md = (
+            "# Game Sight — Bericht (Abbruch vor/bei der Sichtung)\n\n"
+            f"Game Sight ist nach {round(elapsed,1)} s mit einem Fehler abgebrochen (es ist noch kein Screenshot entstanden oder kein voller Lauf möglich).\n\n"
+            f"**Fehlermeldung:** `{str(e).replace(chr(96), chr(39))}`\n\n"
+            "## Hinweise für den KI-Agenten\n"
+            "- Sage dem Menschen ehrlich, dass dieser Lauf **kein fertiges Bildset** erzeugt hat (behalte dir keine erfundenen Szenen aus!).\n"
+            f"- Schau im Ordner `{str(out_dir)}` bzw. `{str(out_dir / 'logs')}` nach vorhandenen Teil-Ergebnissen oder Logs.\n"
+            "- Wenn die Quelle nicht gefunden wurde: Prüfe den Pfad und rufe Game Sight erneut mit `--project <Ordner>`, `--repo OWNER/REPO` oder `--zip <datei.zip>` auf.\n"
+            "- Falls Python-Pakete fehlen (z. B. Pillow für schöne JPG-Kontaktblätter, playwright für Web): Game Sight hat eingebaute Fallbacks, aber meldet exakt, was fehlte.\n\n"
+            "## Technische Fehlerdetails (Traceback)\n```\n" + tb[-3000:] + "\n```\n"
+        )
+        (out_dir / "BERICHT_FUER_AGENTEN.md").write_text(err_md, encoding="utf-8")
+        (out_dir / "report.json").write_text(json.dumps({"fatal_error": str(e), "out_dir": str(out_dir)}, ensure_ascii=False, indent=2), encoding="utf-8")
+        log(f"FEHLER (Abbruch): {e}")
+        log(f"Notfall-Bericht geschrieben: {out_dir / 'BERICHT_FUER_AGENTEN.md'}")
+        return 2
+    finally:
+        if not args.keep_work and run_dir.exists():
+            try:
+                shutil.rmtree(run_dir, ignore_errors=True)
+            except Exception:
+                pass
+
+
+if __name__ == "__main__":
+    sys.exit(main())

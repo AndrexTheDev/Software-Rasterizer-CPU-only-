@@ -1,0 +1,342 @@
+# Game Sight — Damit dein KI-Agent dein Spiel endlich **sieht**
+
+**Game Sight** (`see_game.py`) ist eine fertige, eigenständige Anwendung für **Arena.ai Agent Mode** (genau die Sandbox-Umgebung mit `bash`, Datei-Werkzeugen, `read_file` und `present_file` — und auch lokal nutzbar).
+Du gibst sie deinem Agenten einmal — **per Chat-Upload** oder **fest im GitHub-Repo deines Spiels** — und der Agent bekommt **echte Screenshots aus deinem laufenden Spiel**, obwohl die Sandbox **keine Grafikkarte (GPU)** hat.
+
+### Was es sieht (echte Bilder, kein Mockup, kein Ratespiel)
+- **Godot-4-Spiele (2D & 3D — GDScript und C#/.NET!):** Importiert die Ressourcen auf einer **isolierten Kopie**, baut C#-Projekte bei Bedarf auf der Kopie mit `dotnet build` (mit automatischer Mono-Godot-Variante und Rootless-.NET-SDK, falls keins installiert ist — alles nur auf der Kopie, dein Repo bleibt sauber!), startet das Spiel in einem virtuellen Bildschirm (Xvfb + OpenGL3 auf Mesa llvmpipe) und nimmt Screenshots auf.
+- **Viele Menü-Arten kommen wirklich ins Spiel (3-Stufen-Interaktion, jede Stufe prüft Bild/Szenen-Änderung):**
+  1. **Sichtbarer `Button` (`BaseButton`)** (z. B. „SPIEL STARTEN“): echter `InputEventMouseButton` (Down/Up) an der Button-Mitte.
+  2. **`TouchScreenButton` (Mobile-Spiele, KEIN `BaseButton`!)**: echte Touch-Ereignisse `InputEventScreenTouch` — live getestet, da Maus-Events hier 0 von 2 mal wirkten und Touch 4 von 4 mal!
+  3. **Reine Tastatur-Menüs ohne Buttons**: Klick auf den Inhalt + **Leertaste (`Space`)** bzw. **Eingabetaste (`Enter`)**. Auch bei pausiertem `SceneTree` läuft die Probe weiter (`PROCESS_MODE_ALWAYS`) und meldet dir im Bericht, falls `get_tree().paused` aktiv war.
+  Zusätzlich lädt Game Sight eine **Stichprobe weiterer Szenen** direkt in die Engine.
+- **HTML5-/Browser-Spiele UND fertige Godot-HTML5-Web-Exporte** (`index.html`, auch wenn dort kein `project.godot` mehr liegt!): Startet lokal einen Webserver auf `127.0.0.1` und nimmt Screenshots mit **Chromium** (Playwright mit SwiftShader-WebGL, oder Fallback direkt über Chromiums Kommandozeile). Wartet bei Godot-Exporten das Lade-Overlay (`#status`) ab, klickt mit **echten Playwright-Mausklicks (`page.mouse.click`)** statt nur JS-`.click()` (damit auch `mousedown`/`pointerdown` ankommen) und schickt Tasten — nach dem Prinzip: *Reagiert das Bild nicht? Dann neuer gezielter Versuch im nicht-leeren Bildbereich!* Sammelt dabei `console.error`, JavaScript-Abstürze (`pageerror`) und **HTTP-404-Pfade fehlender Dateien**.
+
+---
+
+## Beispiele (hier von Game Sight live erzeugt — liegen im Ordner `examples/`)
+
+| Datei in `examples/` | Was zu sehen ist |
+|---|---|
+| `01_beispiel_2d_startmenue_und_klick.jpg` | Startmenü eines halbfertigen 2D-Raumspiels (Kacheln 1–3). **Kachel 4** nach simuliertem Klick auf „SPIEL STARTEN“: das Spiel ist wirklich in `level_one.tscn` gelandet und die Asteroiden bewegen sich. Dazu `shop.tscn` aus der Stichprobe. |
+| `02_beispiel_3d_platformer_mit_szenenstichprobe.jpg` | Offizielles Godot-3D-Spiel **Platformer 3D** (Forward+-Projekt, hier gerendert über `gl_compatibility` auf CPU). Kacheln 1–4: 3D-Gameplay im Canyon. Kachel 5 (`stage`): Level-Geometrie direkt geladen — mit einer von Game Sight transparent ergänzten Übersichtskamera, weil die einzelne Szenendatei keine eigene `Camera3D` enthält. Kacheln 6–7: einzelne Prefabs (`coin`, `enemy`). |
+| `03_beispiel_web_html5_spiel_2048.jpg` | Das echte Browser-Spiel **2048** aus einem ZIP geladen (`--zip`), komplettes Spielbrett im Bild (`full_page=True`), nach simulierten Tastendrücken stehen andere Zahlenkacheln im Feld. |
+| `beispiel_galerie_fuer_menschen.html` | Die fertige, komplett offline funktionierende Galerie (`galerie.html`), die der Agent dir mit `present_file` im Viewer zeigen kann — alle Bilder sind als Daten-URI eingebettet, es braucht weder Netz noch laufenden Server. |
+
+---
+
+## Warum Spielerleben in Agenten-Sandboxen sonst schiefgeht (und Game Sight das löst)
+
+1. **`.godot/` fehlt auf GitHub.** In Godot-Repos wird `.godot/` fast immer per `.gitignore` ignoriert. Frisch geklont sind zwar `.png`/`.import`-Dateien da, aber **nicht** die fertig konvertierten Dateien in `.godot/imported` -> Texturen/Modelle fehlen oder sind unsichtbar.
+   → Game Sight arbeitet auf einer **Kopie** unter `/var/tmp` (auf **Festplatte**, nicht im RAM-Dateisystem `/tmp`!) und führt dort `godot --headless --path <kopie> --import` aus. **Dein Original bekommt kein `.godot` und keine geänderte `project.godot`.**
+2. **`--headless` rendert keine echten Bilder.** Der Headless-Modus benutzt in Godot 4 einen Dummy-Viewport ohne echte Framebuffer-Texturen (hier live festgestellt).
+   → Für Screenshots nutzt Game Sight **Xvfb** (`xvfb-run`) mit `LIBGL_ALWAYS_SOFTWARE=1`, `--rendering-driver opengl3 --rendering-method gl_compatibility --audio-driver Dummy --windowed`. `--headless` nutzt es nur für den schnellen Import.
+3. **`low_processor_mode=true` lässt Screenshots ewig warten** (`control_gallery` lieferte so live 0 Bilder, weil `RenderingServer.frame_post_draw` im Leerlauf nicht feuert!).
+   → Der temporäre Probe-Autoload schaltet in seinem `_ready()` **`OS.set_low_processor_usage_mode(false)`** und ist nie auf eine unbegrenzte Screenshot-Wartezeit angewiesen.
+4. **Spiel hängt im Startmenü fest.** `InputEventAction("ui_accept")` löst den Start-Button in `dodge_the_creeps` nicht aus.
+   → Game Sight schickt **echte Mausklick-Ereignisse** (`InputEventMouseButton` press/release an der Button-Mitte via `push_input` auf den Viewport) an einen sichtbaren `BaseButton` (bevorzugt mit Text wie *Start, Play, Spielen, Continue, Retry*).
+5. **Level-Szenen haben selbst keine Kamera3D.** Direkt geladen zeigen sie nur grauen Hintergrund.
+   → In der **Szenen-Stichprobe** (nie im normalen Spielstart!) setzt Game Sight eine **temporäre Übersichts-Camera3D + Licht** auf die berechnete Bounding-Box der 3D-Meshes, **wenn** die Szene keine aktive `Camera3D` hat — und schreibt in den Bericht, dass diese Kamera ergänzt wurde.
+6. **Halbfertige Spiele crashen, haben Parse-Errors oder hängen in Endlosschleifen.**
+   → Jeder Lauf hat eine **harte Zeitbremse**, die beim Timeout die **komplette Prozessgruppe** beendet (keine verwaisten Godot/Xvfb-Prozesse, die weiter RAM fressen!). Bereits gespeicherte Screenshots werden **trotz Abbruch** aus den Dateien rekonstruiert und zu einem Kontaktblatt zusammengebaut. `SCRIPT ERROR`, `Parse Error` (inkl. Datei:Zeile, zugeordnet zur richtigen Szene!), `ERROR:` und fehlende Ressourcen stehen sauber getrennt von harmlosen Exit-Meldungen (`resources still in use at exit`) im Bericht.
+7. **Der Agent „sieht“ die Bilder oft gar nicht, behauptet es aber.**
+   → `present_file` öffnet eine Datei **nur im Fenster für den Menschen**! Damit **der Agent (das Modell)** die Pixel sieht, muss er die Bilddatei mit seinem Bild-Lese-Werkzeug (**`read_file`**) aufrufen. Genau diese Anweisung steht ganz oben in `BERICHT_FUER_AGENTEN.md` — inklusive **ehrlichem Fallback**: Wenn das Modell von `read_file` kein Bild in den Kontext bekommt, darf es nicht so tun, als hätte es gesehen, sondern sagt es offen und nennt dir die Pfade (`galerie.html`, Kontaktblätter).
+
+---
+
+## Weg 1: Im Chat hochladen (geht sofort — auch mitten in einer laufenden Session!)
+
+Arena-Agent-Mode akzeptiert laut offizieller Hilfe **keine `.zip`- oder `.py`-Dateien** direkt im Chat-Upload (erlaubt sind u. a. `.md`, `.txt`, `.html`, `.png`, `.jpg`, `.json` — Grenze 25 MB pro Datei, 10 MB pro PDF, 50 MB pro Turn; manche Modelle haben engere Limits).
+Deshalb ist die fertige Übergabedatei eine **Markdown-Datei (`.md`)**:
+
+> **`GAME_SIGHT_CHAT.md`** (liegt eine Ebene über diesem Paket bzw. in `/home/user/GAME_SIGHT_CHAT.md`, nur ca. 150 KB — weit unter 25 MB)
+
+Sie enthält die Bedienanleitung **und** einen eingebauten Python-Entpacker (Base64-komprimiertes Archiv des gesamten Pakets inkl. `see_game.py`, Tests, Lizenzen und Repo-Vorlagen).
+
+### Schritt für Schritt (dauert 30 Sekunden von dir)
+
+1. Öffne auf Arena **Agent Mode** (am besten `https://arena.ai/agent`, oder Dropdown **Battle Mode → Agent Mode**).
+2. Verbinde bei Bedarf dein Spiel-Repo auf der Seite (GitHub-Connector im Menü bei der Nachrichtenbox aktivieren und im Agent Mode den **GitHub**-Toggle auf AN stellen und dein Repo auswählen) — oder arbeite in der Session, in der dein Spiel schon gebaut wird.
+3. Klicke auf **„+“** (oder füge die Datei per Copy & Paste ein) und lade **`GAME_SIGHT_CHAT.md`** hoch.
+   - Lade für den Chat-Upload **nicht** `game-sight.zip` hoch — `.zip` steht nicht in Arenas offizieller Upload-Formatliste. Die `.zip` ist nur für dich lokal gedacht!
+4. Füge in die Nachricht **diesen Prompt** ein (steht genauso auch in `PROMPT_FUER_CHAT.txt`):
+
+```text
+Hier lade ich dir Game Sight hoch (Datei GAME_SIGHT_CHAT.md). Es soll dir helfen, mein halbfertiges Spiel WIRKLICH zu sehen.
+
+Bitte mach jetzt Folgendes in genau dieser Reihenfolge:
+1. Lies oben in der hochgeladenen GAME_SIGHT_CHAT.md die kurze Agenten-Anleitung und entpacke Game Sight nach /var/tmp/game-sight-tool/ mit dem dort stehenden kurzen Python-/bash-Befehl (falls die .md nicht als Datei auf Platte liegt, schreibe NUR den Python-Block zwischen den Markern per Datei-Schreibwerkzeug nach /var/tmp/gs_unpack.py und starte ihn mit bash).
+2. Starte Game Sight gegen mein Spiel, das bereits in deinem Arbeitsbereich liegt (im aktuellen Projekt/Repo per --project . oder --project <unterordner>, oder ohne --project für die Auto-Erkennung; das Spiel in meinem GitHub-Repo liegt schon in deiner Sandbox — du musst --repo NICHT erneut klonen!). Ausgabeordner: --out /home/user/game_sight_out. Ist kein Spiel im Workspace, frage mich nach dem Repo-Namen oder nach einem direkten Download-Link — eine .zip-URL lädt Game Sight mit --zip <https-URL> selbst herunter. Bei Godot-C#-Projekten (.cs / ohne .csproj) wählt Game Sight automatisch die Mono-Godot-Variante, baut auf einer Kopie und fotografiert auch C#-Fehlerliste + Spielbilder.
+3. Lies die Datei BERICHT_FUER_AGENTEN.md und lade ALLE dort genannten Kontaktblatt-Bilder (*.jpg bzw. *.png) mit deinem Werkzeug read_file in deinen Kontext! Nur dann siehst DU die Pixel; present_file zeigt Dateien nur mir (dem Menschen) an.
+4. Sage mir ehrlich und konkret, was du auf den Bildern tatsächlich SIEHST (Szene, Figuren, Menü, was nach dem Klick / Touch / Leertaste passiert, schwarze/leere Bilder, Script-/C#-Fehler) — mit Kachel-Nummern. Wenn read_file dir keine Bildpixel liefert, sag das offen statt etwas zu erfinden. Bei Canvas-Spielen (z. B. Godot HTML5-Exporten) stehen die Texte nur IM Bild, nicht im DOM — verlasse dich dort auf den Pixelvergleich der Kacheln.
+5. Zeige mir danach /home/user/game_sight_out/galerie.html (und gern auch die Kontaktblätter) mit present_file.
+6. Wichtig bei verbundenem GitHub-Repo: Erledige das ALLES JETZT in dieser Session, BEVOR ein Pull Request gemerged oder geschlossen wird (nach Merge/Close dürfen laut Arena keine neuen Dateien mehr mitgenommen oder heruntergeladen werden).
+```
+
+> **Wenn ein Modell im Chat kein Bild entgegennimmt:** Lass dir `01_kontaktblatt.jpg` (bzw. die Kontaktblätter) zeigen/herunterladen und lade es von Hand in einem neuen Chat hoch, in dem ein bildfähiges Modell antwortet — `.jpg`/`.png` gehören zu den offiziell unterstützten Upload-Formaten!
+
+---
+
+## Weg 2: Im GitHub-Repo deines Spiels hinterlegen (wirkt für künftige Sessions)
+
+Das ist ideal, wenn **alle zukünftigen Agent-Sessions auf diesem Repo** Game Sight automatisch oder auf Knopfdruck benutzen sollen.
+
+### Was du ins Repo legst
+
+Im Ordner `repo_templates/` liegen fertige Vorlagen. Die **eine Pflichtdatei** ist nur:
+
+- **`see_game.py`** — komplett eigenständig (rund 179 KB reiner Python-Quelltext, braucht Pflichtseitig nur die Python-Standardbibliothek; `Pillow` ist schön zum Zusammenbauen der Jpg-Kontaktblätter, aber Game Sight hat einen getesteten Fallback ohne Pillow!).
+
+**Empfohlener Ordner im Repo:** `tools/game-sight/` (so liegt keine Fremddatei mitten in deinem `src/` oder neben `project.godot`).
+
+```text
+Dein Spiel-Repo/
+├── project.godot                 (oder index.html / deine Spiel-Dateien)
+├── .gitignore                    (+ Eintrag: game_sight_out/)
+├── AGENTS.md                     (optional: Anhang aus repo_templates/AGENTS_SNIPPET.md)
+└── tools/
+    └── game-sight/
+        ├── see_game.py           (Pflicht!)
+        ├── LICENSE               (MIT-Hinweis — guter Stil beim Kopieren)
+        └── tests/                (optional: tests/run_tests.py + tests/fixtures/, damit jeder die Suite laufen lassen kann)
+```
+
+- `tests/run_tests.py` findet alles relativ zu `__file__` — funktioniert also genauso aus `tools/game-sight/tests/run_tests.py`!
+- Lass den Ordner `examples/` (ist nur Beispiel-Bildmaterial zum Angucken hier, ~500 KB) ruhig aus deinem Git-Repo raus — braucht kein Spiel für sich.
+
+### Wie der Repo-Weg im Agent Mode genutzt wird
+
+1. Kopiere `see_game.py` (und `LICENSE`, optional `tests/`) nach `tools/game-sight/` in dein Spiel-Repo und committe/pushe es (oder lass den ersten Agenten das für dich machen!).
+2. Optional: Ergänze in der `.gitignore` deines Spiels `game_sight_out/` (schadet nicht, auch wenn Game Sight standardmäßig mit `--out /home/user/game_sight_out` sowieso **außerhalb** des Repo-Arbeitsbaums schreibt!).
+3. Du kannst den Text aus `repo_templates/AGENTS_SNIPPET.md` an eine vorhandene **`AGENTS.md`** im Repo-Root anhängen (bzw. `AGENTS.md` anlegen, die existierende Datei nicht überschreiben!).
+   - **Ehrlicher Hinweis zur Wirkung von `AGENTS.md`:** Nach `https://agents.md/` ist das ein offener Standard für Tools wie Codex, Cursor, Gemini CLI, GitHub Copilot usw. — **Arena.ai ist in der offiziellen Liste dort nicht genannt.** Verlass dich bei Arena deshalb nicht darauf, dass `AGENTS.md` automatisch ins Modell geladen wird!
+4. **Sicherer Weg in jeder neuen Agent-Mode-Session auf diesem Repo** (GitHub-Connector verbunden und GitHub-Toggle AN, dein Repo ausgewählt):
+   Füge den kurzen Prompt aus `repo_templates/PROMPT_REPO_SESSION.txt` in die erste Nachricht ein:
+
+```text
+Bitte benutze das im Repo liegende Werkzeug "Game Sight" (in tools/game-sight/see_game.py), um mein Spiel wirklich zu sehen.
+
+Führe in der Sandbox aus:
+python3 tools/game-sight/see_game.py --project . --out /home/user/game_sight_out
+(Falls dein Godot-Projekt bzw. deine index.html in einem Unterordner liegt, setze --project <pfad> — oder lass --project weg für Auto-Erkennung.)
+
+Danach:
+1. Lies /home/user/game_sight_out/BERICHT_FUER_AGENTEN.md.
+2. Lade die dort genannten Kontaktblatt-Dateien (*.jpg bzw. *.png) mit deinem Tool "read_file" in deinen eigenen Kontext! Nur read_file zeigt DIR die Bildpixel; present_file zeigt sie nur mir (Menschen).
+3. Beschreibe mir ehrlich mit Kachel-Nummern, was du siehst und welche Fehler auftauchen. Falls read_file dir keine Bilder in den Kontext lädt, behaupte nicht, du hättest gesehen — sag es offen.
+4. Öffne mir mit present_file die Datei /home/user/game_sight_out/galerie.html.
+5. Erledige das in dieser Session, BEVOR du einen Pull Request erstellst bzw. bevor irgendein PR gemerged oder geschlossen wird.
+```
+
+> **Warum keine GitHub-Actions-Artefakte als Haupthilfe?**
+> Laut Arenas offizieller Coding-Doku bekommst du in Repo-Sessions Ergebnisse über Working-Branch und Pull Request (max. 1 PR pro Chat-Session) und **keinen Workspace-ZIP-Download**. Nach Merge oder Close eines PRs kann die Session laut Doku **nicht mehr pushen** und danach erstellte Dateien **nicht mehr gepusht, heruntergeladen oder mitgenommen** werden. Und der Download von GitHub-CI-Artifacts erfordert zusätzlich ein Token (ohne Token lief der API-Artifact-Download in unserem Test live auf `401`).
+> Direkt in der laufenden Session rendern → `read_file` → `present_file` ist deshalb der zuverlässigste Weg.
+
+---
+
+
+
+Einfach aufzurufen mit `python3 see_game.py`:
+
+```bash
+# 1) Spiel in einem lokalen Ordner (im Workspace):
+python3 see_game.py --project /home/user/mein-spiel
+
+# 2) Ohne --project: Sucht automatisch im aktuellen Arbeitsverzeichnis und /home/user nach project.godot bzw. index.html/package.json:
+python3 see_game.py
+
+# 3) Öffentliches GitHub-Repo (Kurzform OWNER/REPO oder volle URL):
+python3 see_game.py --repo OWNER/REPO --ref main
+# Bei Repos mit mehreren Beispielen (Monorepo): gewünschten Unterordner direkt wählen!
+python3 see_game.py --repo godotengine/godot-demo-projects --project 2d/dodge_the_creeps
+# (Hinweis: große Sammelrepos wie godot-demo-projects sind beim Klonen groß — im normalen Projekt-Repo ist das kein Problem.)
+
+# 4) Spiel als ZIP-Datei (lokal, per https://- oder file://-URL ODER als Base64-codiertes ZIP in einer .txt):
+python3 see_game.py --zip /pfad/zum/spiel.zip
+python3 see_game.py --zip "https://github.com/BENUTZER/REPO/archive/refs/heads/main.zip"
+# (Praktisch für direkte ZIP-Links, denn .zip darf man zwar nicht in Arenas Chat-Upload stecken,
+#  aber der Agent in der Sandbox kann einen solchen Link per --zip direkt von GitHub herunterladen!)
+# Auch hier kann man einen Unterordner im ZIP gezielt auswählen:
+python3 see_game.py --zip /pfad/zum/spiel.zip --project spiele/alpha
+
+# 5) C#/.NET-Projekt (Godot mit C#): funktioniert ohne Sonderparameter über den normalen Start!
+python3 see_game.py --project /pfad/zum/csharp-spiel --out /home/user/game_sight_out
+
+# 5) Web-Modus oder Godot-Modus erzwingen:
+python3 see_game.py --project . --engine web
+python3 see_game.py --project . --engine godot
+```
+
+`--repo` klont **immer in eine temporäre Kopie** unter `/var/tmp/game_sight_work` — Game Sight pusht niemals etwas auf GitHub und schreibt niemals in dein Originalprojekt.
+
+### Private GitHub-Repos
+
+- **Der beste Weg in Arena Agent Mode ist der ohne Token:** Verbinde GitHub über den offiziellen Connector und schalte das GitHub-Repo in der Session AN. Arena legt eine **Sandbox-Kopie deines Repos** bereit (auch private Repos!). Lass Game Sight auf diese lokale Kopie zeigen (`--project .` bzw. `--project <unterordner>`) — dann brauchst du **kein Passwort und keinen API-Token im Chat**.
+- Für eigenständige `--repo https://...`-Aufrufe außerhalb der verbundenen Arbeitskopie unterstützt Game Sight optional die Umgebungsvariable **`GITHUB_TOKEN`** (oder einen eigenen Variablennamen via `--token-env NAME`): Das Token wird nur im `git`-HTTP-Header verwendet und in Logs automatisch durch `***REDACTED***` ersetzt. Mit `--no-token` unterdrückst du jegliche Token-Verwendung.
+- **Ehrliche Grenze unserer Live-Tests:** Für dieses Projekt hatten wir kein echtes Nutzer-GitHub-Token. Öffentliches `git clone` haben wir live gegen GitHub getestet; das Pushen auf echte Nutzer-Repos oder private Repos per Nutzer-OAuth haben wir nicht live ausgeführt (Details in `RESEARCH.md`).
+
+---
+
+## Was beim Durchlauf konkret passiert
+
+### A) Godot (`project.godot` vorhanden)
+
+1. **Erkennung:** Liest `project.godot` (`config/name`, `run/main_scene`, `config/features` → Minor-Version z. B. `4.7`, `viewport_width/height`, `run/low_processor_mode`, `rendering_method`, `.csproj` / C#-Feature / `*.cs`-Skripte) und sammelt alle `.tscn`-Szenen (priorisiert: Level/Welten → Menüs/HUDs → Einzel-Prefabs wie `player` oder `bullet`).
+2. **Engine-Binary (`ensure_godot_binary`):**
+   - **Für GDScript-Projekte:** Nimmt `--godot-bin` oder `GODOT_BIN`, falls angegeben; sonst `godot`/`godot4` im `PATH`; sonst Auto-Download von `https://github.com/godotengine/godot/releases/download/<tag>/Godot_v<tag>_linux.x86_64.zip` (Tag über `git ls-remote --tags https://github.com/godotengine/godot`, kein `api.github.com`-Rate-Limit).
+   - **Für C#/.NET-Projekte:** Muss eine **Mono/.NET-Build** (`Godot_v<tag>_mono_linux_x86_64.zip` — Unterstrich in `linux_x86_64` im Archivnamen, Binary `..._mono_linux.x86_64` mit Punkt plus `GodotSharp/`-Ordner daneben!) sein. Eine per `GODOT_BIN` gesetzte Nicht-Mono-Build erkennt Game Sight an der `--version`-Ausgabe und weicht für C# automatisch auf die Mono-Variante aus (sofern du `--godot-bin` nicht ausdrücklich erzwungen hast — dann warnt der Bericht deutlich).
+   - Cache liegt auf **Festplatte** (`work_base/godot_cache`), nicht im RAM-tmpfs `/tmp` und nicht in deinem Repo. Fallback-Tags (`4.3-stable`, `4.4.1-stable`, `4.5.2-stable`, `4.6.3-stable`, `4.7.2-stable`) wurden per HTTP `206` bestätigt.
+3. **Kopie, Import und C#-Build (alles NUR auf der isolierten Kopie!):** Kopiert alles außer `.git`, `.godot`, `node_modules`, `game_sight_out*` nach `/var/tmp/game_sight_work/run_.../isolated_copy`, setzt isoliertes `HOME`/`XDG_*` und `TMPDIR` auf Festplatte, führt `godot --headless --path <kopie> --import` aus. **Bei C#-Projekten zusätzlich** (live gelöst in v1.1.0):
+   - `dotnet` (.NET SDK) suchen im `PATH` oder Cache, sonst (sofern `--no-dotnet-install` nicht gesetzt ist) über Microsofts offizielles `dotnet-install.sh` rootless nach `work-dir/dotnet_sdk` installieren (Download ca. 200 MB beim ersten Mal, Kanal `8.0` bzw. `10.0` für Godot 4.8+).
+   - Liegt **keine `.csproj`** im Wurzelordner (viele unfertige Repos!), wird auf der Kopie eine passende `<Projektname>.csproj` (`Godot.NET.Sdk/<version>`, `net8.0` bzw. `net10.0` für Godot 4.8+) erzeugt.
+   - **Wichtigster Hebel (aus Godot-Quelltext & live bewiesen):** In `project.godot` **auf der Kopie** wird `[dotnet] project/assembly_name="<AssemblyName>"` gesetzt — sonst sucht Godot die DLL nach `application/config/name` statt nach der echten Assembly! *(Quelltext: `modules/mono/utils/path_utils.cpp`.)*
+   - `dotnet build <datei>.csproj -c Debug -m:1 -p:UseSharedCompilation=false --nologo` läuft mit RAM-Schonparametern und MSBuild-Node-Deaktivierung; `Godot.NET.Sdk` legt die fertige DLL automatisch in `.godot/mono/temp/bin/Debug/<Assembly>.dll`, genau wo Mono-Godot sie sucht. C#-Compilerfehler (`CSxxxx`) werden extrahiert und im Bericht gelistet — und Game Sight startet danach **trotzdem**, um zu zeigen, was ladbar ist!
+4. **Autoload nur in Kopie:** Schreibt `game_sight_probe.gd` in die Kopie und trägt `GameSightProbe="*res://game_sight_probe.gd"` sauber unter `[autoload]` ein (hängt an bestehende Sektion an — nie zwei `[autoload]`-Sektionen!).
+5. **Rendern mit echten Pixels (nie mit `--headless`):**
+   - Aufruf über `xvfb-run -a -s "-screen 0 1920x1200x24" ... godot --path <kopie> --audio-driver Dummy --windowed --rendering-driver opengl3 --rendering-method gl_compatibility --resolution WxH -- <probe-args>`.
+   - `LIBGL_ALWAYS_SOFTWARE=1` zwingt Mesa llvmpipe (CPU-OpenGL 4.5). Auflösung behält das Seitenverhältnis deines Projekts (z. B. bleibt 480×720 hochkant, 4K wird proportional auf max. 1280 px Breite reduziert). Kein `--fixed-fps` (das hat in Tests bei 3D-Software-Rendering zu massiven Verzögerungen geführt).
+6. **Drei Sichtweisen (alle standardmäßig an):**
+   - **Hauptlauf ohne Klick (`start`):** Screenshots an Frames aus `--frames` (Default `8,40`). Beobachtet auch automatisch laufende Demos.
+   - **Klicklauf (`click`) mit gestaffelter Interaktion:** Neuer, sauberer Prozess. Ab `--click-frame` (Default 16) versucht Probe in Stufen, jeweils nach 12 Frames geprüft, ob sich Szenenpfad oder sichtbare UI-Texte geändert haben (sobald etwas reagiert, wird **nicht** blind weitergedrückt!):
+     - **Stufe 1:** Sichtbaren `BaseButton` (Start/Play-Wörter bevorzugt) per `InputEventMouseButton` bedienen — oder, falls kein `BaseButton` sichtbar ist, einen sichtbaren **`TouchScreenButton`** per **`InputEventScreenTouch`** (`index=0`, Down, 2 Frames später Up) treffen — oder falls auch keiner da ist, ins Fenster klicken.
+     - **Stufe 2** (wenn Stufe 1 keine Änderung an Szene/UI-Text bewirkt hat): zusätzlich **`Leertaste` (`ui_accept` per `InputEventKey` mit `keycode` und `physical_keycode`)** senden (plus Klick, falls noch kein Touch erprobt wurde).
+     - **Stufe 3** (wenn weiterhin keine Änderung): **`Eingabetaste` (`Enter` / `ui_accept`)** senden.
+     Der Probe-Autoload läuft mit `PROCESS_MODE_ALWAYS` (damit Eingaben auch bei `get_tree().paused=true` ankommen; solche Pausen werden im Bericht vermerkt). Bilder bei `--click-frames` (Default `10,50` = vorher/nachher; nötige Nachher-Shots werden automatisch eingeplant!). Klick-Infos (welcher Button, welcher Typ, Text, Position, ob Touch oder Space) stehen im Bericht.
+   - **Szenen-Stichprobe (`stichprobe`):** Lädt bis zu `--scene-limit` (Default 5) weitere `.tscn`-Szenen direkt hintereinander (`change_scene_to_file`) und schießt je ein Bild — wenn eine Szenendatei nicht lädt (`error != OK`), wird ihre Godot-Fehlermeldung (`error_string`) mit Szene verknüpft; Fehler zwischen den Szenen-Markern werden genau dieser Szene zugeordnet. 3D-Szenen ohne eigene Kamera bekommen die erwähnte temporäre Übersichtskamera samt Hinweis im Bericht.
+7. **Robuste Notbremsen:** Interne Zeitbremse (`--gs-max-ms`) + äußere Prozessgruppen-Kill-Bremse (`--main-timeout` Default 50 s je Lauf, `--scene-timeout` Default 80 s für die Stichprobe) + Szenen-Stichprobe wechselt spätestens nach `--per-scene-ms` (Default 3200 ms) selbst dann weiter, wenn eine 3D-Szene wegen CPU-Rendern nur 2 FPS schafft.
+8. **Fehler-Triage:** Trennt `script_error`, `parse_error`, `user_error`, `engine_error` und fehlende Ressourcen (`Failed loading resource: res://...`) von harmlosen Godot-Beenden-Randmeldungen (`2 resources still in use at exit`, `libpng warning`).
+
+### B) Web / HTML5 (`index.html` oder `package.json`)
+
+- Arbeitet auf Kopie ohne `node_modules` (daher werden npm-Pakete in der Kopie installiert, falls nötig).
+- Erkennt Vite-Projekte (`"vite"` in dependencies/devDependencies/scripts) automatisch und baut sie in der Kopie mit `npm install --no-audit --no-fund` + `npm run build` (`dist/index.html`); liegt schon ein fertiges `dist/` oder `build/` da, wird es direkt ausgeliefert (auch ohne `index.html` im Root). Nutzer können npm-Registry-Zugriff brauchen.
+- Startet internen HTTP-Server auf **`127.0.0.1:<zufälliger Port>`** (aus Sicherheitsgründen nicht nach außen offen — Playwright läuft im selben Rechner). Bei `.wasm`/`.pck` (z. B. Godot-Web-Export) schaltet er automatisch `Cross-Origin-Opener-Policy` / `Cross-Origin-Embedder-Policy` (COOP/COEP) für SharedArrayBuffer ein (kann auch mit `--web-coop-coep` erzwungen werden).
+- **Playwright-Modus (Hauptweg):** Nutzt Python-`playwright`, sucht den Chromium-Pfad automatisch in:
+  - `--chrome` / `CHROME_PATH`,
+  - `/opt/playwright/browsers/chromium-*/chrome-linux64/chrome` (höchste Versionsnummer — genau der Ort, an dem Chromium hier vorinstalliert ist, während Playwrights Default-Ordner `~/.cache/ms-playwright` oft leer ist!),
+  - gängigen Playwright-Caches und `PATH` (`chromium`, `google-chrome` …).
+  - Startet Chromium mit `--no-sandbox --disable-dev-shm-usage --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader` (WebGL läuft auf CPU-Software gerendert!).
+  - **Warte auf den Engine-Start bei Web-Exporten:** Hat die Seite ein Godot-Ladeoverlay `#status`, wartet Game Sight (bis `--web-boot-timeout`, Default 40 s), bis dieses abgebaut/verborgen wurde, bevor Bild 1 kommt (sonst würde man nur einen Ladebalken fotografieren!).
+  - Macht 3 `full_page=True`-Screenshots: früh geladen, nach Warten, **nach Interaktion**. Dabei werden jetzt **echte Playwright-Mausklicks (`page.mouse.click`)** auf einen sichtbaren Start/Play-Button im DOM (Koordinaten aus `getBoundingClientRect()`) oder in den tatsächlich gerenderten (nicht grauen) Inhaltsbereich verwendet — kein reines JS `el.click()`, damit auch `mousedown`/`pointerdown` ankommen! Ändert das Bild sich dadurch nicht (Pixel-Vergleich zweier Viewport-Bilder), folgt automatisch ein zweiter gezielter Klick + **`Space`** + **`ArrowUp`**.
+  - Liest DOM-Text (`innerText`) und `<canvas>`-Anzahl aus, berechnet die **Bildänderung (`web_diff_pct`)** zwischen den Shots und fängt `pageerror`, `console.error` (mit URL!), fehlgeschlagene Requests und HTTP ≥ 400 ein. `favicon.ico`-404er werden nicht als Fehler aufgeblasen. **Wichtig für Canvas-Spiele (z. B. Godot-Web-Export):** Deren Texte werden im Canvas gezeichnet, `innerText` ist leer. Der Bericht weist dich deshalb ausdrücklich darauf hin, das Urteil auf dem echten Vorher/Nachher-Bild (Kacheln 2 ↔ 3) zu treffen, und warnt, wenn nach der Interaktion fast kein Pixelunterschied entstand.
+- **Fallback ohne Python-`playwright`:** Startet das gefundene Chromium direkt per CLI mit `--headless=new --no-sandbox --user-data-dir=<frischer Ordner auf Festplatte>` + `--screenshot` (`--virtual-time-budget`). Live nötig gemacht, weil Chrome ohne `--user-data-dir` hier mit `Failed to create headless user data directory container` mit Exit 1 abbrach! Der CLI-Fallback macht Screenshots, kann aber nicht interaktiv klicken oder `console.error` auslesen — das steht dann transparent im Bericht.
+
+---
+
+## Die fertigen Dateien in deinem Ausgabeordner (Default `./game_sight_out`)
+
+| Datei / Ordner | Wozu | Für wen |
+|---|---|---|
+| `01_kontaktblatt.jpg` (ggf. `02_...`) | Bis zu 9 beschriftete Bilder pro Blatt (~1300 px breit, gute Lesbarkeit für Vision-Modelle und kleines Token-Budget; Limit ist offiziell 25 MB/Upload — dieses ist meist 50–150 KB!). | **Agent** (mit `read_file` laden) & Mensch |
+| `shots/*.png` | Einzelbilder in voller Auflösung — super, wenn auf dem Kontaktblatt eine kleine Schrift unklar ist. | Beide |
+| `BERICHT_FUER_AGENTEN.md` | Konkrete Anleitung an den Agenten, Legende der Kachel-Nummern inkl. aus der Engine ausgelesener UI-Texte, aktiver Szenenpfad, Pixeländerungs-Prozentwerten, Gruppentabelle aller Szenen, Fehler nach Art und Szene sortiert, Pfad für `galerie.html`. | **Agent** |
+| `galerie.html` | Offline-HTML-Galerie mit **eingebetteten** Bildern und aufklappbaren Fehlerblöcken. Funktioniert auch im Vorschau-iframe von Arena (kein externes CSS/JS, keine lokalen Bildpfade, die im iframe scheitern würden!). | **Mensch** (per `present_file` öffnen) |
+| `report.json` | Komplette strukturierte Daten (alle Pfade, Fehler, Hinweise, Metriken, `cam_note`, UI-Texte). | Agent / Weiterverarbeitung |
+| `logs/` | Vollständige Godot-Logs (`import.log`, `run_start.log`, `run_click.log`, `run_stichprobe.log`), ggf. `npm_install.log`, `npm_build.log` bzw. `chrome_cli_*.log`. | Debugging |
+
+`BERICHT_FUER_AGENTEN.md` erklärt außerdem, falls ein Repo/ZIP **mehrere Spiele** enthielt, welche anderen Projektordner noch gefunden wurden und wie man sie mit `--project` gezielt ansehen kann.
+
+---
+
+## Alle Kommandozeilen-Optionen im Überblick
+
+Hilfe jederzeit kompakt abrufbar: `python3 see_game.py --help`
+
+| Option | Bedeutung |
+|---|---|
+| `--project PFAD` | Projektordner oder `project.godot` im Workspace (bei `--repo`/`--zip`: **Unterordner relativ zum Repo/ZIP**, um eines von mehreren Spielen gezielt zu wählen). |
+| `--repo URL oder OWNER/REPO` | Öffentliches Git-Repository klonen (oder intern mit Token via `GITHUB_TOKEN`). |
+| `--ref BRANCH` | Branch/Tag für `--repo`. |
+| `--zip DATEI_ODER_URL` | Pfad zur ZIP des Spiels, **`https://…`- oder `file://`-URL** (lädt Game Sight selbst per curl in den Arbeitsordner herunter) oder Textdatei mit Base64-ZIP. |
+| `--engine {auto,godot,web}` | Engine automatisch erkennen (Standard) oder erzwingen. |
+| `--out PFAD` | Ausgabeordner (Empfehlung in Arena: `/home/user/game_sight_out` — persistent im Workspace und außerhalb des Repo-Branches!). |
+| `--work-dir PFAD` | Basis für Arbeitskopien/Godot-Binary-Cache (Standard: automatisch bevorzugt `/var/tmp/game_sight_work` auf Festplatte). |
+| `--keep-work` | Arbeitskopien nach dem Lauf behalten (Debuggen). Standard: Arbeitskopien werden aufgeräumt, Binary-Cache bleibt. |
+| `--godot-bin PFAD` | Bestehende Godot-Binary nutzen (verhindert Download). |
+| `--godot-version TAG` | Z. B. `4.5` oder `4.7.2-stable` erzwingen. |
+| `--rendering-method {gl_compatibility,forward_plus,mobile}` | Standard `gl_compatibility` (empfohlen auf CPU!). `forward_plus` versucht Vulkan (siehe Warnung unten). |
+| `--rendering-driver DRIVER` | Manueller `--rendering-driver` Override für Godot. |
+| `--resolution WxH` | Default `auto` (Projektgröße, Seitenverhältnis beibehalten, maximal 1280 px breit). |
+| `--import-timeout SEK` | Zeitlimit für `--import` (Default 180 s). |
+| `--csharp-timeout SEK` | Zeitlimit für den `dotnet build`-Lauf bei C#-Projekten auf der Kopie (Default 180 s). |
+| `--no-dotnet-install` | Kein automatischer Download von .NET SDK 8 über `dotnet-install.sh`, falls kein `dotnet` im `PATH` ist. |
+| `--skip-import` | Import überspringen (meist nicht empfohlen). |
+| `--frames LIST` | Frames ohne Klick (Default `8,40`). |
+| `--main-timeout SEK` | Harte maximale Laufzeit pro Hauptspiel-Durchlauf (Default 50 s). |
+| `--no-click` | Klick-Durchlauf weglassen. |
+| `--click-frame N` | Frame des Button-Klicks (Default 16). |
+| `--click-frames LIST` | Screenshot-Frames im Klicklauf (Default `10,50`). |
+| `--no-scenes` / `--scene-limit N` | Szenen-Stichprobe abschalten bzw. Anzahl weitere Szenen (Default 5). |
+| `--scene-timeout SEK` | Harte Zeitgrenze für gesamte Stichprobe (Default 80 s). |
+| `--per-scene-frames N` / `--per-scene-ms MS` | Max. Wartezeit pro Szene in Frames bzw. Wandzeit-Millisekunden (Default `22` bzw. `3200`). |
+| `--web-size WxH` | Browser-Viewport (Default `1100x850`; Screenshots werden mit `full_page=True` gemacht). |
+| `--web-nav-timeout SEK`, `--web-first-wait-ms`, `--web-second-wait-ms`, `--web-after-input-ms` | Feineinstellung der Web-Wartezeiten. |
+| `--web-coop-coep` | COOP/COEP-Header immer senden (Standard: auto bei `.wasm`/`.pck`). |
+| `--web-boot-timeout SEK` | Maximale Zeit (Default 40 s), auf die Godot-/Web-Ladeoverlay (`#status`) abgebaut wird, bevor der erste Screenshot kommt. |
+| `--chrome PFAD` | Explizites Chromium-Binary. |
+| `--token-env NAME`, `--no-token` | Token-Quelle für private `--repo`-Klone festlegen bzw. Token-Verwendung abschalten. |
+
+---
+
+## Neue Funktionen — v1.2.0 & v1.3.0 — noch einfacher für KI-Agenten
+
+Game Sight v1.2.0 brachte sechs neue Befehle; v1.3.0 ergänzt zwei weitere (--dry-run, --json-check). Insgesamt acht Befehle senken den Aufnahmeaufwand für KI-Agenten stark:
+
+**Neu in v1.3.0:**
+
+- `--dry-run` — **QUELLE PRÜFEN OHNE AUFNAHME**: Quellen-Vorbereitung, Engine-Erkennung und Start-Check — aber **KEINE Screenshots**. Ideal, um vor dem eigentlichen Lauf zu prüfen, ob das Projekt startklar ist (schnell und preiswert).
+- `--json-check` — **Health-Check als Machine-Readable JSON** (statt Tabelle) — für Agenten, die den Umgebungsstatus programmatisch verarbeiten.
+
+| Befehl | Was er macht |
+|---|---|
+| `--check` | **Umgebungs-Health-Check**: prüft in Sekunden Godot, dotnet, Chromium, Pillow, Playwright, git und Festplatte — und sagt exakt, was fehlt und welche Fallbacks gelten. **Empfohlen als ERSTES Schritt vor einem Lauf.** |
+| `--guide` | Nach dem Lauf eine **strukturierte, nummerierte Anweisung** an den Agenten ausdrucken (was mit `read_file`/`present_file` zu tun ist). |
+| `--quick` | **Schneller Lauf**: weniger Frames (1,20), keine Szenen-Stichprobe, kürzere Timeouts — ideal für erste Einblicke. |
+| `--list-projects` | **Alle gefundenen Projekte auflisten** und abbrechen — damit `--project` das richtige gewählt wird. |
+| `--json-summary` | **Machine-Readable-Zusammenfassung** (JSON) in die Konsole ausgeben — ideal für Agenten, die Ergebnisse programmatisch verarbeiten. |
+| `--version` | Version ausgeben und abbrechen. |
+
+Der Standard-Ausgabeordner ist jetzt `/home/user/game_sight_out` (persistent im Workspace, nicht im flüchtigen `/tmp`).
+
+### Minimales Workflow für einen Agenten (3 Befehle)
+```bash
+# 1. Prüfe Umgebung (was ist bereit?)
+python3 see_game.py --check
+
+# 2. Schneller erster Blick (oder voller Lauf ohne --quick)
+python3 see_game.py --project . --quick --json-summary --guide
+
+# 3. Vollständiger Lauf mit Stichprobe
+python3 see_game.py --project . --json-summary --guide
+```
+
+## Ehrliche Grenzen — was du wissen musst
+
+1. **Unterstützte Spielarten (Version 1.2.0):** **Godot 4.x** — GDScript **und** C#/.NET auf Desktop (live getestet an 4.7.x; Binary-Auflösung und HTTP-200/206-Prüfungen für `4.3`, `4.4.1`, `4.5.2`, `4.6.3`, `4.7.2` belegt) — und **HTML5/Web-Spiele** (statisches JS/Canvas/WebGL, Vite-Builds sofern npm-Registry erreichbar, sowie **fertige Godot-Web-Exporte** mit `.wasm`/`.pck`).
+2. **Godot 3 (`config_version=3`):** Wird erkannt und gibt eine deutliche Warnung im Bericht aus, weil Game Sights Rendering-Aufrufe und Autoload für Godot 4 geschrieben sind. Für echte Godot-3-Projekte ist das Paket nicht optimiert.
+3. **C# / .NET (seit v1.1.0 live bewiesen — mit klaren Bedingungen):** C#-Projekte funktionieren jetzt end-to-end live (Kompilieren, Mono-Godot-Start, Button-Klick in C#-Methode, Screenshots des laufenden C#-Spiels — in unserer Suite getestet an einem C#-Projekt **ohne eigene `.csproj`** und mit abweichendem Projektnamen). Zu beachten:
+   - **Kein C#-Web-Export:** Laut offizieller Godot-Doku (*"Projects written in C# using Godot 4 currently cannot be exported to the web platform"*) kann Game Sight C#-Projekte nur als **Linux-Desktop-Build mit Mono-Godot** starten, nicht über das Web-Modul.
+   - **Erst-Download beim C#-Einsatz kostet einmal Zeit & Netz:** Ist weder Mono-Godot im Cache (~108 MB ZIP) noch ein `.NET SDK` auf dem Rechner (~200 MB via `dotnet-install.sh`), lädt Game Sight beides beim ersten C#-Projekt aus dem Internet — und `dotnet restore` holt das NuGet-Paket `Godot.NET.Sdk` von `nuget.org` (Offline ohne warmen Cache geht `dotnet restore` daher nicht; Game Sight meldet den Fehler dann ehrlich inkl. `dotnet build`-Log).
+   - **Build-Fehler sind Spiel-Befunde, kein Absturz von Game Sight:** Schlägt `dotnet build` mit Compilerfehlern fehl, stehen diese (`CSxxxx` + Datei) unter „Probleme“ im Bericht, und Game Sight versucht trotzdem Screenshots (z. B. wenn eine alte DLL existiert oder Teile laden).
+4. **`forward_plus` sieht in `gl_compatibility` etwas anders aus:** Projekte, die mit Forward+ (Vulkan) gebaut wurden, werden standardmäßig mit `gl_compatibility` gerendert — sonst hängen Vulkan-Software-Renderings auf CPU häufig ewig (in unserem Test mit `platformer_3d` und Vulkan lavapipe: **>60 s Stillstand nach Frame 1, 0 Bilder**!). Hinweis steht im Bericht. Erzwingen mit `--rendering-method forward_plus` ist möglich, aber nicht empfohlen.
+5. **3D auf CPU braucht Sekunden pro Frame.** `platformer_3d` lief auf Mesa llvmpipe teilweise bei ~0,5 s realer Wandzeit **pro Frame**. Deshalb macht Game Sight frühe Shots (`8,40`), kippt Frameschwellen in der Stichprobe notfalls durch `--per-scene-ms` um und bewahrt schon geschossene Bilder. Schwerste 3D-Spiele können trotzdem `Timeout=True` im Log haben — die fertigen Shots sind dann **trotzdem da**.
+6. **Weitere Engines (Unity, Unreal, Pygame) sind nicht eingebaut.** `pygame` ist in dieser Sandbox nicht installiert (geprüft: `ModuleNotFoundError`), Unity/Unreal verlangen schwere Installationen bzw. Lizenzen. Godot 4 + HTML5 decken die Spielprojekte ab, die Coding-Agenten in dieser Umgebung typischerweise bauen.
+7. **Bildannahme durch das zufällig zugewiesene Arena-Modell ist nicht in allen Sessions garantiert:** Laut offizieller Arena-Doku routet Agent Mode Sessions auf ein **zufällig gewähltes Modell** (das dir nicht angezeigt wird und bei drohendem Antwort-Fehler sogar automatisch gewechselt werden kann). Deshalb hat Game Sight sowohl kompakte Kontaktblätter als auch strukturierte Text-Infos UND den **ehrlichen Fallback**, falls `read_file` einem Modell keine Pixel in den Kontext liefert.
+8. **Flüchtige Dateisysteme verstehen:** In dieser Sandbox ist `/tmp` ein kleines **RAM-Dateisystem (tmpfs, ~1 GB)** und `/tmp` wie `/var/tmp` ist **nicht** Teil des persistenten Snapshots. Game Sight legt Arbeitskopien und Cache in `/var/tmp/game_sight_work` an (schnell, viel Platz, nach dem Lauf aufgeräumt — Cache kann liegen bleiben) und die fertigen Berichte/Bilder in `--out` (Empfehlung: `/home/user/...`, also im persistenten Workspace!). Beim Kopieren ins eigene Projekt auf GitHub niemals alles aus `/var/tmp` in ein Git-Repo kopieren.
+
+## Testsuite selbst ausführen
+
+Im Paket liegt eine vollständige, reproduzierbare Suite (`tests/run_tests.py` + ausschließlich textbasierte Test-Fixtures unter MIT, `tests/fixtures/LICENSE.txt`), die jedes Original-Fixture per SHA-256 und `.godot`-Freiheit auf Unverändertheit kontrolliert:
+
+```bash
+python3 tests/run_tests.py                                   # Offline-Kern ohne GitHub-Netzwerktests:
+python3 tests/run_tests.py --skip-external --godot-bin /pfad/zu/godot
+# Kompletter Lauf inkl. Netzwerktests und offiziellen Godot-Demos (siehe RESEARCH.md für unsere Messwerte):
+python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web-templates-dir /pfad/zu/export_templates/4.7.2.stable
+```
+- Gruppe 8 (C#) braucht einmal .NET SDK und eine Mono-Godot-Build (wählt/baut Game Sight selbst, falls nicht per `--no-dotnet-install` verboten).
+- Gruppe 10 exportiert ein reines Text-Fixture live zu einem Godot-HTML5-Web-Build und testet den Klick im Canvas. Dafür braucht sie offizielle Web-Export-Templates (`web_nothreads_release.zip`, ~10 MB — über `--web-templates-dir` oder Umgebungsvariable `GODOT_EXPORT_TEMPLATES_DIR` angeben; ohne diese Templates wird dieser Block sauber als `[SKIP]` markiert statt falsche Grün-Meldungen auszugeben).
+
+## Lizenz & Drittkomponenten
+
+Eigener Code und alle Test-Fixtures: **MIT** (`LICENSE`). Alle genutzten oder geprüften freien Komponenten (Pillow `MIT-CMU`, Playwright `Apache-2.0`, Godot `MIT` & Godot-.NET-Mono-Builds `MIT`, `Godot.NET.Sdk` `MIT`, Microsoft .NET SDK / `dotnet-install.sh` `MIT`, Mesa `MIT`, Chromium BSD, Liberation-Schrift `SIL-OFL-1.1` usw.) und die Lizenzen der nur zum Live-Test genutzten Fremdspiele sind vollständig in `THIRD_PARTY_NOTICES.md` und `RESEARCH.md` dokumentiert.
