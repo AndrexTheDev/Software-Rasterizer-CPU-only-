@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -264,6 +265,32 @@ class TestEdgeGodot(unittest.TestCase):
         ok = r1["rc"] == 0 and r2["rc"] == 0 and len(first) >= 1 and len(second) >= 1
         self.assertTrue(mark(ok, "Zweiter Lauf in denselben --out-Ordner funktioniert (keine Reste-Blockade)",
                              f"rc1={r1['rc']}, rc2={r2['rc']}, shots1={len(first)}, shots2={len(second)}"))
+
+    # ---------- 11b) Strg-C beendet auch Godot/Xvfb ----------
+    def test_sigint_beendet_kindprozesse(self):
+        hang = TESTS_DIR / "fixtures" / "godot_hang"
+        if not hang.is_dir():
+            self.skipTest("godot_hang-Fixture fehlt")
+        out = OUT_BASE / "sigint"
+        proc = subprocess.Popen(
+            [sys.executable, str(SCRIPT), "--project", str(hang), "--out", str(out),
+             "--frames", "2,4", "--no-click", "--no-scenes", "--main-timeout", "60"],
+            cwd=str(self.tmp), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            time.sleep(9)  # Spiel läuft und hängt sich im Fixture nach Frame 6 auf
+            proc.send_signal(signal.SIGINT)
+            rc = proc.wait(timeout=45)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        time.sleep(1.5)
+        ps = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
+        orphans = [ln for ln in ps.splitlines()
+                   if "isolated_copy" in ln and ("Godot" in ln or "Xvfb" in ln)]
+        ok = rc == 130 and not orphans and (out / "BERICHT_FUER_AGENTEN.md").is_file()
+        self.assertTrue(mark(ok, "Strg-C (SIGINT): Exit 130, Bericht geschrieben, keine Godot/Xvfb-Waisen",
+                             f"rc={rc}, orphans={orphans[:2]}"))
 
     # ---------- 12) Aufräumen nach dem Lauf ----------
     def test_work_copy_is_removed(self):

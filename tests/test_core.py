@@ -68,6 +68,32 @@ class TestZipSafety(TmpMixin, unittest.TestCase):
         self.assertFalse((self.tmp.parent / "game_sight_escape_marker.txt").exists())
 
 
+    def test_too_many_entries_is_rejected(self):
+        zp = self.tmp / "viele.zip"
+        with zipfile.ZipFile(zp, "w") as zf:
+            for i in range(20):
+                zf.writestr(f"f{i}.txt", "x")
+        old = sg.MAX_ZIP_ENTRIES
+        sg.MAX_ZIP_ENTRIES = 10
+        try:
+            with self.assertRaises(ValueError):
+                sg.safe_extract_zip(zp, self.tmp / "out_viele")
+        finally:
+            sg.MAX_ZIP_ENTRIES = old
+
+    def test_oversized_archive_is_rejected(self):
+        zp = self.tmp / "gross.zip"
+        with zipfile.ZipFile(zp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("big.bin", b"\0" * (2 * 1024 * 1024))
+        old = sg.MAX_ZIP_TOTAL_BYTES
+        sg.MAX_ZIP_TOTAL_BYTES = 1024 * 1024
+        try:
+            with self.assertRaises(ValueError):
+                sg.safe_extract_zip(zp, self.tmp / "out_gross")
+        finally:
+            sg.MAX_ZIP_TOTAL_BYTES = old
+
+
 class TestResolution(unittest.TestCase):
     def test_portrait_is_kept(self):
         self.assertEqual(sg.compute_project_resolution({"vp_width": 480, "vp_height": 720}, "auto"), (480, 720))
@@ -158,6 +184,12 @@ class TestGodotLogParsing(unittest.TestCase):
     def test_missing_resource_is_collected(self):
         la = sg.parse_godot_log("ERROR: Failed loading resource: res://art/fehlt.png.\n", "t")
         self.assertTrue(any("fehlt.png" in m for m in la["missing_resources"]))
+
+    def test_ansi_colors_are_stripped(self):
+        la = sg.parse_godot_log("\x1b[31mSCRIPT ERROR: colored\x1b[0m\n\t\x1b[36mat: _ready (res://a.gd:7)\x1b[0m\n", "t")
+        self.assertEqual(la["errors"][0]["kind"], "script_error")
+        self.assertNotIn("\x1b", la["errors"][0]["message"])
+        self.assertIn("a.gd:7", la["errors"][0]["location"])
 
     def test_duplicate_errors_are_counted(self):
         log = "SCRIPT ERROR: gleich\nSCRIPT ERROR: gleich\nSCRIPT ERROR: gleich\n"

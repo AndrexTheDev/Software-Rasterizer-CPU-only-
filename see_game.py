@@ -88,6 +88,19 @@ def log(msg: str) -> None:
     print(f"[GameSight] {msg}", flush=True)
 
 
+_ACTIVE_PGIDS: "set[int]" = set()
+
+
+def kill_active_children() -> None:
+    """Beendet alle noch laufenden Kind-Prozessgruppen (z. B. bei Strg-C)."""
+    for pid in list(_ACTIVE_PGIDS):
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except Exception:
+            continue
+        _ACTIVE_PGIDS.discard(pid)
+
+
 def run_proc(
     cmd: List[str],
     cwd: Optional[Path] = None,
@@ -107,6 +120,7 @@ def run_proc(
         text=True,
         start_new_session=True,
     )
+    _ACTIVE_PGIDS.add(p.pid)
     timed_out = False
     try:
         out, err = p.communicate(timeout=timeout_s)
@@ -125,6 +139,7 @@ def run_proc(
             out, err = p.communicate(timeout=10)
         except Exception:
             out, err = "", "(Prozess wurde beendet)"
+    _ACTIVE_PGIDS.discard(p.pid)
     out = out or ""
     err = err or ""
     cmd_str = " ".join(cmd)
@@ -255,13 +270,23 @@ def _make_writable(root: Path) -> None:
                 continue
 
 
+MAX_ZIP_ENTRIES = 200_000
+MAX_ZIP_TOTAL_BYTES = 8 * 1024 ** 3  # 8 GB entpackt
+
+
 def safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
     if dest_dir.exists():
         shutil.rmtree(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest_res = dest_dir.resolve()
     with zipfile.ZipFile(zip_path) as zf:
-        for info in zf.infolist():
+        infos = zf.infolist()
+        if len(infos) > MAX_ZIP_ENTRIES:
+            raise ValueError(f"ZIP enthält zu viele Einträge ({len(infos)} > {MAX_ZIP_ENTRIES}) — Abbruch (Schutz vor Zip-Bomben).")
+        total = sum(max(0, i.file_size) for i in infos)
+        if total > MAX_ZIP_TOTAL_BYTES:
+            raise ValueError(f"ZIP ist entpackt zu groß ({total / 1024 ** 3:.1f} GB > {MAX_ZIP_TOTAL_BYTES / 1024 ** 3:.0f} GB) — Abbruch.")
+        for info in infos:
             mp = (dest_dir / info.filename).resolve()
             if mp != dest_res and dest_res not in mp.parents:
                 raise ValueError(f"Unsicherer Pfad im ZIP (Zip-Slip verhindert): {info.filename}")
@@ -1524,6 +1549,9 @@ def parse_godot_log(text: str, tag: str) -> Dict[str, Any]:
     - Trennt harmloses Rauschen beim Beenden ('2 resources still in use at exit') in 'hinweise' statt 'fehler'.
     - Zerlegt das Log an [GS-SCENE-MARK]-Markern -> Fehler werden der richtigen Szene zugeordnet.
     """
+    # Godot/CI können ANSI-Farbcodes ausgeben; ohne Entfernung wird "SCRIPT ERROR:" nicht erkannt
+    # und die Meldung landet voller Steuerzeichen im Bericht.
+    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text)
     lines = text.splitlines()
     segment = "__start_oder_hauptszene__"
     errors_by_seg: Dict[str, List[Dict[str, Any]]] = {}
@@ -4000,6 +4028,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         log(f"Bericht für den Agenten: {(out_dir / 'BERICHT_FUER_AGENTEN.md').resolve()}")
         log(f"Galerie für den Menschen (mit present_file zeigbar): {(out_dir / 'galerie.html').resolve()}")
         return 3 if int(summary.get("screenshots_count") or 0) == 0 else 0
+    except KeyboardInterrupt:
+        kill_active_children()
+        elapsed = time.time() - t_start
+        (out_dir / "BERICHT_FUER_AGENTEN.md").write_text(
+            f"# Game Sight — abgebrochen (Strg-C)\n\nDer Lauf wurde nach {round(elapsed, 1)} s manuell abgebrochen. "
+            "Bereits erzeugte Screenshots liegen in `shots/`; Godot/Xvfb-Prozesse wurden beendet.\n",
+            encoding="utf-8",
+        )
+        log("Abgebrochen (Strg-C) — Kindprozesse beendet.")
+        return 130
     except Exception as e:
         import traceback
         tb = traceback.format_exc()
