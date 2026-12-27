@@ -28,8 +28,12 @@ bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https:
 
 ### Hinzugefügt
 - `CHANGELOG.md` (diese Datei), `repo_templates/README.txt` (Reihenfolge/Anleitung der Vorlagen).
-- **20 neue Kern-Tests** (67 → 83), u. a. Bericht/JSON/Galerie ohne Engine, atomare Schreibvorgänge,
-  HTML-/Markdown-Escaping bei bösartigen Projektnamen, Plattform-Hinweise, Timeout-Kill der Prozessgruppe.
+- **30 neue Kern-Tests** (67 → 97): Bericht/JSON/Galerie ohne Engine, atomare Schreibvorgänge,
+  HTML-/Markdown-Escaping bei bösartigen Projektnamen, Plattform-Hinweise, Timeout-Kill der Prozessgruppe,
+  Projekt-/Web-Erkennung (Tiefenlimit, Skip-Ordner, `dist/`), Token-Redaktion im Logfile und `--guide`.
+
+### Geändert
+- `--frames`/`--click-frames` akzeptieren jetzt auch Leerzeichen als Trenner (`"8 40 60"`), nicht nur Komma/Semikolon.
 
 ## [1.4.0] — 2026-12-27
 

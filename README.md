@@ -309,7 +309,7 @@ Kleine, aber praxisrelevante Nacharbeit (vollständige Historie: `CHANGELOG.md`)
 | **Saubere Überschriften** | Projektnamen mit Zeilenumbrüchen/Tabs werden für die Markdown-Überschrift zusammengefasst (`md_plain`) — der Bericht bleibt korrekt formatiert. |
 | **Nicht-Linux** | Prozessgruppen werden plattformabhängig beendet (`killpg` bzw. `taskkill /T`), und es gibt einen ehrlichen `Plattform-Hinweis`: Windows/macOS sind **nicht** getestet (Empfehlung WSL2/Linux-Container); `--check` zeigt eine Zeile `Plattform`. |
 | **Doku = Realität** | `repo_templates/` (AGENTS-, Prompt- und gitignore-Vorlagen) und `examples/` (Beispiel-Kontaktblätter + Offline-Galerie) existieren jetzt wirklich — vorher verwies das README auf nicht vorhandene Ordner. |
-| **Tests** | 83 Kern-Tests (statt 67), neu u. a. für Bericht/JSON/Galerie ohne Engine, atomare Schreibvorgänge, HTML-/Markdown-Escaping bei böswilligen Projektnamen, Plattform-Hinweise und das Timeout-Killen der Prozessgruppe. |
+| **Tests** | 97 Kern-Tests (statt 40 vor der Finalisierung), neu u. a. für Bericht/JSON/Galerie ohne Engine, atomare Schreibvorgänge, HTML-/Markdown-Escaping bei böswilligen Projektnamen, Plattform-Hinweise, Timeout-Kill der Prozessgruppe, Projekt-/Web-Erkennung, Token-Redaktion im Logfile und die `--guide`-Anweisung. |
 
 ## Neu in v1.4.0 — Härtung nach dem systematischen QA-Durchlauf
 
@@ -371,7 +371,7 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 ```
 - Gruppe 8 (C#) braucht einmal .NET SDK und eine Mono-Godot-Build (wählt/baut Game Sight selbst, falls nicht per `--no-dotnet-install` verboten).
 - Einzelne Gruppen auswählen (schneller, CI-freundlich): `python3 tests/run_tests.py --groups 2,3,7` oder Aliase `core`, `godot`, `web`, `csharp`, `export`.
-- Zusätzliche Schnelltests ohne Engine: `python3 -m unittest discover -s tests -p "test_core.py" -v` (83 Tests, < 4 s)
+- Zusätzliche Schnelltests ohne Engine: `python3 -m unittest discover -s tests -p "test_core.py" -v` (97 Tests, < 4 s)
 - Läuft die Umgebung nicht (kein Xvfb/Browser/Netz für den Godot-Download), markiert die Suite die betroffenen Gruppen als **`[SKIP]` mit Begründung** statt als Fehler — der Exit-Code bleibt dann `0`. Auf dem CI-Runner laufen sie wirklich.
 - Härtetests auf einem echten Linux-Runner (kaputte/grenzwertige Projekte): `python3 tests/test_edge_godot.py -v` (braucht Xvfb) bzw. `python3 tests/test_edge_web.py -v` (braucht Playwright + Chromium).
 - Gruppe 10 exportiert ein reines Text-Fixture live zu einem Godot-HTML5-Web-Build und testet den Klick im Canvas. Dafür braucht sie offizielle Web-Export-Templates (`web_nothreads_release.zip`, ~10 MB — über `--web-templates-dir` oder Umgebungsvariable `GODOT_EXPORT_TEMPLATES_DIR` angeben; ohne diese Templates wird dieser Block sauber als `[SKIP]` markiert statt falsche Grün-Meldungen auszugeben).
@@ -382,7 +382,7 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff --select E9,F`, 83 `unittest`-Kern-Tests, Suite-Gruppen 1 + 1b (ohne Engine) |
+| `lint-and-core` | `compileall`, `ruff --select E9,F`, 97 `unittest`-Kern-Tests, Suite-Gruppen 1 + 1b (ohne Engine) |
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
 | `csharp-e2e` | Suite-Gruppe 8 (Mono-Godot + `dotnet build` auf der Kopie) |

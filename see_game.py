@@ -3747,7 +3747,7 @@ def _parse_frame_list(raw: str) -> Tuple[List[int], List[str]]:
     """Parst "--frames 8,40" robust; liefert (gültige Frames, verworfene Tokens)."""
     frames: List[int] = []
     bad: List[str] = []
-    for token in str(raw or "").replace(";", ",").split(","):
+    for token in re.split(r"[;,\s]+", str(raw or "").strip()):
         tok = token.strip()
         if not tok:
             continue

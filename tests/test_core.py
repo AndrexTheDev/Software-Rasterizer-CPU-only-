@@ -797,5 +797,114 @@ class TestProcessGroupKill(TmpMixin, unittest.TestCase):
         self.assertIn("hallo", out)
 
 
+class TestDiscoveryHelpers(TmpMixin, unittest.TestCase):
+    """Projekt-/Web-Erkennung: Tiefenlimits, Skip-Ordner und typische Build-Verzeichnisse."""
+
+    def _godot(self, rel: str) -> None:
+        d = self.tmp / rel
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "project.godot").write_text("[application]\nconfig/name=\"X\"\n", encoding="utf-8")
+
+    def test_finds_godot_projects_up_to_depth(self):
+        self._godot("a/b/spiel")
+        found = [p.parent.relative_to(self.tmp).as_posix() for p in sg.find_project_godots(self.tmp, max_depth=5)]
+        self.assertEqual(found, ["a/b/spiel"])
+
+    def test_depth_limit_is_respected(self):
+        self._godot("eins/zwei/drei/vier/spiel")
+        self.assertEqual(sg.find_project_godots(self.tmp, max_depth=2), [])
+
+    def test_skips_node_modules_and_godot_cache_dirs(self):
+        self._godot("echt/spiel")
+        self._godot("node_modules/paket/demo")
+        self._godot(".godot/imported/demo")
+        found = [p.parent.relative_to(self.tmp).as_posix() for p in sg.find_project_godots(self.tmp, max_depth=6)]
+        self.assertEqual(found, ["echt/spiel"])
+
+    def test_extra_skip_excludes_output_dir(self):
+        self._godot("spiel")
+        self._godot("out/spiel")
+        found = [p.parent.relative_to(self.tmp).as_posix() for p in sg.find_project_godots(self.tmp, max_depth=6, extra_skip=[self.tmp / "out"])]
+        self.assertEqual(found, ["spiel"])
+
+    def test_web_entry_prefers_root_then_build_dirs(self):
+        (self.tmp / "index.html").write_text("<html></html>", encoding="utf-8")
+        (self.tmp / "dist").mkdir()
+        (self.tmp / "dist" / "index.html").write_text("<html></html>", encoding="utf-8")
+        entry, sub = sg.find_web_entry_in_copy(self.tmp)
+        self.assertEqual(Path(entry), self.tmp)
+        self.assertEqual(sub, ".")
+
+    def test_web_entry_found_in_dist_when_root_has_none(self):
+        (self.tmp / "dist").mkdir()
+        (self.tmp / "dist" / "index.html").write_text("<html></html>", encoding="utf-8")
+        entry, sub = sg.find_web_entry_in_copy(self.tmp)
+        self.assertEqual(Path(entry), self.tmp / "dist")
+        self.assertEqual(sub, "dist")
+
+    def test_web_entry_missing_returns_none(self):
+        self.assertEqual(sg.find_web_entry_in_copy(self.tmp), (None, ""))
+
+
+class TestAgentGuide(TmpMixin, unittest.TestCase):
+    """--guide ist die Brücke zum Modell: die Anweisung muss read_file/present_file nennen."""
+
+    def test_guide_mentions_report_sheets_and_gallery(self):
+        sheets = [str(self.tmp / "01_kontaktblatt.jpg")]
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            sg.print_agent_guide(self.tmp / "out", {"contact_sheets": sheets})
+        out = buf.getvalue()
+        for needle in ("BERICHT_FUER_AGENTEN.md", "read_file", "present_file", "galerie.html", sheets[0]):
+            self.assertIn(needle, out, f"--guide erwähnt '{needle}' nicht")
+        self.assertIn("VOR Merge/Close", out)
+
+    def test_guide_works_without_sheets(self):
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            sg.print_agent_guide(self.tmp / "out", {})
+        self.assertIn("ANWEISUNG FÜR DEN KI-AGENTEN", buf.getvalue())
+
+
+class TestRedaction(TmpMixin, unittest.TestCase):
+    """Tokens dürfen weder in der Konsole noch im Logfile auftauchen."""
+
+    def test_token_is_redacted_in_log_file(self):
+        token = "ghp_secret_token_4711"
+        log_file = self.tmp / "logs" / "clone.log"
+        rc, out, err, _ = sg.run_proc(["bash", "-c", f"echo 'nutze {token}'"],
+                                      timeout_s=20, log_file=log_file, redact=token)
+        self.assertEqual(rc, 0)
+        self.assertNotIn(token, log_file.read_text(encoding="utf-8"))
+        self.assertIn("***REDACTED***", log_file.read_text(encoding="utf-8"))
+
+    def test_log_file_contains_command_and_exit_code(self):
+        log_file = self.tmp / "logs" / "x.log"
+        sg.run_proc(["bash", "-c", "exit 3"], timeout_s=20, log_file=log_file)
+        text = log_file.read_text(encoding="utf-8")
+        self.assertIn("exit 3", text)
+        self.assertIn("exit_code=3", text)
+
+
+class TestFrameAndSizeParsing(unittest.TestCase):
+    """Kleine Parser, die über die CLI-Validierung entscheiden."""
+
+    def test_frame_list_accepts_commas_spaces_and_semicolons(self):
+        self.assertEqual(sg._parse_frame_list("8, 40;60 12"), ([8, 40, 60, 12], []))
+
+    def test_frame_list_reports_garbage(self):
+        frames, bad = sg._parse_frame_list("8,abc,-")
+        self.assertEqual(frames, [8])
+        self.assertEqual(bad, ["abc", "-"])
+
+    def test_wxh_variants(self):
+        self.assertEqual(sg._parse_wxh("1280x720"), (1280, 720))
+        self.assertEqual(sg._parse_wxh(" 800 X 600 "), (800, 600))
+        self.assertIsNone(sg._parse_wxh("800*600"))
+        self.assertIsNone(sg._parse_wxh("auto"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

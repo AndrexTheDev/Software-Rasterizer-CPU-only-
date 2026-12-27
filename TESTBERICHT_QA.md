@@ -4,7 +4,7 @@
 **Geprüfte Anwendung:** `see_game.py` (Game Sight v1.4.1, 4.446 Zeilen Python) + Testsuite `tests/run_tests.py`
 **Status nach der Finalisierung:** alle 13 Fehler (F1–F14) und alle 9 Rest-Risiken (N1–N9) **behoben** (v1.4.0),
 zusätzlich **v1.4.1**: atomare Berichts-Dateien, Plattform-Hinweise (Windows/macOS), echtes `repo_templates/`+
-`examples/`, 83 Kern-Tests — Änderungsliste in `CHANGELOG.md`
+`examples/`, aufgeräumte Ablage, 97 Kern-Tests — Änderungsliste in `CHANGELOG.md`
 **Getestet auf:** Arena-Sandbox (Dateisystem/CLI/Netz) **und** echter GitHub-Actions-Runner (Xvfb + Mesa llvmpipe + Godot 4.7.2 + Chromium/SwiftShader + .NET 8)
 
 ---
@@ -22,7 +22,7 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 | Grüne Prüfungen in CI | – | ✅ **159 Prüfungen, 4/4 Jobs grün** (v1.4.1, Lauf 52178656491) |
 | Echte Defekte gefunden | – | **13 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
-| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **83** (v1.4.1) |
+| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **97** (v1.4.1) |
 
 ---
 
@@ -132,7 +132,7 @@ Eingecheckter Bytecode `run_tests.cpython-313.pyc` (Python 3.13, Repo läuft auf
 
 ## 4. Rest-Risiken — **alle in v1.4.0 geschlossen**
 
-Die ursprünglich bewusst offen gelassenen Punkte wurden im zweiten Schritt systematisch behoben — jeweils mit Regressionstest in `tests/test_core.py` (Kern-Suite jetzt **67 Tests**) bzw. in `tests/run_tests.py` (Gruppe 1b).
+Die ursprünglich bewusst offen gelassenen Punkte wurden im zweiten Schritt systematisch behoben — jeweils mit Regressionstest in `tests/test_core.py` (Kern-Suite am Ende **97 Tests**) bzw. in `tests/run_tests.py` (Gruppe 1b).
 
 | # | Befund (ursprünglich) | Maßnahme in v1.4.0 | Regressionstest |
 |---|---|---|---|
@@ -245,7 +245,7 @@ Summe: **159 Prüfungen grün** (v1.4.0 kam auf 143 — die Differenz sind die 1
 ## 9. Selbst nachprüfen (3 Befehle)
 
 ```bash
-python3 -m unittest discover -s tests -p "test_core.py" -v   # 67 Kern-Tests, keine Engine nötig
+python3 -m unittest discover -s tests -p "test_core.py" -v   # 97 Kern-Tests, keine Engine nötig
 python3 see_game.py --check                                  # Umgebungs-Health-Check
 gh run list --workflow=ci.yml --limit 3                      # letzte CI-Läufe
 gh api /repos/AndrexTheDev/Software-Rasterizer-CPU-only-/check-runs/<job-id>/annotations --jq '.[].message'
