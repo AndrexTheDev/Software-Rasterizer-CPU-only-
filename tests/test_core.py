@@ -12,6 +12,7 @@ inklusive der Fehlerfälle, die in der großen Suite (tests/run_tests.py) nicht 
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -656,6 +657,144 @@ class TestStaleRunDirs(TmpMixin, unittest.TestCase):
         self.assertTrue(fresh_empty.exists())
         self.assertTrue(old_full.exists())
         self.assertTrue(other.exists())
+
+
+class TestAtomicWrites(TmpMixin, unittest.TestCase):
+    """Berichte/Galerie werden atomar geschrieben (nie halbe Dateien im --out-Ordner)."""
+
+    def test_writes_content_and_leaves_no_temp_files(self):
+        target = self.tmp / "unter" / "ordner" / "datei.txt"
+        sg.atomic_write_text(target, "Inhalt")
+        self.assertEqual(target.read_text(encoding="utf-8"), "Inhalt")
+        self.assertEqual([p.name for p in target.parent.iterdir()], ["datei.txt"])
+
+    def test_overwrite_replaces_completely(self):
+        target = self.tmp / "wechsel.txt"
+        sg.atomic_write_text(target, "sehr langer alter Inhalt")
+        sg.atomic_write_text(target, "neu")
+        self.assertEqual(target.read_text(encoding="utf-8"), "neu")
+
+    def test_umlauts_and_multiline_survive(self):
+        target = self.tmp / "umlaut.md"
+        text = "Zeile 1 — Ärger mit Größen\nZeile 2 ✅\n"
+        sg.atomic_write_text(target, text)
+        self.assertEqual(target.read_text(encoding="utf-8"), text)
+
+
+class TestReportGeneration(TmpMixin, unittest.TestCase):
+    """Bericht, report.json und Galerie ohne Engine prüfen (bisher ungetesteter Kernbereich)."""
+
+    def _run(self, name: str = "Testspiel", extra: dict | None = None):
+        out = self.tmp / "out"
+        args = sg.build_arg_parser().parse_args(["--project", str(self.tmp), "--out", str(out)])
+        res = {
+            "engine": "godot", "records": [], "work_base": str(self.tmp),
+            "project_meta": {"name": name}, "timed_out": False,
+            "source_hint_orig_path": str(self.tmp),
+        }
+        res.update(extra or {})
+        summary = sg.write_reports(out, args, {"source_type": "local_project", "original_path": str(self.tmp)}, res, 1.25)
+        return out, summary
+
+    def test_all_three_outputs_exist_and_are_clean(self):
+        out, _ = self._run()
+        for name in ("BERICHT_FUER_AGENTEN.md", "report.json", "galerie.html"):
+            self.assertTrue((out / name).is_file(), f"{name} fehlt")
+            self.assertGreater((out / name).stat().st_size, 200)
+        self.assertEqual([p.name for p in out.glob("*.part*")], [], "temporäre .part-Datei zurückgeblieben")
+
+    def test_json_contract_for_agents(self):
+        out, summary = self._run()
+        data = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        for key in ("version", "engine", "out_dir", "source_hint_orig_path", "screenshots_count",
+                    "contact_sheets", "problems", "warnings", "records", "scene_table", "details"):
+            self.assertIn(key, data, f"report.json: Schlüssel '{key}' fehlt (Agenten-Vertrag!)")
+        self.assertEqual(data["version"], sg.VERSION)
+        self.assertEqual(data["screenshots_count"], 0)
+        self.assertIsInstance(data["problems"], list)
+        self.assertEqual(data, json.loads(json.dumps(summary, ensure_ascii=False)),
+                         "write_reports muss genau das schreiben, was es zurückgibt")
+
+    def test_markdown_has_expected_sections(self):
+        out, _ = self._run()
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertTrue(md.startswith("# Game Sight — Sichtungsbericht"))
+        for section in ("## 1. JETZT SEHEN", "## 3.", "## 4. Fehler aus Logs", "## 5.", "## 6."):
+            self.assertIn(section, md, f"Abschnitt '{section}' fehlt im Bericht")
+        self.assertIn("--project", md.replace("\n", " "), "Rerun-Befehl fehlt")
+        self.assertIn("Kontaktblatt", md)
+
+    def test_gallery_is_self_contained(self):
+        out, _ = self._run()
+        html = (out / "galerie.html").read_text(encoding="utf-8")
+        self.assertTrue(html.lstrip().startswith("<!DOCTYPE html>"))
+        for forbidden in ('<link', '<script src', 'src="http', "src='http", "@import"):
+            self.assertNotIn(forbidden, html, f"Galerie darf nichts Externes laden ({forbidden})")
+
+    def test_tool_problems_reach_markdown_and_json(self):
+        out, summary = self._run(extra={"tool_problems": ["Xvfb fehlt im System"],
+                                        "warnings_report": ["Hinweis: Fallback aktiv"]})
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertIn("Xvfb fehlt im System", md)
+        self.assertIn("Fallback aktiv", md)
+        cats = [p.get("category", "") for p in summary["problems"]]
+        self.assertTrue(any("Umgebung" in c for c in cats), cats)
+        self.assertTrue(any("Fallback aktiv" in w for w in summary["warnings"]), summary["warnings"])
+
+    def test_tricky_project_name_is_escaped(self):
+        name = "</script><b>boese`x\nZweite Zeile"
+        out, _ = self._run(name=name)
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        html = (out / "galerie.html").read_text(encoding="utf-8")
+        self.assertEqual(len(md.splitlines()[0]) > 0, True)
+        self.assertNotIn("\nZweite Zeile", md.splitlines()[0], "Überschrift darf nicht umbrechen")
+        self.assertNotIn("</script><b>", html, "HTML-Injection in die Galerie")
+        self.assertIn("&lt;/script&gt;", html)
+
+    def test_missing_project_name_falls_back_to_path(self):
+        out, summary = self._run(name="")
+        self.assertTrue((out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8").startswith("# Game Sight — Sichtungsbericht"))
+        self.assertEqual(summary["screenshots_count"], 0)
+
+
+class TestPlatformSupport(unittest.TestCase):
+    """Nicht-Linux-Plattformen bekommen eine ehrliche Ansage statt eines Rätsels."""
+
+    def test_linux_is_supported_without_note(self):
+        self.assertEqual(sg.platform_support_note("linux", "posix"), "")
+
+    def test_windows_note_mentions_wsl(self):
+        note = sg.platform_support_note("win32", "nt")
+        self.assertIn("Windows", note)
+        self.assertIn("WSL2", note)
+
+    def test_macos_note_mentions_missing_xvfb(self):
+        note = sg.platform_support_note("darwin", "posix")
+        self.assertIn("macOS", note)
+        self.assertIn("Xvfb", note)
+
+    def test_check_output_reports_platform_row(self):
+        r = subprocess.run([sys.executable, str(SCRIPT), "--check"],
+                           capture_output=True, text=True, timeout=180)
+        self.assertIn("Plattform", r.stdout)
+
+
+class TestProcessGroupKill(TmpMixin, unittest.TestCase):
+    """Timeout beendet die komplette Prozessgruppe (keine Waisen) — auch nach dem Refactoring."""
+
+    def test_timeout_kills_child_group_quickly(self):
+        t0 = time.time()
+        rc, out, err, timed_out = sg.run_proc(["bash", "-c", "sleep 20"], timeout_s=0.5)
+        dt = time.time() - t0
+        self.assertTrue(timed_out, "Timeout wurde nicht erkannt")
+        self.assertLess(dt, 8.0, f"Lauf hat {dt:.1f}s gebraucht — Prozessgruppe wurde nicht beendet")
+        self.assertIsInstance(out, str)  # Rückgabe bleibt ein sauberes Text-Tupel
+
+    def test_short_command_is_not_marked_as_timeout(self):
+        rc, out, err, timed_out = sg.run_proc(["bash", "-c", "echo hallo"], timeout_s=10)
+        self.assertFalse(timed_out)
+        self.assertEqual(rc, 0)
+        self.assertIn("hallo", out)
 
 
 if __name__ == "__main__":

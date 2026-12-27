@@ -1,8 +1,10 @@
 # QA-Bericht — Game Sight (`see_game.py`) „auf Herz und Nieren"
 
 **Datum:** 2026-12-27 · **Branch:** `arena/2010df00-software-rasterizer-cpu-only`
-**Geprüfte Anwendung:** `see_game.py` (Game Sight v1.4.0, 4.366 Zeilen Python) + Testsuite `tests/run_tests.py`
-**Status nach der Finalisierung:** alle 13 Fehler (F1–F14) **und** alle 9 Rest-Risiken (N1–N9) **behoben** — Details in Abschnitt 4
+**Geprüfte Anwendung:** `see_game.py` (Game Sight v1.4.1, 4.446 Zeilen Python) + Testsuite `tests/run_tests.py`
+**Status nach der Finalisierung:** alle 13 Fehler (F1–F14) und alle 9 Rest-Risiken (N1–N9) **behoben** (v1.4.0),
+zusätzlich **v1.4.1**: atomare Berichts-Dateien, Plattform-Hinweise (Windows/macOS), echtes `repo_templates/`+
+`examples/`, 83 Kern-Tests — Änderungsliste in `CHANGELOG.md`
 **Getestet auf:** Arena-Sandbox (Dateisystem/CLI/Netz) **und** echter GitHub-Actions-Runner (Xvfb + Mesa llvmpipe + Godot 4.7.2 + Chromium/SwiftShader + .NET 8)
 
 ---
@@ -20,6 +22,7 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 | Grüne Prüfungen in CI | – | ✅ **143 Prüfungen, 4/4 Jobs grün** (Lauf 52176601474) |
 | Echte Defekte gefunden | – | **13 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
+| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **83** (v1.4.1) |
 
 ---
 
@@ -150,6 +153,16 @@ Die ursprünglich bewusst offen gelassenen Punkte wurden im zweiten Schritt syst
 - **Prüfsummen-Vergleich case-insensitiv** (beim Testschreiben aufgefallen: Großbuchstaben in einer Handkopie der SUMS-Datei hätten einen Fehlalarm ausgelöst).
 - **Testsuite meldet Umgebungs-Lücken als `[SKIP]`**: fehlt Xvfb/Browser/Netz, werden die betroffenen Gruppen mit Begründung übersprungen (Exit-Code bleibt 0), statt einen lokalen Fehlschlag vorzutäuschen. Auf dem CI-Runner laufen sie weiterhin vollständig.
 
+### Nachträge in v1.4.1 (aus dem Betriebs-Review)
+
+| Befund | Maßnahme | Test |
+|---|---|---|
+| Bericht/`report.json`/`galerie.html` wurden direkt geschrieben → bei Abbruch oder parallelem Lauf konnten halbe Dateien sichtbar sein | `atomic_write_text()` (temporäre Datei + `os.replace`) für alle drei Ausgaben und die Notfallberichte | `TestAtomicWrites`, `TestReportGeneration` |
+| Projektname mit `\n`/Tabs zerlegte die Markdown-Überschrift | `md_plain()` für die Überschrift | `TestReportGeneration.test_tricky_project_name_is_escaped` |
+| Windows/macOS: `os.killpg` fehlt bzw. kein Xvfb → undefiniertes Verhalten | plattformabhängiges Beenden (`taskkill /T`) + `Plattform-Hinweis` beim Start und in `--check` | `TestPlatformSupport`, `TestProcessGroupKill` |
+| README verwies auf `repo_templates/` und `examples/`, die es nicht gab | beide Ordner existieren jetzt mit echten Inhalten (+ `repo_templates/README.txt`) | manuell/`git ls-files` |
+| Berichts-Erzeugung (Markdown/JSON/Galerie) war **gar nicht** unit-getestet | 8 Tests prüfen Pflichtfelder, Abschnitte, Selbstständigkeit der Galerie und Escaping ohne Engine | `TestReportGeneration` |
+
 ### Restrisiko, das bewusst bleibt
 
 Die `SHA512-SUMS.txt` selbst wird über HTTPS aus derselben Release geladen — sie schützt gegen beschädigte/untergeschobene Einzeldateien und Übertragungsfehler, ist aber **kein kryptografischer Anker** gegen eine vollständig kompromittierte GitHub-Release. Ein hartkodierter Hash pro Version würde das verschärfen, müsste aber bei jeder neuen Godot-Version gepflegt werden.
@@ -161,11 +174,11 @@ Die `SHA512-SUMS.txt` selbst wird über HTTPS aus derselben Release geladen — 
 | Aussage im README | Befund |
 |---|---|
 | „`tests/run_tests.py` findet alles relativ zu `__file__`" | ❌ war falsch (Root-Layout, absolute Pfade, Fixtures fehlten) → jetzt umgesetzt |
-| `see_game.py` „rund 179 KB" | ❌ real 191 KB → korrigiert (~195 KB nach Fixes) |
+| `see_game.py` „rund 179 KB" | ❌ real 191 KB → korrigiert (v1.4.1: 216 KB / 4.446 Zeilen) |
 | verweist auf `tests/fixtures/LICENSE.txt` | ❌ fehlte → ergänzt |
-| `GAME_SIGHT_CHAT.md` / `repo_templates/` / `examples/` | ❌ im Repo nicht vorhanden (Beispiel-JPGs liegen im Root) — jetzt im README-Kontext als Paketdateien gekennzeichnet |
+| `GAME_SIGHT_CHAT.md` / `repo_templates/` / `examples/` | ❌ waren im Repo nicht vorhanden → **v1.4.1**: `repo_templates/` (AGENTS-, Prompt-, gitignore-Vorlagen + `README.txt`) und `examples/` (3 Beispiel-Kontaktblätter + Offline-Galerie) existieren jetzt; `GAME_SIGHT_CHAT.md` bleibt bewusst außerhalb des Repos (Chat-Upload-Datei) und ist im README so gekennzeichnet |
 | `test_results.txt` (56/56) | historisch; nennt Pfade außerhalb des Repos (`/home/user/game-sight/…`) — als Zeitdokument belassen |
-| Beispielbilder „live von Game Sight erzeugt" | ✅ **geprüft**: `01_…jpg` ist ein echtes Kontaktblatt mit 6 numerierten Kacheln (Menü → Klick → Level 1 → Shop) |
+| Beispielbilder „live von Game Sight erzeugt" | ✅ **geprüft**: `examples/01_…jpg` ist ein echtes Kontaktblatt mit 6 numerierten Kacheln (Menü → Klick → Level 1 → Shop) |
 | Exit-Codes | ❌ undokumentiert → neuer Abschnitt inkl. neuem Code 3 |
 
 ---

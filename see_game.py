@@ -45,6 +45,7 @@ import hashlib
 import json
 import math
 import os
+import platform
 import re
 import shutil
 import signal
@@ -58,7 +59,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 20.12.2026:
 VERIFIED_FALLBACK_TAGS = {
@@ -90,16 +91,47 @@ def log(msg: str) -> None:
 
 
 _ACTIVE_PGIDS: "set[int]" = set()
+_IS_WINDOWS = os.name == "nt"
+
+
+def _group_popen_kwargs() -> Dict[str, Any]:
+    """Startet Kindprozesse in einer eigenen Gruppe — auf POSIX als eigene Session, auf Windows genähert."""
+    if _IS_WINDOWS:
+        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+    return {"start_new_session": True}
+
+
+def _kill_process_group(pid: int, hard: bool = True) -> None:
+    """Beendet eine Prozessgruppe (POSIX: killpg, Windows: taskkill /T)."""
+    if _IS_WINDOWS:
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
+        return
+    sig = signal.SIGKILL if hard else signal.SIGTERM
+    os.killpg(pid, sig)
 
 
 def kill_active_children() -> None:
     """Beendet alle noch laufenden Kind-Prozessgruppen (z. B. bei Strg-C)."""
     for pid in list(_ACTIVE_PGIDS):
         try:
-            os.killpg(pid, signal.SIGKILL)
+            _kill_process_group(pid, hard=True)
         except Exception:
             continue
         _ACTIVE_PGIDS.discard(pid)
+
+
+def platform_support_note(platform: Optional[str] = None, os_name: Optional[str] = None) -> str:
+    """Ehrlicher Hinweis auf nicht unterstützte Plattformen (oder leerer String auf Linux)."""
+    plat = (platform or sys.platform).lower()
+    name = (os_name or os.name).lower()
+    if name == "nt" or plat.startswith("win"):
+        return ("Windows ist NICHT getestet/unterstützt: Godot-Rendering braucht Xvfb + Mesa (Linux). "
+                "Der Web-Modus kann funktionieren; Prozessgruppen werden über 'taskkill /T' beendet. "
+                "Empfehlung: WSL2 oder Linux-Container.")
+    if plat.startswith("darwin"):
+        return ("macOS ist NICHT getestet: für Godot fehlt der virtuelle Bildschirm (Xvfb/Mesa llvmpipe). "
+                "Der Web-Modus kann funktionieren. Empfehlung: Linux-Container für volle Funktion.")
+    return ""
 
 
 def run_proc(
@@ -119,7 +151,7 @@ def run_proc(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-        start_new_session=True,
+        **_group_popen_kwargs(),
     )
     _ACTIVE_PGIDS.add(p.pid)
     timed_out = False
@@ -128,9 +160,9 @@ def run_proc(
     except subprocess.TimeoutExpired:
         timed_out = True
         try:
-            os.killpg(p.pid, signal.SIGTERM)
+            _kill_process_group(p.pid, hard=False)
             time.sleep(0.6)
-            os.killpg(p.pid, signal.SIGKILL)
+            _kill_process_group(p.pid, hard=True)
         except Exception:
             try:
                 p.kill()
@@ -178,6 +210,30 @@ def prune_stale_run_dirs(work_base: Path, min_age_hours: float = 24.0) -> List[s
     except OSError:
         return removed
     return removed
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """Schreibt Text atomar (temporäre Datei + os.replace).
+
+    Damit sieht niemand eine halb geschriebene BERICHT_FUER_AGENTEN.md / report.json /
+    galerie.html — auch nicht, wenn ein zweiter Lauf parallel in denselben --out-Ordner
+    schreibt oder der Datenträger mitten im Schreiben voll läuft.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.part{os.getpid()}")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
 
 
 def safe_work_root(user_work_dir: Optional[str]) -> Path:
@@ -3409,7 +3465,8 @@ def write_reports(
 
     # ---- Markdown-Bericht (primär für die KI, auch für Menschen lesbar) ----
     md: List[str] = []
-    md.append(f"# Game Sight — Sichtungsbericht ({res.get('project_meta', {}).get('name') or Path(proj_summary['source_hint_orig_path']).name})")
+    _proj_name_md = md_plain(res.get("project_meta", {}).get("name") or Path(proj_summary["source_hint_orig_path"]).name, 120)
+    md.append(f"# Game Sight — Sichtungsbericht ({_proj_name_md})")
     md.append("")
     md.append(f"- **Engine:** {('Godot ' + res.get('godot_version_str', '') if engine == 'godot' else ('Web/HTML5 (' + res.get('browser_backend', '') + ')'))}")
     md.append(f"- **Quelle:** `{proj_summary['source_hint_orig_path']}`")
@@ -3581,10 +3638,10 @@ def write_reports(
     md.append("")
 
     md_path = out_dir / "BERICHT_FUER_AGENTEN.md"
-    md_path.write_text("\n".join(md) + "\n", encoding="utf-8")
+    atomic_write_text(md_path, "\n".join(md) + "\n")
 
     # ---- report.json ----
-    (out_dir / "report.json").write_text(json.dumps(proj_summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_text(out_dir / "report.json", json.dumps(proj_summary, ensure_ascii=False, indent=2))
 
     # ---- galerie.html (selbst-enthalten, ohne externes CSS/JS/Bilder -> funktioniert im Offline-Vorschau-iframe!) ----
     html: List[str] = []
@@ -3673,7 +3730,7 @@ Untersucht wurde eine isolierte Kopie — dein Originalprojekt wurde nicht verä
     html.append("</details>")
     html.append(f'<div class="meta">Maschinenlesbar: <code>{_html_esc(str((out_dir / "report.json").resolve()))}</code> · Bericht für Agenten: <code>{_html_esc(str(md_path.resolve()))}</code></div>')
     html.append("</div></body></html>")
-    (out_dir / "galerie.html").write_text("\n".join(html), encoding="utf-8")
+    atomic_write_text(out_dir / "galerie.html", "\n".join(html))
 
     return proj_summary
 
@@ -3870,6 +3927,12 @@ def run_check() -> int:
     pyv = sys.version_info
     results.append(("Python", True, f"{pyv.major}.{pyv.minor}.{pyv.micro}"))
 
+    _pn = platform_support_note()
+    if _pn:
+        results.append(("Plattform", False, _pn))
+    else:
+        results.append(("Plattform", True, f"Linux ({platform.machine()}), voll unterstützt"))
+
     # Pillow
     try:
         import PIL
@@ -3977,6 +4040,11 @@ def run_check() -> int:
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0
+
+
+def md_plain(text: Any, max_len: int = 200) -> str:
+    """Einzeiliger Klartext für Markdown-Überschriften (Zeilenumbrüche/Tabs zusammengefasst)."""
+    return re.sub(r"\s+", " ", str(text)).strip()[:max_len]
 
 
 def md_inline_safe(text: Any, max_len: int = 600) -> str:
@@ -4228,6 +4296,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         _GS_ARGS = args
         return run_check()
 
+    _plat_note = platform_support_note()
+    if _plat_note:
+        log(f"Plattform-Hinweis: {_plat_note}")
+
     for w in sanitize_args(args):
         if getattr(args, "json_summary", False):
             print(f"[GameSight] Parameter-Hinweis: {w}", file=sys.stderr, flush=True)
@@ -4338,10 +4410,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     except KeyboardInterrupt:
         kill_active_children()
         elapsed = time.time() - t_start
-        (out_dir / "BERICHT_FUER_AGENTEN.md").write_text(
+        atomic_write_text(
+            out_dir / "BERICHT_FUER_AGENTEN.md",
             f"# Game Sight — abgebrochen (Strg-C)\n\nDer Lauf wurde nach {round(elapsed, 1)} s manuell abgebrochen. "
             "Bereits erzeugte Screenshots liegen in `shots/`; Godot/Xvfb-Prozesse wurden beendet.\n",
-            encoding="utf-8",
         )
         log("Abgebrochen (Strg-C) — Kindprozesse beendet.")
         return 130
@@ -4360,8 +4432,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             "- Falls Python-Pakete fehlen (z. B. Pillow für schöne JPG-Kontaktblätter, playwright für Web): Game Sight hat eingebaute Fallbacks, aber meldet exakt, was fehlte.\n\n"
             "## Technische Fehlerdetails (Traceback)\n```\n" + tb[-3000:] + "\n```\n"
         )
-        (out_dir / "BERICHT_FUER_AGENTEN.md").write_text(err_md, encoding="utf-8")
-        (out_dir / "report.json").write_text(json.dumps({"fatal_error": str(e), "out_dir": str(out_dir)}, ensure_ascii=False, indent=2), encoding="utf-8")
+        atomic_write_text(out_dir / "BERICHT_FUER_AGENTEN.md", err_md)
+        atomic_write_text(out_dir / "report.json",
+                          json.dumps({"fatal_error": str(e), "out_dir": str(out_dir)}, ensure_ascii=False, indent=2))
         log(f"FEHLER (Abbruch): {e}")
         log(f"Notfall-Bericht geschrieben: {out_dir / 'BERICHT_FUER_AGENTEN.md'}")
         return 2

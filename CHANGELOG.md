@@ -1,0 +1,72 @@
+# Changelog — Game Sight (`see_game.py`)
+
+Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
+bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
+
+## [1.4.1] — 2026-12-27
+
+### Behoben
+- **Halb geschriebene Berichte**: `BERICHT_FUER_AGENTEN.md`, `report.json` und `galerie.html` werden jetzt atomar
+  geschrieben (temporäre Datei + `os.replace`). Zwei parallele Läufe in denselben `--out`-Ordner oder ein voller
+  Datenträger können keine abgeschnittene Datei mehr hinterlassen.
+- **Überschrift mit Zeilenumbruch**: Ein Projektname mit `\n`/Tabs zerlegte die Markdown-Überschrift des Berichts
+  (`md_plain()` fasst Weißraum zusammen).
+- **Nicht-Linux-Plattformen** scheiterten undefiniert (`os.killpg` fehlt unter Windows). Prozessgruppen werden nun
+  plattformabhängig beendet (`killpg` bzw. `taskkill /T`), und es gibt einen klaren `Plattform-Hinweis`
+  (Windows/macOS: nicht getestet, Empfehlung WSL2/Linux-Container). `--check` zeigt eine Zeile `Plattform`.
+- **Doku-Realität**: `README.md` verwies auf `repo_templates/` und `examples/` — beide Ordner existieren jetzt
+  wirklich (Vorlagen bzw. Beispielbilder/Offline-Galerie liegen dort, nicht mehr lose im Repo-Root).
+
+### Hinzugefügt
+- `CHANGELOG.md` (diese Datei), `repo_templates/README.txt` (Reihenfolge/Anleitung der Vorlagen).
+- **20 neue Kern-Tests** (67 → 83), u. a. Bericht/JSON/Galerie ohne Engine, atomare Schreibvorgänge,
+  HTML-/Markdown-Escaping bei bösartigen Projektnamen, Plattform-Hinweise, Timeout-Kill der Prozessgruppe.
+
+## [1.4.0] — 2026-12-27
+
+### Behoben (alle Rest-Risiken aus `TESTBERICHT_QA.md`, Abschnitt 4)
+- **N1 Supply-Chain**: Godot-Download wird gegen die offizielle `SHA512-SUMS.txt` der Release geprüft;
+  bei Abweichung wird die Datei gelöscht und der Lauf bricht ab. Status im Bericht („SHA-512 verifiziert“).
+- **N2 Token-Leak**: Das GitHub-Token für private `--repo`-Klone wandert nicht mehr in die Kommandozeile,
+  sondern nur in die Umgebung des `git`-Prozesses (`GIT_CONFIG_COUNT`/`KEY_0`/`VALUE_0`); `--no-token` bleibt.
+- **N3 ZIP**: Einträge mit Backslash-Pfaden (`..\..\x`) werden abgewiesen, bevor Pfade aufgelöst werden.
+- **N4 `project.godot`**: Mehrzeilige `config/features=PackedStringArray(...)` werden korrekt zusammengeführt.
+- **N5 Markdown**: Fehlertexte im Notfallbericht werden entschärft (Backticks/Zeilenumbrüche, Längenlimit).
+- **N6 Symlink-Schleifen**: Vorab-Check mit klarer Meldung statt hängendem Kopiervorgang.
+- **N7 Parameter**: Ungültige Werte (`--frames abc`, `--web-size quatsch`, negative Timeouts, `0x0` …) werden
+  korrigiert **und** als `Parameter-Hinweis` gemeldet (bei `--json-summary` auf stderr).
+- **N8 Auto-Suche**: neuer Schalter `--no-home-search`.
+- **N9 Dry-Run-Kosten**: `--dry-run` und `--list-projects` arbeiten ohne Projektkopie (`"copy_skipped": true`).
+- **Temp-Leichen**: `--dry-run` räumte im Fehlerpfad nicht auf (jetzt `finally`), leere `run_*`-Reste älterer
+  harter Abbrüche werden beim Start entfernt (älter als 24 h).
+
+### Hinzugefügt
+- `--check` prüft zusätzlich Schreibrechte im Arbeitsverzeichnis, warnt unter 3 GB frei und listet den Godot-Cache.
+- Testsuite: **23 neue Kern-Tests** (40 → 67), Umgebungs-Lücken werden als `[SKIP]` statt als Fehler gemeldet.
+
+## [1.3.0] — 2026-12-26
+
+### Hinzugefügt
+- `--dry-run` (Startbarkeit prüfen ohne Screenshots) und `--json-check` (Health-Check als JSON).
+- Exit-Code `3`, wenn ein Lauf regulär endet, aber **0 Screenshots** entstehen.
+
+## [1.2.0] — 2026-12-26
+
+### Hinzugefügt
+- `--check`, `--guide`, `--quick`, `--list-projects`, `--json-summary`, `--version`.
+- Standard-Ausgabeordner `/home/user/game_sight_out` (persistent statt `/tmp`).
+
+## [1.1.0] — 2026-12-25
+
+### Hinzugefügt
+- **C#/.NET-Projekte end-to-end**: Ersatz-`.csproj` auf der Kopie, `dotnet build`, Mono-Godot-Start,
+  automatischer Mono-Download und rootless .NET-SDK bei Bedarf.
+- 3D-Szenen ohne eigene `Camera3D` bekommen eine transparent ergänzte Übersichtskamera (im Bericht vermerkt).
+
+## [1.0.0] — 2026-12-24
+
+### Erste Fassung
+- Godot-4- und HTML5-Sichtung mit echten Screenshots (Xvfb + Mesa llvmpipe bzw. Chromium/SwiftShader).
+- Isolierte Projektkopie in `/var/tmp`, Original bleibt per SHA-256-Vergleich unangetastet.
+- Klick-Automatik (Maus, Touch, Leertaste/Enter), Szenen-Stichprobe, Kontaktblätter, deutscher Bericht,
+  `report.json` und offline-fähige `galerie.html`.

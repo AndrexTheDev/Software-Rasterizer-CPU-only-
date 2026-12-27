@@ -396,8 +396,10 @@ def test_cli_flags() -> None:
 
         # e4) --check nennt jetzt auch Schreibtest und Godot-Cache
         rr = run_cli(["--check"], cwd=tmp, timeout_s=120)
-        check("work-dir beschreibbar" in rr["stdout"] and "Godot im Cache" in rr["stdout"],
-              f"v{VER}: --check prüft zusätzlich Schreibrechte im work-dir und den Godot-Cache", rr["stdout"][-200:])
+        check("work-dir beschreibbar" in rr["stdout"] and "Godot im Cache" in rr["stdout"]
+              and "Plattform" in rr["stdout"],
+              f"v{VER}: --check prüft zusätzlich Schreibrechte im work-dir, den Godot-Cache und die Plattform",
+              rr["stdout"][-200:])
 
         # f) Bundle-Identität: entpackter see_game.py aus GAME_SIGHT_CHAT.md == Quelle
         #    (Die Chat-Übergabedatei gehört nicht zum Repo -> dann sauber SKIP statt FAIL.)

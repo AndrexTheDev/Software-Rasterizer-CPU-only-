@@ -59,7 +59,7 @@ Sie enthält die Bedienanleitung **und** einen eingebauten Python-Entpacker (Bas
 2. Verbinde bei Bedarf dein Spiel-Repo auf der Seite (GitHub-Connector im Menü bei der Nachrichtenbox aktivieren und im Agent Mode den **GitHub**-Toggle auf AN stellen und dein Repo auswählen) — oder arbeite in der Session, in der dein Spiel schon gebaut wird.
 3. Klicke auf **„+“** (oder füge die Datei per Copy & Paste ein) und lade **`GAME_SIGHT_CHAT.md`** hoch.
    - Lade für den Chat-Upload **nicht** `game-sight.zip` hoch — `.zip` steht nicht in Arenas offizieller Upload-Formatliste. Die `.zip` ist nur für dich lokal gedacht!
-4. Füge in die Nachricht **diesen Prompt** ein (steht genauso auch in `PROMPT_FUER_CHAT.txt`):
+4. Füge in die Nachricht **diesen Prompt** ein (steht genauso auch in `repo_templates/PROMPT_FUER_CHAT.txt`):
 
 ```text
 Hier lade ich dir Game Sight hoch (Datei GAME_SIGHT_CHAT.md). Es soll dir helfen, mein halbfertiges Spiel WIRKLICH zu sehen.
@@ -85,7 +85,7 @@ Das ist ideal, wenn **alle zukünftigen Agent-Sessions auf diesem Repo** Game Si
 
 Im Ordner `repo_templates/` liegen fertige Vorlagen. Die **eine Pflichtdatei** ist nur:
 
-- **`see_game.py`** — komplett eigenständig (rund 212 KB reiner Python-Quelltext, braucht Pflichtseitig nur die Python-Standardbibliothek; `Pillow` ist schön zum Zusammenbauen der Jpg-Kontaktblätter, aber Game Sight hat einen getesteten Fallback ohne Pillow!).
+- **`see_game.py`** — komplett eigenständig (rund 216 KB reiner Python-Quelltext, braucht Pflichtseitig nur die Python-Standardbibliothek; `Pillow` ist schön zum Zusammenbauen der Jpg-Kontaktblätter, aber Game Sight hat einen getesteten Fallback ohne Pillow!).
 
 **Empfohlener Ordner im Repo:** `tools/game-sight/` (so liegt keine Fremddatei mitten in deinem `src/` oder neben `project.godot`).
 
@@ -299,6 +299,18 @@ Game Sight v1.2.0 brachte sechs neue Befehle; v1.3.0 ergänzt zwei weitere (--dr
 
 Der Standard-Ausgabeordner ist jetzt `/home/user/game_sight_out` (persistent im Workspace, nicht im flüchtigen `/tmp`).
 
+## Neu in v1.4.1 — Robustheit im Betrieb
+
+Kleine, aber praxisrelevante Nacharbeit (vollständige Historie: `CHANGELOG.md`):
+
+| Bereich | Was v1.4.1 verbessert |
+|---|---|
+| **Atomare Dateien** | Bericht, `report.json` und `galerie.html` werden über eine temporäre Datei + `os.replace` geschrieben. Ein zweiter paralleler Lauf in denselben `--out`-Ordner oder ein voller Datenträger kann keine halbe Datei mehr sichtbar machen. |
+| **Saubere Überschriften** | Projektnamen mit Zeilenumbrüchen/Tabs werden für die Markdown-Überschrift zusammengefasst (`md_plain`) — der Bericht bleibt korrekt formatiert. |
+| **Nicht-Linux** | Prozessgruppen werden plattformabhängig beendet (`killpg` bzw. `taskkill /T`), und es gibt einen ehrlichen `Plattform-Hinweis`: Windows/macOS sind **nicht** getestet (Empfehlung WSL2/Linux-Container); `--check` zeigt eine Zeile `Plattform`. |
+| **Doku = Realität** | `repo_templates/` (AGENTS-, Prompt- und gitignore-Vorlagen) und `examples/` (Beispiel-Kontaktblätter + Offline-Galerie) existieren jetzt wirklich — vorher verwies das README auf nicht vorhandene Ordner. |
+| **Tests** | 83 Kern-Tests (statt 67), neu u. a. für Bericht/JSON/Galerie ohne Engine, atomare Schreibvorgänge, HTML-/Markdown-Escaping bei böswilligen Projektnamen, Plattform-Hinweise und das Timeout-Killen der Prozessgruppe. |
+
 ## Neu in v1.4.0 — Härtung nach dem systematischen QA-Durchlauf
 
 v1.4.0 schließt **alle** im QA-Bericht (`TESTBERICHT_QA.md`, Abschnitt 4) dokumentierten Rest-Risiken. Es gibt **keine neuen Pflichtparameter** — bestehende Aufrufe funktionieren unverändert.
@@ -334,7 +346,7 @@ python3 see_game.py --project . --json-summary --guide
 
 ## Ehrliche Grenzen — was du wissen musst
 
-1. **Unterstützte Spielarten (Version 1.4.0):** **Godot 4.x** — GDScript **und** C#/.NET auf Desktop (live getestet an 4.7.x; Binary-Auflösung und HTTP-200/206-Prüfungen für `4.3`, `4.4.1`, `4.5.2`, `4.6.3`, `4.7.2` belegt) — und **HTML5/Web-Spiele** (statisches JS/Canvas/WebGL, Vite-Builds sofern npm-Registry erreichbar, sowie **fertige Godot-Web-Exporte** mit `.wasm`/`.pck`).
+1. **Unterstützte Spielarten (Version 1.4.1):** **Godot 4.x** — GDScript **und** C#/.NET auf Desktop (live getestet an 4.7.x; Binary-Auflösung und HTTP-200/206-Prüfungen für `4.3`, `4.4.1`, `4.5.2`, `4.6.3`, `4.7.2` belegt) — und **HTML5/Web-Spiele** (statisches JS/Canvas/WebGL, Vite-Builds sofern npm-Registry erreichbar, sowie **fertige Godot-Web-Exporte** mit `.wasm`/`.pck`).
 2. **Godot 3 (`config_version=3`):** Wird erkannt und gibt eine deutliche Warnung im Bericht aus, weil Game Sights Rendering-Aufrufe und Autoload für Godot 4 geschrieben sind. Für echte Godot-3-Projekte ist das Paket nicht optimiert.
 3. **C# / .NET (seit v1.1.0 live bewiesen — mit klaren Bedingungen):** C#-Projekte funktionieren jetzt end-to-end live (Kompilieren, Mono-Godot-Start, Button-Klick in C#-Methode, Screenshots des laufenden C#-Spiels — in unserer Suite getestet an einem C#-Projekt **ohne eigene `.csproj`** und mit abweichendem Projektnamen). Zu beachten:
    - **Kein C#-Web-Export:** Laut offizieller Godot-Doku (*"Projects written in C# using Godot 4 currently cannot be exported to the web platform"*) kann Game Sight C#-Projekte nur als **Linux-Desktop-Build mit Mono-Godot** starten, nicht über das Web-Modul.
@@ -344,7 +356,8 @@ python3 see_game.py --project . --json-summary --guide
 5. **3D auf CPU braucht Sekunden pro Frame.** `platformer_3d` lief auf Mesa llvmpipe teilweise bei ~0,5 s realer Wandzeit **pro Frame**. Deshalb macht Game Sight frühe Shots (`8,40`), kippt Frameschwellen in der Stichprobe notfalls durch `--per-scene-ms` um und bewahrt schon geschossene Bilder. Schwerste 3D-Spiele können trotzdem `Timeout=True` im Log haben — die fertigen Shots sind dann **trotzdem da**.
 6. **Weitere Engines (Unity, Unreal, Pygame) sind nicht eingebaut.** `pygame` ist in dieser Sandbox nicht installiert (geprüft: `ModuleNotFoundError`), Unity/Unreal verlangen schwere Installationen bzw. Lizenzen. Godot 4 + HTML5 decken die Spielprojekte ab, die Coding-Agenten in dieser Umgebung typischerweise bauen.
 7. **Bildannahme durch das zufällig zugewiesene Arena-Modell ist nicht in allen Sessions garantiert:** Laut offizieller Arena-Doku routet Agent Mode Sessions auf ein **zufällig gewähltes Modell** (das dir nicht angezeigt wird und bei drohendem Antwort-Fehler sogar automatisch gewechselt werden kann). Deshalb hat Game Sight sowohl kompakte Kontaktblätter als auch strukturierte Text-Infos UND den **ehrlichen Fallback**, falls `read_file` einem Modell keine Pixel in den Kontext liefert.
-8. **Flüchtige Dateisysteme verstehen:** In dieser Sandbox ist `/tmp` ein kleines **RAM-Dateisystem (tmpfs, ~1 GB)** und `/tmp` wie `/var/tmp` ist **nicht** Teil des persistenten Snapshots. Game Sight legt Arbeitskopien und Cache in `/var/tmp/game_sight_work` an (schnell, viel Platz, nach dem Lauf aufgeräumt — Cache kann liegen bleiben) und die fertigen Berichte/Bilder in `--out` (Empfehlung: `/home/user/...`, also im persistenten Workspace!). Beim Kopieren ins eigene Projekt auf GitHub niemals alles aus `/var/tmp` in ein Git-Repo kopieren.
+8. **Plattform:** Entwickelt und geprüft auf **Linux** (Xvfb + Mesa llvmpipe, Chromium/SwiftShader). **macOS** ist ungetestet (kein Xvfb für Godot; der Web-Modus kann funktionieren), **Windows** wird nicht unterstützt (Empfehlung: WSL2 oder Linux-Container). Das Skript bricht dort nicht mehr undefiniert ab, sondern sagt es dir beim Start und in `--check`.
+9. **Flüchtige Dateisysteme verstehen:** In dieser Sandbox ist `/tmp` ein kleines **RAM-Dateisystem (tmpfs, ~1 GB)** und `/tmp` wie `/var/tmp` ist **nicht** Teil des persistenten Snapshots. Game Sight legt Arbeitskopien und Cache in `/var/tmp/game_sight_work` an (schnell, viel Platz, nach dem Lauf aufgeräumt — Cache kann liegen bleiben) und die fertigen Berichte/Bilder in `--out` (Empfehlung: `/home/user/...`, also im persistenten Workspace!). Beim Kopieren ins eigene Projekt auf GitHub niemals alles aus `/var/tmp` in ein Git-Repo kopieren.
 
 ## Testsuite selbst ausführen
 
@@ -358,7 +371,7 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 ```
 - Gruppe 8 (C#) braucht einmal .NET SDK und eine Mono-Godot-Build (wählt/baut Game Sight selbst, falls nicht per `--no-dotnet-install` verboten).
 - Einzelne Gruppen auswählen (schneller, CI-freundlich): `python3 tests/run_tests.py --groups 2,3,7` oder Aliase `core`, `godot`, `web`, `csharp`, `export`.
-- Zusätzliche Schnelltests ohne Engine: `python3 -m unittest discover -s tests -p "test_core.py" -v` (67 Tests, < 2 s)
+- Zusätzliche Schnelltests ohne Engine: `python3 -m unittest discover -s tests -p "test_core.py" -v` (83 Tests, < 4 s)
 - Läuft die Umgebung nicht (kein Xvfb/Browser/Netz für den Godot-Download), markiert die Suite die betroffenen Gruppen als **`[SKIP]` mit Begründung** statt als Fehler — der Exit-Code bleibt dann `0`. Auf dem CI-Runner laufen sie wirklich.
 - Härtetests auf einem echten Linux-Runner (kaputte/grenzwertige Projekte): `python3 tests/test_edge_godot.py -v` (braucht Xvfb) bzw. `python3 tests/test_edge_web.py -v` (braucht Playwright + Chromium).
 - Gruppe 10 exportiert ein reines Text-Fixture live zu einem Godot-HTML5-Web-Build und testet den Klick im Canvas. Dafür braucht sie offizielle Web-Export-Templates (`web_nothreads_release.zip`, ~10 MB — über `--web-templates-dir` oder Umgebungsvariable `GODOT_EXPORT_TEMPLATES_DIR` angeben; ohne diese Templates wird dieser Block sauber als `[SKIP]` markiert statt falsche Grün-Meldungen auszugeben).
@@ -369,7 +382,7 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff --select E9,F`, 67 `unittest`-Kern-Tests, Suite-Gruppen 1 + 1b (ohne Engine) |
+| `lint-and-core` | `compileall`, `ruff --select E9,F`, 83 `unittest`-Kern-Tests, Suite-Gruppen 1 + 1b (ohne Engine) |
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
 | `csharp-e2e` | Suite-Gruppe 8 (Mono-Godot + `dotnet build` auf der Kopie) |
@@ -388,6 +401,43 @@ gh api /repos/OWNER/REPO/check-runs/<job-id>/annotations --jq '.[].message'
 | `1` | `--dry-run`: Projekt erkannt, aber Start nicht möglich (z. B. fehlendes Xvfb/Browser) |
 | `2` | Abbruch mit Notfall-Bericht (`BERICHT_FUER_AGENTEN.md` wird trotzdem geschrieben) |
 | `3` | Lauf beendet sich regulär, aber **0 Screenshots** — z. B. kein Browser installiert oder Spiel liefert keine Frames. Gilt bewusst als Fehler, damit Agenten/CI nicht fälschlich „alles ok“ annehmen |
+
+## Maschinenlesbare Ausgaben — der JSON-Vertrag für Agenten
+
+Alle JSON-Ausgaben sind stabil gehalten; ein Agent darf sich darauf verlassen. Die Genauigkeit steht in `report.json`
+(dort landen zusätzlich alle Rohdaten unter `details`), die Kurzfassung kommt mit `--json-summary` auf stdout.
+
+| Datei / Aufruf | Wichtige Felder |
+|---|---|
+| `report.json` (im `--out`-Ordner) | `version`, `engine` (`godot`/`web`), `screenshots_count`, `contact_sheets` (Pfade), `problems` (`category`/`message`/`location`), `problem_counts_by_cat`, `warnings`, `records` (Kachel-Nr. → Bild, Szene, Frame, UI-Texte), `not_rendered_records`, `scene_table`, `source_info`, `source_hint_orig_path`, `resolution`, `render_method`, `elapsed_s`, `details` (Rohdaten: Logs, Godot-Version, Backend) |
+| `--json-summary` | dieselbe Kurzfassung wie oben, direkt auf stdout (Menschen-Logs bleiben auf stderr) |
+| `--dry-run --json-summary` | `mode: "dry-run"`, `engine`, `problems` / `problems_count` (Startbarkeit), `hints`, `source_info` (inkl. `copy_skipped` — es wurde nichts kopiert) |
+| `--check --json-check` | `version`, `all_ok`, `components[]` mit `name`/`ok`/`info` (Plattform, Python, Godot, dotnet, Chromium, Pillow, Playwright, git, Festplatte, Schreibtest, Godot-Cache) |
+
+Ein Beispiel für die typische Agenten-Kette:
+
+```bash
+python3 see_game.py --check --json-check | python3 -m json.tool >/dev/null && echo "Umgebung ok"
+python3 see_game.py --project . --dry-run --json-summary   # startbar? (ohne Screenshots, ohne Kopie)
+python3 see_game.py --project . --json-summary --guide     # voller Lauf, Maschinen-Kurzfassung
+```
+
+## Projektstruktur dieses Pakets
+
+```text
+see_game.py                  die Anwendung (eine Datei, nur Standardbibliothek nötig)
+tests/                       Testsuite + textbasierte Fixtures (MIT)
+repo_templates/              Vorlagen für den Einbau in dein Spiel-Repo (AGENTS.md, Prompts, .gitignore)
+examples/                    Beispiel-Kontaktblätter + fertige Offline-Galerie
+.github/workflows/ci.yml     CI: Lint, Kern-Tests, Godot-/Web-/C#-E2E auf echtem Runner
+README_REPO_EINBAU.md        Schritt-für-Schritt-Anleitung "Weg 2" (Einbau ins Spiel-Repo)
+TESTBERICHT_QA.md            QA-Bericht (Befunde, Fixes, Grenzen, Reproduktion)
+CHANGELOG.md                 Versionshistorie
+RESEARCH.md                  Messwerte/Machbarkeitsbelege der Recherchephase
+```
+
+Game-Sight-spezifische Pfade im Spiel-Repo (Beispiel-Fixture dieses Repos): `project.godot`, `main.tscn`, `level_*.tscn`,
+`index.html`, `Main.cs` — sie zeigen, wie ein halbfertiges Spiel aussieht, und dienen der Auto-Erkennung.
 
 ## Lizenz & Drittkomponenten
 
