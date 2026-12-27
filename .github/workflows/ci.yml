@@ -50,11 +50,13 @@ jobs:
       - name: "Ruff (E9 + F: echte Bugs wie undefinierte Namen)"
         run: ruff check --select E9,F see_game.py tests
       - name: Kern-Tests (unittest)
-        run: python -m unittest discover -s tests -p "test_*.py" -v
+        run: |
+          set -o pipefail
+          python -m unittest discover -s tests -p "test_*.py" -v 2>&1 | tee -a "$CI_LOG"
       - name: Suite-Gruppen 1 + 1b (Unit + CLI-Vertrag)
         run: |
           set -o pipefail
-          python tests/run_tests.py --groups core --skip-external 2>&1 | tee "$CI_LOG"
+          python tests/run_tests.py --groups core --skip-external 2>&1 | tee -a "$CI_LOG"
       - name: Ergebnis in Annotation + Step-Summary
         if: always()
         run: python tests/ci_annotate.py

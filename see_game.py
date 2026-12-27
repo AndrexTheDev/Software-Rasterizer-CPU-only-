@@ -583,6 +583,13 @@ def download_file(url: str, dest: Path, timeout_s: float = 180) -> None:
 
 def ensure_godot_binary(args: argparse.Namespace, minor: Optional[str], work_base: Path, mono: bool = False) -> Tuple[str, str]:
     tag = resolve_godot_tag(minor, args.godot_version)
+    if getattr(args, "godot_bin", None) and not Path(args.godot_bin).expanduser().exists():
+        # Vorher wurde ein falscher --godot-bin stillschweigend ignoriert und stattdessen
+        # eine (ggf. inkompatible) Binary aus PATH/Cache/Download benutzt -> verwirrende Ergebnisse.
+        raise RuntimeError(
+            f"--godot-bin zeigt auf eine nicht vorhandene Datei: {args.godot_bin} "
+            "(Tipp: Pfad prüfen oder --godot-bin weglassen, dann lädt Game Sight die passende Version selbst)."
+        )
     explicit = args.godot_bin or os.environ.get("GODOT_BIN")
     if explicit and Path(explicit).expanduser().exists():
         if not mono:
@@ -3761,6 +3768,8 @@ def run_dry_run(args: argparse.Namespace, work_base: Path, out_dir: Path) -> int
                 "Kein 'xvfb-run'/Xvfb und kein DISPLAY gefunden — Godot kann ohne virtuellen Bildschirm keine echten Pixel rendern "
                 "(Installation: apt-get install xvfb)."
             )
+        if getattr(args, "godot_bin", None) and not Path(args.godot_bin).expanduser().exists():
+            problems.append(f"--godot-bin zeigt auf eine nicht vorhandene Datei: {args.godot_bin}")
         has_godot = bool(getattr(args, "godot_bin", None) and Path(args.godot_bin).expanduser().exists()) \
             or bool(os.environ.get("GODOT_BIN")) or bool(shutil.which("godot")) or bool(shutil.which("godot4"))
         if not has_godot:

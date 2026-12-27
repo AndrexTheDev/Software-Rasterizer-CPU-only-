@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Hilfsskript für GitHub Actions: macht die Testausgabe über die GitHub-API lesbar.
+Hilfsskript für GitHub Actions: macht Testergebnisse über die GitHub-API lesbar.
 
-Hintergrund: Die Sandbox eines KI-Agenten darf oft nur api.github.com/github.com erreichen —
-Roh-Logs und Artifacts liegen aber auf Azure-Blob-Storage und sind dann unlesbar.
-Deshalb wird die komplette Suite-Ausgabe als Check-Run-Annotation veröffentlicht
-(`gh api /repos/OWNER/REPO/check-runs/<job-id>/annotations`) und zusätzlich in die
-Step-Summary geschrieben.
+Roh-Logs/Artifacts von GitHub Actions liegen auf Azure-Blob-Storage — eine Agenten-Sandbox
+mit Netzwerk-Allowlist (nur github.com/api.github.com) kommt dort nicht heran. Check-Run-
+Annotationen sind dagegen über api.github.com lesbar:
 
-Nutzung in CI:
+    gh api /repos/OWNER/REPO/check-runs/<job-id>/annotations
+
+Aus dem Log werden kompakt veröffentlicht: Ergebniszeilen, alle [FAIL]-Zeilen, alle
+[SKIP]-Zeilen sowie (als zweite Annotation) der Log-Schluss als Kontext.
+
     CI_LOG=/tmp/ci-godot.log python tests/ci_annotate.py
 """
 
@@ -18,41 +20,48 @@ from __future__ import annotations
 import os
 import pathlib
 
-MAX_CHARS = 55_000
+# GitHub kürzt einzelne Annotationen (praktisch ~4000 Zeichen) -> bewusst klein halten.
+MAX_ANNOTATION = 3800
+
+
+def _emit(level: str, title: str, text: str) -> None:
+    escaped = text[:MAX_ANNOTATION].replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+    print(f"::{level} title={title}::{escaped}")
 
 
 def main() -> int:
     log_path = pathlib.Path(os.environ.get("CI_LOG", "/tmp/ci.log"))
     text = log_path.read_text(errors="replace") if log_path.is_file() else ""
+    lines = text.splitlines()
+
+    results = [ln.strip() for ln in lines if ln.startswith("ERGEBNIS:")]
+    fails = [ln.strip() for ln in lines if "[FAIL]" in ln or ln.strip().startswith(("FAIL:", "ERROR:"))]
+    skips = [ln.strip() for ln in lines if ln.strip().startswith("[SKIP]")]
+    groups = [ln.strip() for ln in lines if ln.strip().startswith("===")]
+    unittest_stats = [ln.strip() for ln in lines if ln.strip().startswith(("Ran ", "OK (", "OK", "FAILED (", "FAILED"))]
+    ok_count = sum(1 for ln in lines if "[OK]" in ln)
+
     if not text:
-        text = f"(kein Log unter {log_path} gefunden)"
+        _emit("error", "Testsuite-Ergebnis", f"KEIN LOG unter {log_path} — Testschritt lief nicht oder brach vorher ab.")
+        return 0
 
-    results = [ln.strip() for ln in text.splitlines() if ln.startswith("ERGEBNIS:")]
-    fails = [ln.strip() for ln in text.splitlines() if "[FAIL]" in ln]
-    skips = [ln.strip() for ln in text.splitlines() if ln.strip().startswith("[SKIP]")]
-    ok_count = sum(1 for ln in text.splitlines() if "[OK]" in ln)
+    summary = results[-1] if results else "KEIN 'ERGEBNIS:' im Log gefunden"
+    compact = [summary, f"[OK]-Zeilen: {ok_count} · [FAIL]-Zeilen: {len(fails)} · Log: {len(lines)} Zeilen", ""]
+    compact += ["--- GRUPPEN ---"] + groups
+    compact += ["", "--- FEHLER ---"] + (fails or ["keine"])
+    compact += ["", "--- ÜBERSPRUNGEN ---"] + (skips or ["keine"])
+    if unittest_stats:
+        compact += ["", "--- UNITTEST ---"] + unittest_stats
+    _emit("error" if fails or not results else "notice", "Testsuite-Ergebnis", "\n".join(compact))
 
-    head = text
-    if len(head) > MAX_CHARS:
-        keep = MAX_CHARS // 2
-        head = head[:keep] + "\n… (Mitte gekürzt) …\n" + text[-keep:]
-
-    level = "error" if (fails or not results) else "notice"
-    summary = results[-1] if results else "KEIN 'ERGEBNIS:' gefunden — Suite abgebrochen?"
-    msg = f"{summary} | [OK]-Zeilen: {ok_count} | [FAIL]-Zeilen: {len(fails)}\n\n--- VOLLSTÄNDIGE AUSGABE ---\n{head}"
-    escaped = msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
-    # GitHub begrenzt Annotationen auf 65535 Zeichen.
-    print(f"::{level} title=Testsuite-Ergebnis::{escaped[:65000]}")
+    tail = "\n".join(lines[-45:])
+    _emit("notice", "Testsuite-Log-Ende", tail)
 
     step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if step_summary:
         with open(step_summary, "a", encoding="utf-8") as f:
-            f.write(f"### {summary}\n\n")
-            if fails:
-                f.write("**Fehlgeschlagene Prüfungen:**\n\n```\n" + "\n".join(fails[:60]) + "\n```\n")
-            if skips:
-                f.write("**Übersprungen:**\n\n```\n" + "\n".join(skips[:30]) + "\n```\n")
-            f.write("\n<details><summary>Vollständige Ausgabe</summary>\n\n```\n" + head[-20000:] + "\n```\n</details>\n")
+            f.write("### " + summary + "\n\n```\n" + "\n".join(compact) + "\n```\n")
+            f.write("\n<details><summary>Log-Ende</summary>\n\n```\n" + tail + "\n```\n</details>\n")
     return 0
 
 
