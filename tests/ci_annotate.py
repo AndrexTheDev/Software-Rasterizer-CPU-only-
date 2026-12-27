@@ -52,6 +52,9 @@ def main() -> int:
     compact += ["", "--- ÜBERSPRUNGEN ---"] + (skips or ["keine"])
     if unittest_stats:
         compact += ["", "--- UNITTEST ---"] + unittest_stats
+    coverage = [ln.strip() for ln in lines if ln.strip().startswith("TOTAL")]
+    if coverage:
+        compact += ["", "--- COVERAGE (see_game.py) ---"] + coverage
     _emit("error" if fails or not results else "notice", "Testsuite-Ergebnis", "\n".join(compact))
 
     tail = "\n".join(lines[-45:])

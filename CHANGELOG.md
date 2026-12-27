@@ -3,6 +3,20 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.2] — 2026-12-27
+
+### Hinzugefügt
+- **`tests/fetch_godot_demo.py`**: lädt ein einzelnes offizielles Godot-Demo spärlich über die GitHub-API
+  (Blob-API statt `raw.githubusercontent`-Redirect, optionales Token, Größenlimit, `--dry-run`).
+  Damit läuft **Suite-Gruppe 12** in der CI gegen echte Fremdprojekte: `dodge_the_creeps` (2D),
+  `control_gallery` (UI) und `squash_the_creeps` (3D) — jeweils inkl. Beweis, dass das Original unverändert bleibt.
+- **Coverage-Bericht** im Lint-Job (Anzeige in der Check-Run-Annotation, bewusst ohne harte Schwelle).
+- **15 neue Kern-Tests** (97 → 112): Demo-Fetcher, Bild-Differenz, HTML-Escaping, Szenen-Label, isolierte Umgebung.
+
+### Geändert
+- Suite-Gruppe 12 hat jetzt eine Umgebungs-Vorprüfung: fehlt Xvfb/Godot oder das Demo, wird sie `[SKIP]`
+  mit Begründung gemeldet statt als Fehler.
+
 ## [1.4.1] — 2026-12-27
 
 ### Behoben

@@ -299,6 +299,14 @@ Game Sight v1.2.0 brachte sechs neue Befehle; v1.3.0 ergänzt zwei weitere (--dr
 
 Der Standard-Ausgabeordner ist jetzt `/home/user/game_sight_out` (persistent im Workspace, nicht im flüchtigen `/tmp`).
 
+## Neu in v1.4.2 — offizielle Godot-Demos + Coverage in der CI
+
+| Bereich | Was v1.4.2 bringt |
+|---|---|
+| **Echte Fremdprojekte in der CI** | Neues Werkzeug `tests/fetch_godot_demo.py` lädt ein **einzelnes offizielles Godot-Demo** spärlich über die GitHub-API (statt das mehrere hundert MB große Sammelrepo zu klonen): `python3 tests/fetch_godot_demo.py --demo 2d/dodge_the_creeps`. Die CI holt damit `dodge_the_creeps` (2D), `control_gallery` (UI) und `squash_the_creeps` (3D) und rendert sie live (Suite-Gruppe 12) — inkl. Beweis, dass das Original unverändert bleibt (SHA-256). Fällt der Download aus, wird die Gruppe ehrlich `[SKIP]` statt rot. |
+| **Coverage sichtbar** | Der Lint-Job fährt die Kern-Tests unter `coverage` und veröffentlicht die `TOTAL`-Zeile in der Check-Run-Annotation. Bewusst **ohne Schwelle**: die Engine-Pfade (Godot-/Browser-Sitzungen) decken die E2E-Gruppen ab, nicht die Unit-Tests — der Prozentwert der Unit-Tests allein wäre irreführend. |
+| **Tests** | 112 Kern-Tests (vorher 97): Demo-Fetcher (Dateiplan, Skip-Regeln, Größenlimit, Dry-Run, Fehlerpfad), Bild-Differenz (`sig_diff_pct`), HTML-Escaping, Szenen-Label, isolierte Umgebung. |
+
 ## Neu in v1.4.1 — Robustheit im Betrieb
 
 Kleine, aber praxisrelevante Nacharbeit (vollständige Historie: `CHANGELOG.md`):
@@ -371,7 +379,14 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 ```
 - Gruppe 8 (C#) braucht einmal .NET SDK und eine Mono-Godot-Build (wählt/baut Game Sight selbst, falls nicht per `--no-dotnet-install` verboten).
 - Einzelne Gruppen auswählen (schneller, CI-freundlich): `python3 tests/run_tests.py --groups 2,3,7` oder Aliase `core`, `godot`, `web`, `csharp`, `export`.
-- Zusätzliche Schnelltests ohne Engine: `python3 -m unittest discover -s tests -p "test_core.py" -v` (97 Tests, < 4 s)
+- **Offizielle Godot-Demos live testen (Gruppe 12)** — ohne das riesige Sammelrepo zu klonen:
+  ```bash
+  python3 tests/fetch_godot_demo.py --demo 2d/dodge_the_creeps            # ~2 MB, spärlich über die GitHub-API
+  python3 tests/fetch_godot_demo.py --demo gui/control_gallery --dry-run  # erst ansehen, dann laden
+  python3 tests/run_tests.py --groups 12 --godot-demos-dir /var/tmp/godot_demos
+  ```
+  Die Demo-Assets landen **nicht** im Repo (Code MIT, Assets teils CC-BY — siehe `THIRD_PARTY_NOTICES.md`).
+- Zusätzliche Schnelltests ohne Engine: `python3 -m unittest discover -s tests -p "test_core.py" -v` (112 Tests, < 4 s)
 - Läuft die Umgebung nicht (kein Xvfb/Browser/Netz für den Godot-Download), markiert die Suite die betroffenen Gruppen als **`[SKIP]` mit Begründung** statt als Fehler — der Exit-Code bleibt dann `0`. Auf dem CI-Runner laufen sie wirklich.
 - Härtetests auf einem echten Linux-Runner (kaputte/grenzwertige Projekte): `python3 tests/test_edge_godot.py -v` (braucht Xvfb) bzw. `python3 tests/test_edge_web.py -v` (braucht Playwright + Chromium).
 - Gruppe 10 exportiert ein reines Text-Fixture live zu einem Godot-HTML5-Web-Build und testet den Klick im Canvas. Dafür braucht sie offizielle Web-Export-Templates (`web_nothreads_release.zip`, ~10 MB — über `--web-templates-dir` oder Umgebungsvariable `GODOT_EXPORT_TEMPLATES_DIR` angeben; ohne diese Templates wird dieser Block sauber als `[SKIP]` markiert statt falsche Grün-Meldungen auszugeben).
@@ -382,8 +397,8 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff --select E9,F`, 97 `unittest`-Kern-Tests, Suite-Gruppen 1 + 1b (ohne Engine) |
-| `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
+| `lint-and-core` | `compileall`, `ruff --select E9,F`, 112 `unittest`-Kern-Tests (mit Coverage-Bericht), Suite-Gruppen 1 + 1b (ohne Engine) |
+| `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
 | `csharp-e2e` | Suite-Gruppe 8 (Mono-Godot + `dotnet build` auf der Kopie) |
 

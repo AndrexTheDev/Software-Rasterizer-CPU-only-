@@ -998,7 +998,11 @@ def main() -> int:
         for demo, extra in (("dodge_the_creeps", []), ("control_gallery", []), ("squash_the_creeps", [])):
             p = gd / demo
             if not p.exists():
-                print(f"  [SKIP] Demo {demo} nicht vorhanden unter {p}")
+                skip_check(f"Gruppe 12: Demo '{demo}'", f"nicht vorhanden unter {p} (mit tests/fetch_godot_demo.py holen)")
+                continue
+            _pf12 = preflight_skip(p)
+            if _pf12:
+                _skip_group(_pf12, f"Demo {demo}")
                 continue
             hb = fixture_snapshot_hash(p)
             ca = ["--project", str(p), "--out", str(OUT_BASE / f"demo_{demo}"), "--frames", "6,24", "--click-frame", "12", "--click-frames", "8,30", "--scene-limit", "2"] + (["--godot-bin", gbin] if gbin else [])

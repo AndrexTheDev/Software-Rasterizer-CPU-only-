@@ -1,7 +1,7 @@
 # QA-Bericht — Game Sight (`see_game.py`) „auf Herz und Nieren"
 
 **Datum:** 2026-12-27 · **Branch:** `arena/2010df00-software-rasterizer-cpu-only`
-**Geprüfte Anwendung:** `see_game.py` (Game Sight v1.4.1, 4.446 Zeilen Python) + Testsuite `tests/run_tests.py`
+**Geprüfte Anwendung:** `see_game.py` (Game Sight v1.4.2, 4.446 Zeilen Python) + Testsuite `tests/run_tests.py`
 **Status nach der Finalisierung:** alle 13 Fehler (F1–F14) und alle 9 Rest-Risiken (N1–N9) **behoben** (v1.4.0),
 zusätzlich **v1.4.1**: atomare Berichts-Dateien, Plattform-Hinweise (Windows/macOS), echtes `repo_templates/`+
 `examples/`, aufgeräumte Ablage, 97 Kern-Tests — Änderungsliste in `CHANGELOG.md`
@@ -22,7 +22,7 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 | Grüne Prüfungen in CI | – | ✅ **173 Prüfungen, 4/4 Jobs grün** (v1.4.1, Lauf 52179373660) |
 | Echte Defekte gefunden | – | **13 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
-| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **97** (v1.4.1) |
+| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **112** (v1.4.2) |
 
 ---
 
@@ -206,7 +206,7 @@ Nicht getestet (und daher nicht bewertet):
 2. **Echtes Godot-3-Spiel** — nur der Warnpfad mit einem künstlichen `config_version=3`-Projekt.
 3. **`forward_plus`/Vulkan** und **4K** — nur Rechenlogik (Auflösungsformel) geprüft, nicht gerendert.
 4. **Godot-Web-Export (Gruppe 10)** — Export-Templates (>1 GB) nicht verfügbar.
-5. **Offizielle Godot-Demos (Gruppe 12)** — nicht bereitgestellt.
+5. **Offizielle Godot-Demos (Gruppe 12)** — seit v1.4.2 in der CI für drei Demos live gerendert (2D/UI/3D, spärlich geladen); die übrigen Demos des Sammelrepos bleiben ungeprüft.
 6. **Windows/macOS** — alle Aussagen gelten für Linux.
 7. **Sehr große Spiele/Performance** — gemessene Laufzeiten hier: 6 Godot-Gruppen ~50 s auf dem Runner; keine Aussage über 3D-Kracher aus dem README („0,5 s pro Frame").
 8. **Concurrent-Nutzung** (zwei Instanzen gleichzeitig), **volle Festplatte**, **Speicherverbrauch über lange Läufe**.

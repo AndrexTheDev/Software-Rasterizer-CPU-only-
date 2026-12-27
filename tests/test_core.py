@@ -29,8 +29,10 @@ SCRIPT = REPO_ROOT / "see_game.py"
 if not SCRIPT.is_file():
     SCRIPT = TESTS_DIR / "see_game.py"
 sys.path.insert(0, str(SCRIPT.parent))
+sys.path.insert(0, str(TESTS_DIR))
 
 import see_game as sg  # noqa: E402
+import fetch_godot_demo as demo_fetch  # noqa: E402
 
 
 class TmpMixin:
@@ -904,6 +906,146 @@ class TestFrameAndSizeParsing(unittest.TestCase):
         self.assertEqual(sg._parse_wxh(" 800 X 600 "), (800, 600))
         self.assertIsNone(sg._parse_wxh("800*600"))
         self.assertIsNone(sg._parse_wxh("auto"))
+
+
+class _FakeGitHubAPI:
+    """Minimal-Attrappe der GitHub-API (kein Netz) für den Demo-Fetcher."""
+
+    def __init__(self, demo: str, files: dict):
+        # files: relpfad (ohne Demo-Präfix) -> bytes
+        self.demo = demo.strip("/")
+        self.files = dict(files)
+        self.requests = 0
+        self.blobs = {}
+
+    def get_json(self, url: str):
+        self.requests += 1
+        if "/git/blobs/" in url:
+            import base64
+            sha = url.rsplit("/", 1)[-1]
+            return {"content": base64.b64encode(self.blobs[sha]).decode(), "encoding": "base64"}
+        query = url.split("/contents/", 1)[1].split("?")[0].strip("/")
+        out, seen = [], set()
+        for rel, data in self.files.items():
+            full = f"{self.demo}/{rel}"
+            if not full.startswith(query + "/"):
+                continue
+            rest = full[len(query) + 1:]
+            if "/" in rest:
+                sub = rest.split("/")[0]
+                entry = {"name": sub, "type": "dir", "path": f"{query}/{sub}"}
+            else:
+                sha = f"sha_{abs(hash(full))}"
+                self.blobs[sha] = data
+                entry = {"name": rest, "type": "file", "path": full, "size": len(data),
+                         "sha": sha, "download_url": ""}
+            if entry["path"] in seen:
+                continue
+            seen.add(entry["path"])
+            out.append(entry)
+        return out
+
+    def get_blob(self, repo: str, sha: str) -> bytes:
+        self.requests += 1
+        return self.blobs[sha]
+
+
+class TestDemoFetcher(TmpMixin, unittest.TestCase):
+    """Sparsamer Download offizieller Godot-Demos (Gruppe 12) — Logik ohne Netz geprüft."""
+
+    def _api(self):
+        return _FakeGitHubAPI("2d/demo", {
+            "project.godot": b'config_version=5\n[application]\nconfig/name="Demo"\n',
+            "main.tscn": b"[gd_scene format=3]\n",
+            "art/sprite.png": b"\x89PNG\x00fake",
+            "main.gd.uid": b"uid://abc",
+            ".godot/imported/x.ctex": b"cache",
+        })
+
+    def test_plan_skips_uid_and_godot_cache(self):
+        plan = demo_fetch.collect_plan(self._api(), "godotengine/godot-demo-projects", "2d/demo", "master")
+        paths = [p["path"] for p in plan]
+        self.assertIn("2d/demo/project.godot", paths)
+        self.assertIn("2d/demo/art/sprite.png", paths)
+        self.assertFalse([p for p in paths if p.endswith(".uid")], paths)
+        self.assertFalse([p for p in paths if "/.godot/" in p], paths)
+
+    def test_rel_target_keeps_subfolders(self):
+        self.assertEqual(demo_fetch.rel_target("2d/demo", "2d/demo/art/sprite.png"), "art/sprite.png")
+        self.assertEqual(demo_fetch.rel_target("2d/demo", "2d/demo/project.godot"), "project.godot")
+        self.assertEqual(demo_fetch.rel_target("2d/demo", "fremd/pfad/x.gd"), "x.gd")
+
+    def test_fetch_writes_files_and_info(self):
+        dest = self.tmp / "demo"
+        report = demo_fetch.fetch_demo(self._api(), "2d/demo", dest)
+        self.assertEqual(report["files"], 3)
+        self.assertTrue((dest / "project.godot").is_file())
+        self.assertTrue((dest / "art" / "sprite.png").is_file())
+        info = (dest / "FETCH_INFO.txt").read_text(encoding="utf-8")
+        self.assertIn("godot-demo-projects", info)
+        self.assertIn("NICHT ins Game-Sight-Repo", info)
+        self.assertTrue(demo_fetch.has_godot_project(dest))
+
+    def test_dry_run_writes_nothing(self):
+        dest = self.tmp / "trocken"
+        report = demo_fetch.fetch_demo(self._api(), "2d/demo", dest, dry_run=True)
+        self.assertTrue(report["dry_run"])
+        self.assertFalse(dest.exists())
+
+    def test_size_limit_is_enforced(self):
+        with self.assertRaises(demo_fetch.FetchError):
+            demo_fetch.fetch_demo(self._api(), "2d/demo", self.tmp / "zu_gross", max_bytes=10)
+
+    def test_empty_demo_raises(self):
+        with self.assertRaises(demo_fetch.FetchError):
+            demo_fetch.fetch_demo(self._api(), "3d/gibtsnicht", self.tmp / "leer")
+
+    def test_cli_fails_cleanly_without_project(self):
+        # Demo ohne project.godot -> Exit-Code 2 und Warnung
+        api_files = {"readme.txt": b"nur text"}
+        with mock.patch.object(demo_fetch, "GitHubAPI", lambda *a, **k: _FakeGitHubAPI("2d/leer", api_files)):
+            rc = demo_fetch.main(["--demo", "2d/leer", "--dest", str(self.tmp / "leer_demo")])
+        self.assertEqual(rc, 2)
+
+
+class TestSmallPureHelpers(unittest.TestCase):
+    """Kleine Helfer, die direkt im Bericht/Log landen (fehleranfällig, aber billig zu prüfen)."""
+
+    def test_html_escape_covers_all_four_entities(self):
+        self.assertEqual(sg._html_esc('<a href="x">&</a>'), "&lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;")
+        self.assertEqual(sg._html_esc(None), "")
+
+    def test_sig_diff_pct_identical_is_zero(self):
+        sig = [10, 200, 30, 40]
+        self.assertEqual(sg.sig_diff_pct({"_sig": sig}, {"_sig": sig}), 0.0)
+
+    def test_sig_diff_pct_maximal_contrast_is_100(self):
+        self.assertEqual(sg.sig_diff_pct({"_sig": [0, 0]}, {"_sig": [255, 255]}), 100.0)
+
+    def test_sig_diff_pct_missing_or_mismatched_returns_none(self):
+        self.assertIsNone(sg.sig_diff_pct(None, {"_sig": [1, 2]}))
+        self.assertIsNone(sg.sig_diff_pct({"_sig": [1, 2]}, {"_sig": [1, 2, 3]}))
+
+    def test_short_scene_label_strips_res_and_extension(self):
+        self.assertEqual(sg.short_scene_label("res://levels/level_one.tscn"), "level_one")
+        self.assertEqual(sg.short_scene_label(""), "")
+        self.assertEqual(sg.short_scene_label("res://a/b/sehr_langer_name_hier.tscn", 8), "sehr_lan")
+
+    def test_resolve_godot_tag_without_network(self):
+        self.assertEqual(sg.resolve_godot_tag(None, "4.7.2-stable"), "4.7.2-stable")
+        self.assertEqual(sg.resolve_godot_tag(None, "4.7.2"), "4.7.2-stable")
+        # Unbekanntes Format wird unverändert durchgereicht (kein Netzaufruf):
+        self.assertEqual(sg.resolve_godot_tag(None, "custom-build"), "custom-build")
+
+    def test_make_isolated_env_redirects_home_and_keeps_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = sg.make_isolated_env(Path(tmp))
+            self.assertEqual(Path(env["HOME"]).parent, Path(tmp))
+            self.assertTrue(Path(env["HOME"]).is_dir())
+            self.assertIn("PATH", env)
+
+    def test_md_inline_safe_keeps_umlauts(self):
+        self.assertIn("Größe", sg.md_inline_safe("Größe `x`"))
 
 
 if __name__ == "__main__":
