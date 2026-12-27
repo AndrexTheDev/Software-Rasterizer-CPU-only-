@@ -17,7 +17,7 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
 | Grüne Prüfungen in CI | – | ✅ **113 Prüfungen, 4/4 Jobs grün** |
-| Echte Bugs gefunden | – | 13 (12 behoben, 1 dokumentiert) |
+| Echte Defekte gefunden | – | **13 — alle behoben** (+3 Härtungen, 9 offene Risiken dokumentiert) |
 
 ---
 
