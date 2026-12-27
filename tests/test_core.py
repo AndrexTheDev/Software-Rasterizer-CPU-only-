@@ -12,12 +12,15 @@ inklusive der Fehlerfälle, die in der großen Suite (tests/run_tests.py) nicht 
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
@@ -55,6 +58,12 @@ class TestZipSafety(TmpMixin, unittest.TestCase):
     def test_rejects_absolute_path(self):
         with self.assertRaises(ValueError):
             self._extract("abs", [("/tmp/game_sight_escape.txt", "x")])
+
+    def test_rejects_backslash_path(self):
+        """Regressionstest N3: Windows-Pfadtrenner dürfen den Tarversal-Schutz nicht umgehen."""
+        with self.assertRaises(ValueError) as ctx:
+            self._extract("backslash", [("..\\..\\evil.txt", "x")])
+        self.assertIn("Backslash", str(ctx.exception))
 
     def test_accepts_nested_path(self):
         dest = self._extract("nested", [("sub/ok.txt", "inhalt")])
@@ -146,6 +155,18 @@ class TestProjectGodotParsing(TmpMixin, unittest.TestCase):
     def test_csharp_feature_is_detected(self):
         info = self._parse('[application]\nconfig/features=PackedStringArray("4.7", "C#")\n')
         self.assertTrue(info["has_csharp"])
+
+    def test_multiline_features_array(self):
+        """Regressionstest N4: von Hand umbrochene PackedStringArray-Werte."""
+        info = self._parse(
+            '[application]\nconfig/name="Multi"\n'
+            'config/features=PackedStringArray("4.6",\n\t"C#",\n\t"GL Compatibility")\n\n'
+            '[display]\nwindow/size/viewport_width=640\n'
+        )
+        self.assertEqual(info["minor_version"], "4.6")
+        self.assertIn("GL Compatibility", info["features"])
+        self.assertTrue(info["has_csharp"], "C# in umbrochener Liste nicht erkannt")
+        self.assertEqual(info["vp_width"], 640)
 
     def test_empty_file_returns_defaults(self):
         info = self._parse("")
@@ -315,6 +336,17 @@ class TestTempCleanup(TmpMixin, unittest.TestCase):
             leftovers = sorted(p.name for p in work.glob("run_*"))
             self.assertEqual(leftovers, [], f"{extra} hinterlässt Lauf-Ordner: {leftovers}")
 
+    def test_failed_dry_run_leaves_no_run_dir(self):
+        """Regression: der Fehlerpfad in --dry-run kehrte vor dem Aufräumen zurück."""
+        work = self.tmp / "work3"
+        missing = self.tmp / "gibt_es_nicht"
+        r = subprocess.run([sys.executable, str(SCRIPT), "--project", str(missing), "--dry-run",
+                            "--work-dir", str(work)],
+                           capture_output=True, text=True, timeout=180, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(sorted(p.name for p in work.glob("run_*")), [],
+                         "Fehlgeschlagener --dry-run hinterlässt einen Lauf-Ordner")
+
     def test_keep_work_keeps_run_dir(self):
         proj = self._proj()
         work = self.tmp / "work2"
@@ -364,6 +396,266 @@ class TestCliContract(unittest.TestCase):
         r = self._run("--project", ".", "--list-projects")
         self.assertEqual(r.returncode, 0)
         self.assertNotIn("/var/tmp/game_sight_work/run_", r.stdout.split("(in der isolierten Arbeitskopie")[0])
+
+
+# ============================================================================
+# Regressionstests für die in v1.4.0 geschlossenen Rest-Risiken (N1–N9 aus TESTBERICHT_QA.md)
+# ============================================================================
+
+
+class TestChecksumVerification(TmpMixin, unittest.TestCase):
+    """N1: Godot-Download wird gegen die offizielle SHA-512-Liste geprüft."""
+
+    def _make_zip(self, name: str = "Godot_v4.7.2-stable_linux.x86_64.zip") -> Path:
+        zp = self.tmp / name
+        with zipfile.ZipFile(zp, "w") as zf:
+            zf.writestr("Godot_v4.7.2-stable_linux.x86_64", b"#!fake")
+        return zp
+
+    def test_matching_checksum_is_verified(self):
+        zp = self._make_zip()
+        digest = sg.sha512_of(zp)
+        self.assertEqual(len(digest), 128)
+        self.assertEqual(sg.verify_download_checksum(zp, {zp.name: digest}), f"verified:{digest}")
+        self.assertTrue(zp.is_file())
+
+    def test_checksum_is_case_insensitive_and_keeps_file(self):
+        zp = self._make_zip()
+        digest = sg.sha512_of(zp)
+        self.assertTrue(sg.verify_download_checksum(zp, {zp.name: digest.upper()}).startswith("verified:"))
+        self.assertTrue(zp.is_file())
+
+    def test_wrong_checksum_deletes_download(self):
+        zp = self._make_zip()
+        bogus = "0" * 128
+        with self.assertRaises(RuntimeError) as ctx:
+            sg.verify_download_checksum(zp, {zp.name: bogus})
+        self.assertIn("Prüfsummen-Fehler", str(ctx.exception))
+        self.assertFalse(zp.exists(), "Manipulierter/defekter Download muss gelöscht werden")
+
+    def test_missing_entry_is_unverified_but_kept(self):
+        zp = self._make_zip()
+        result = sg.verify_download_checksum(zp, {"anderes.zip": "a" * 128})
+        self.assertTrue(result.startswith("unverified:"), result)
+        self.assertTrue(zp.is_file())
+
+    def test_sums_file_parsing(self):
+        """SHA512-SUMS.txt der Godot-Releases: 128 Hex-Zeichen, Leerzeichen, Dateiname."""
+        zp = self._make_zip()
+        digest = sg.sha512_of(zp)
+        body = f"{digest}  {zp.name}\n{'b' * 128} *Godot_v4.7.2-stable_win64.exe.zip\nkaputte Zeile\n"
+
+        def fake_download(url: str, dest: Path, timeout_s: float = 180) -> None:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(body, encoding="utf-8")
+
+        with mock.patch.object(sg, "download_file", side_effect=fake_download):
+            sums = sg.fetch_release_sums("godot-4.7.2-stable", self.tmp / "cache")
+        self.assertEqual(sums.get(zp.name), digest)
+        self.assertEqual(sums.get("Godot_v4.7.2-stable_win64.exe.zip"), "b" * 128)
+        self.assertNotIn("kaputte", sums)
+        self.assertFalse((self.tmp / "cache").with_suffix(".sums.txt").exists())
+
+    def test_download_failure_yields_empty_list(self):
+        def boom(*a, **k):
+            raise RuntimeError("kein Netz")
+
+        with mock.patch.object(sg, "download_file", side_effect=boom):
+            self.assertEqual(sg.fetch_release_sums("godot-4.7.2-stable", self.tmp / "cache2"), {})
+
+
+class TestGitTokenNotInArgv(TmpMixin, unittest.TestCase):
+    """N2: Das GitHub-Token darf nicht in der Kommandozeile stehen (ps-Sichtbarkeit)."""
+
+    def test_token_only_in_environment(self):
+        captured = {}
+
+        def fake_run_proc(cmd, **kwargs):
+            captured["cmd"] = list(cmd)
+            captured["env"] = dict(kwargs.get("env") or {})
+            captured["kwargs"] = kwargs
+            return 1, "", "simulierter Fehler", False
+
+        args = sg.build_arg_parser().parse_args(["--repo", "owner/repo"])
+        token = "ghp_unit_test_token_1234567890"
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": token}), \
+             mock.patch.object(sg, "run_proc", side_effect=fake_run_proc):
+            with self.assertRaises(RuntimeError):
+                sg.prepare_source(args, self.tmp / "run", self.tmp / "out")
+        self.assertTrue(captured, "run_proc wurde nicht aufgerufen")
+        self.assertNotIn(token, " ".join(captured["cmd"]), "Token steht in argv!")
+        self.assertEqual(captured["env"].get("GIT_CONFIG_KEY_0"), "http.https://github.com/.extraheader")
+        self.assertIn(token, captured["env"].get("GIT_CONFIG_VALUE_0", ""))
+        self.assertEqual(captured["kwargs"].get("redact"), token, "Token muss in Logs redigiert werden")
+
+    def test_no_token_flag_keeps_env_clean(self):
+        captured = {}
+
+        def fake_run_proc(cmd, **kwargs):
+            captured["env"] = dict(kwargs.get("env") or {})
+            captured["kwargs"] = kwargs
+            return 1, "", "simulierter Fehler", False
+
+        args = sg.build_arg_parser().parse_args(["--repo", "owner/repo", "--no-token"])
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "ghp_should_not_be_used"}), \
+             mock.patch.object(sg, "run_proc", side_effect=fake_run_proc):
+            with self.assertRaises(RuntimeError):
+                sg.prepare_source(args, self.tmp / "run", self.tmp / "out")
+        self.assertNotIn("GIT_CONFIG_VALUE_0", captured["env"])
+        self.assertIsNone(captured["kwargs"].get("redact"))
+
+
+class TestMarkdownSafety(unittest.TestCase):
+    """N5: Fehlertexte dürfen den Markdown-Notfallbericht nicht zerlegen."""
+
+    def test_backticks_and_newlines_are_neutralised(self):
+        out = sg.md_inline_safe("Boom `code` hier\nZeile 2")
+        self.assertNotIn("`", out)
+        self.assertNotIn("\n", out)
+        self.assertIn("Zeile 2", out)
+
+    def test_length_is_capped(self):
+        self.assertLessEqual(len(sg.md_inline_safe("x" * 5000)), 600)
+
+
+class TestArgSanitization(TmpMixin, unittest.TestCase):
+    """N7: Ungültige CLI-Werte werden korrigiert UND gemeldet statt still ignoriert."""
+
+    def _sanitize(self, argv):
+        args = sg.build_arg_parser().parse_args(argv)
+        return args, sg.sanitize_args(args)
+
+    def test_valid_values_produce_no_warnings(self):
+        args, warns = self._sanitize(["--frames", "8,40", "--click-frames", "10,50",
+                                      "--main-timeout", "20", "--resolution", "1280x720",
+                                      "--web-size", "1100x850"])
+        self.assertEqual(warns, [])
+        self.assertEqual(args.frames, "8,40")
+        self.assertEqual(args.resolution, "1280x720")
+
+    def test_garbage_frames_fall_back_with_warning(self):
+        args, warns = self._sanitize(["--frames", "abc"])
+        self.assertEqual(args.frames, "8,40")
+        self.assertTrue(any("--frames" in w for w in warns), warns)
+
+    def test_partially_invalid_frames_keep_valid_ones(self):
+        args, warns = self._sanitize(["--frames", "abc,4"])
+        self.assertEqual(args.frames, "4")
+        self.assertTrue(any("--frames" in w for w in warns), warns)
+
+    def test_negative_timeouts_are_lifted_to_minimum(self):
+        args, warns = self._sanitize(["--main-timeout", "-5", "--web-boot-timeout", "0"])
+        self.assertEqual(args.main_timeout, 3)
+        self.assertEqual(args.web_boot_timeout, 1)
+        self.assertEqual(len([w for w in warns if "timeout" in w.lower()]), 2, warns)
+
+    def test_invalid_resolution_and_web_size_fall_back(self):
+        args, warns = self._sanitize(["--resolution", "riesig", "--web-size", "800*600"])
+        self.assertEqual(args.resolution, "auto")
+        self.assertEqual(args.web_size, "1100x850")
+        self.assertTrue(any("--resolution" in w for w in warns))
+        self.assertTrue(any("--web-size" in w for w in warns))
+
+    def test_zero_resolution_is_raised_to_minimum(self):
+        args, warns = self._sanitize(["--resolution", "0x0"])
+        self.assertEqual(args.resolution, "160x120")
+        self.assertTrue(any("zu klein" in w for w in warns))
+
+    def test_per_scene_ms_is_capped_by_scene_timeout(self):
+        args, warns = self._sanitize(["--scene-timeout", "10", "--per-scene-ms", "60000"])
+        self.assertLessEqual(args.per_scene_ms, 10 * 1000)
+        self.assertTrue(any("per-scene-ms" in w for w in warns))
+
+    def test_cli_reports_parameter_hints(self):
+        r = subprocess.run([sys.executable, str(SCRIPT), "--project", str(self.tmp), "--dry-run",
+                            "--frames", "abc", "--no-home-search"],
+                           capture_output=True, text=True, timeout=180)
+        self.assertIn("Parameter-Hinweis", r.stdout + r.stderr)
+        self.assertIn("--frames", r.stdout + r.stderr)
+
+
+class TestSymlinkLoops(TmpMixin, unittest.TestCase):
+    """N6: Symlink-Schleifen führen zu einer klaren Meldung statt zu einem Kopier-Hänger."""
+
+    def _project(self) -> Path:
+        p = self.tmp / "proj"
+        p.mkdir()
+        (p / "project.godot").write_text("[application]\nconfig/name=\"Loop\"\n", encoding="utf-8")
+        return p
+
+    def test_self_referencing_symlink_is_detected(self):
+        p = self._project()
+        os.symlink(p, p / "self")
+        loops = sg.find_symlink_loops(p)
+        self.assertTrue(loops, "Schleife nicht erkannt")
+        self.assertIn("self", loops[0])
+
+    def test_copy_refuses_instead_of_hanging(self):
+        p = self._project()
+        os.symlink(p, p / "self")
+        with self.assertRaises(RuntimeError) as ctx:
+            sg.copy_project_to(p, self.tmp / "copy")
+        self.assertIn("Symlink", str(ctx.exception))
+
+    def test_normal_project_has_no_loops_and_copies(self):
+        p = self._project()
+        (p / "assets").mkdir()
+        (p / "assets" / "note.txt").write_text("ok", encoding="utf-8")
+        self.assertEqual(sg.find_symlink_loops(p), [])
+        dest = self.tmp / "copy_ok"
+        sg.copy_project_to(p, dest)
+        self.assertTrue((dest / "project.godot").is_file())
+        self.assertTrue((dest / "assets" / "note.txt").is_file())
+
+
+class TestDryRunPreparation(TmpMixin, unittest.TestCase):
+    """N9: --dry-run prüft die Startbarkeit, ohne das Projekt teuer zu kopieren."""
+
+    def _project(self) -> Path:
+        p = self.tmp / "game"
+        p.mkdir()
+        (p / "project.godot").write_text("[application]\nconfig/name=\"Dry\"\n", encoding="utf-8")
+        return p
+
+    def test_copy_is_skipped_in_dry_run(self):
+        p = self._project()
+        args = sg.build_arg_parser().parse_args(["--project", str(p)])
+        iso, info = sg.prepare_source(args, self.tmp / "run", self.tmp / "out", copy_source=False)
+        self.assertEqual(Path(iso), p)
+        self.assertTrue(info.get("copy_skipped"))
+        self.assertFalse((self.tmp / "run" / "isolated_copy").exists())
+
+    def test_full_run_still_copies(self):
+        p = self._project()
+        args = sg.build_arg_parser().parse_args(["--project", str(p)])
+        iso, info = sg.prepare_source(args, self.tmp / "run2", self.tmp / "out")
+        self.assertNotEqual(Path(iso), p)
+        self.assertTrue((Path(iso) / "project.godot").is_file())
+        self.assertNotIn("copy_skipped", info)
+
+
+class TestStaleRunDirs(TmpMixin, unittest.TestCase):
+    """Rest-Ordner harter Abbrüche werden aufgeräumt, laufende/frische bleiben."""
+
+    def test_only_old_empty_run_dirs_are_removed(self):
+        work = self.tmp / "work"
+        work.mkdir()
+        old_empty = work / "run_old_empty"
+        fresh_empty = work / "run_fresh_empty"
+        old_full = work / "run_old_full"
+        other = work / "godot_cache"
+        for d in (old_empty, fresh_empty, old_full, other):
+            d.mkdir()
+        (old_full / "log.txt").write_text("x", encoding="utf-8")
+        two_days_ago = time.time() - 48 * 3600
+        for d in (old_empty, old_full):
+            os.utime(d, (two_days_ago, two_days_ago))
+        removed = sg.prune_stale_run_dirs(work)
+        self.assertEqual(removed, ["run_old_empty"])
+        self.assertFalse(old_empty.exists())
+        self.assertTrue(fresh_empty.exists())
+        self.assertTrue(old_full.exists())
+        self.assertTrue(other.exists())
 
 
 if __name__ == "__main__":

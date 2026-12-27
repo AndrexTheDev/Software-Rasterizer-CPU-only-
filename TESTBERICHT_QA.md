@@ -1,7 +1,8 @@
 # QA-Bericht — Game Sight (`see_game.py`) „auf Herz und Nieren"
 
 **Datum:** 2026-12-27 · **Branch:** `arena/2010df00-software-rasterizer-cpu-only`
-**Geprüfte Anwendung:** `see_game.py` (Game Sight v1.3.0, 3.890 Zeilen Python) + Testsuite `tests/run_tests.py`
+**Geprüfte Anwendung:** `see_game.py` (Game Sight v1.4.0, 4.366 Zeilen Python) + Testsuite `tests/run_tests.py`
+**Status nach der Finalisierung:** alle 13 Fehler (F1–F14) **und** alle 9 Rest-Risiken (N1–N9) **behoben** — Details in Abschnitt 4
 **Getestet auf:** Arena-Sandbox (Dateisystem/CLI/Netz) **und** echter GitHub-Actions-Runner (Xvfb + Mesa llvmpipe + Godot 4.7.2 + Chromium/SwiftShader + .NET 8)
 
 ---
@@ -17,7 +18,8 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
 | Grüne Prüfungen in CI | – | ✅ **113 Prüfungen, 4/4 Jobs grün** |
-| Echte Defekte gefunden | – | **13 — alle behoben** (+3 Härtungen, 9 offene Risiken dokumentiert) |
+| Echte Defekte gefunden | – | **13 — alle behoben** (+3 Härtungen) |
+| Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
 
 ---
 
@@ -123,19 +125,32 @@ Eingecheckter Bytecode `run_tests.cpython-313.pyc` (Python 3.13, Repo läuft auf
 
 ---
 
-## 4. Befunde — offen (bewusst nicht „mal eben" geändert)
+## 4. Rest-Risiken — **alle in v1.4.0 geschlossen**
 
-| # | Befund | Risiko | Empfehlung |
+Die ursprünglich bewusst offen gelassenen Punkte wurden im zweiten Schritt systematisch behoben — jeweils mit Regressionstest in `tests/test_core.py` (Kern-Suite jetzt **67 Tests**) bzw. in `tests/run_tests.py` (Gruppe 1b).
+
+| # | Befund (ursprünglich) | Maßnahme in v1.4.0 | Regressionstest |
 |---|---|---|---|
-| N1 | Godot-Binary wird ohne Prüfsumme von GitHub geladen und ausgeführt | Supply-Chain | SHA-256 gegen offizielle Veröffentlichung prüfen, Hash im Code pinnen |
-| N2 | Token für private Repos via `git -c http.extraheader=…` → im Argument sichtbar (`ps`) | niedrig (lokal) | `GIT_ASKPASS`/Credential-Helper oder `GIT_CONFIG_*`-Env statt argv |
-| N3 | Zip-Traversal-Schutz ignoriert Backslash-Pfade (`..\..\x`) | niedrig unter Linux, relevant unter Windows | Backslashes normalisieren und ebenfalls verwerfen |
-| N4 | Mehrzeilige `config/features=PackedStringArray(...)` werden nicht geparst | niedrig | Mini-Parser mit Klammer-Fortsetzung |
-| N5 | Notfallbericht bettet Fehlertext unescaped in Markdown-Codeblöcke | kosmetisch | Backticks/Zeilenumbrüche escapen |
-| N6 | Symlink-Schleife im Projekt → `copytree` bricht mit riesigem Fehlertext ab (kein Hang) | niedrig | Vorab-Check bzw. `ignore_dangling_symlinks` + lesbare Meldung |
-| N7 | `--frames`/`--click-frame`/`--web-size` werden ohne Warnung still ignoriert, wenn unsinnig | niedrig | Validierung mit Hinweis beim Start |
-| N8 | Auto-Suche durchläuft immer auch `/home/user` | niedrig | optional per Flag abschaltbar |
-| N9 | Bei sehr großen Repos wird für `--dry-run` die komplette Kopie angelegt | mittel | Kopie im Dry-Run auf Metadaten-Bedarf reduzieren |
+| N1 | Godot-Binary wurde ohne Prüfsumme von GitHub geladen und ausgeführt | `fetch_release_sums()` lädt die offizielle `SHA512-SUMS.txt` der jeweiligen Release, `verify_download_checksum()` prüft den Download; bei Abweichung wird die Datei **gelöscht** und der Lauf bricht mit klarer Meldung ab. Status landet im Bericht („(SHA-512 verifiziert)“, sonst `unverified:<grund>`) und in `bin_dir/.verified_sha512.json`. | `TestChecksumVerification` (5 Tests: passt, Groß-/Kleinschreibung, Fehlmatch löscht Datei, fehlender Eintrag = unverified, Parser der SUMS-Datei) |
+| N2 | Token für private Repos im `git`-Argument sichtbar (`ps`) | Token geht ausschließlich über `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0` an genau diesen git-Prozess; `redact` bleibt aktiv, `--no-token` unverändert | `TestGitTokenNotInArgv` (Token nicht in argv, aber in env; `--no-token` setzt keine Header) |
+| N3 | Zip-Traversal-Schutz ignorierte Backslash-Pfade | `safe_extract_zip()` weist jeden Eintrag mit `\` ab, **bevor** Pfade aufgelöst werden | `TestZipSafety.test_rejects_backslash_path` |
+| N4 | Mehrzeilige `config/features=PackedStringArray(...)` wurden nicht geparst | Zeilen-Zusammenführung mit Klammer-Bilanz vor dem Parsen | `TestProjectGodotParsing.test_multiline_features_array` |
+| N5 | Notfallbericht bettete Fehlertext unescaped in Markdown | `md_inline_safe()` entschärft Backticks/Zeilenumbrüche und begrenzt die Länge | `TestMarkdownSafety` (2 Tests) |
+| N6 | Symlink-Schleife → riesiger `copytree`-Fehlertext | `find_symlink_loops()` prüft vorab (max. 3 Beispiele) und bricht mit lesbarer Meldung ab; normale Symlinks werden weiter kopiert | `TestSymlinkLoops` (3 Tests) |
+| N7 | Unsinnige `--frames`/`--click-frame`/`--web-size`/Timeouts wurden still ignoriert | `sanitize_args()` korrigiert und meldet **jedes** Problem als `Parameter-Hinweis: …` (bei `--json-summary` auf stderr, damit stdout valides JSON bleibt) | `TestArgSanitization` (8 Tests) + Suite-Prüfung in Gruppe 1b |
+| N8 | Auto-Suche durchlief immer auch `/home/user` | neuer Schalter `--no-home-search` (dokumentiert in `--help` und README) | `TestArgSanitization`/Gruppe 1b (`--help` + Lauf) |
+| N9 | `--dry-run` legte für große Repos die komplette Projektkopie an | `prepare_source(..., copy_source=False)` arbeitet im Dry-Run direkt auf dem Original (`"copy_skipped": true` im JSON); `--repo`/`--zip` werden weiterhin aufgelöst | `TestDryRunPreparation` (2 Tests) |
+
+**Zusätzlich in v1.4.0 (aus dem Code-Review, ohne eigenes N-Ticket):**
+
+- **Rest-Ordner**: `prune_stale_run_dirs()` entfernt leere `run_*`-Ordner (älter als 24 h) hart abgebrochener Läufe beim Start — fremde/laufende Ordner bleiben unberührt (`TestStaleRunDirs`).
+- **`--check`** prüft jetzt zusätzlich einen **echten Schreibtest** im Arbeitsverzeichnis, warnt unter 3 GB freiem Platz und listet gecachte Godot-Binaries inkl. Verifikationsstatus.
+- **Prüfsummen-Vergleich case-insensitiv** (beim Testschreiben aufgefallen: Großbuchstaben in einer Handkopie der SUMS-Datei hätten einen Fehlalarm ausgelöst).
+- **Testsuite meldet Umgebungs-Lücken als `[SKIP]`**: fehlt Xvfb/Browser/Netz, werden die betroffenen Gruppen mit Begründung übersprungen (Exit-Code bleibt 0), statt einen lokalen Fehlschlag vorzutäuschen. Auf dem CI-Runner laufen sie weiterhin vollständig.
+
+### Restrisiko, das bewusst bleibt
+
+Die `SHA512-SUMS.txt` selbst wird über HTTPS aus derselben Release geladen — sie schützt gegen beschädigte/untergeschobene Einzeldateien und Übertragungsfehler, ist aber **kein kryptografischer Anker** gegen eine vollständig kompromittierte GitHub-Release. Ein hartkodierter Hash pro Version würde das verschärfen, müsste aber bei jeder neuen Godot-Version gepflegt werden.
 
 ---
 
@@ -202,7 +217,7 @@ b50ca35 CI: Suite-Ausgabe als Annotation veröffentlichen (tests/ci_annotate.py)
 ## 9. Selbst nachprüfen (3 Befehle)
 
 ```bash
-python3 -m unittest discover -s tests -p "test_core.py" -v   # 40 Kern-Tests, keine Engine nötig
+python3 -m unittest discover -s tests -p "test_core.py" -v   # 67 Kern-Tests, keine Engine nötig
 python3 see_game.py --check                                  # Umgebungs-Health-Check
 gh run list --workflow=ci.yml --limit 3                      # letzte CI-Läufe
 gh api /repos/AndrexTheDev/Software-Rasterizer-CPU-only-/check-runs/<job-id>/annotations --jq '.[].message'
