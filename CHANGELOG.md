@@ -17,6 +17,15 @@ bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https:
 - **Doku-Realität**: `README.md` verwies auf `repo_templates/` und `examples/` — beide Ordner existieren jetzt
   wirklich (Vorlagen bzw. Beispielbilder/Offline-Galerie liegen dort, nicht mehr lose im Repo-Root).
 
+### Aufgeräumt / verschoben
+- `AGENTS_SNIPPET.md`, `PROMPT_FUER_CHAT.txt`, `PROMPT_REPO_SESSION.txt`, `gitignore_snippet.txt` → `repo_templates/`
+  (dort, wo README und Einbau-Anleitung sie immer schon versprochen haben).
+- `01_…jpg`, `02_…jpg`, `03_…jpg`, `beispiel_galerie_fuer_menschen.html` → `examples/`.
+- `LICENSE.txt` im Root war eine Fixture-Lizenz-Notiz am falschen Ort → `tests/fixtures/HERKUNFT.txt`.
+- Alter `test_results.txt` (v1.3.0, Pfade außerhalb des Repos) → `tests/test_results_historie_v1.3.0.txt`;
+  `tests/test_results.txt` ist jetzt ein frisches, ehrliches Protokoll (inkl. `[SKIP]`-Gründen).
+- `.gitignore`: `.ruff_cache/` ergänzt.
+
 ### Hinzugefügt
 - `CHANGELOG.md` (diese Datei), `repo_templates/README.txt` (Reihenfolge/Anleitung der Vorlagen).
 - **20 neue Kern-Tests** (67 → 83), u. a. Bericht/JSON/Galerie ohne Engine, atomare Schreibvorgänge,

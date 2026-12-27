@@ -1,0 +1,58 @@
+# Game-Sight-Testsuite — Protokoll eines lokalen Laufs (Agenten-Sandbox, 2026-12-27)
+# Umgebung: Python 3.11, KEIN Xvfb/Godot-Binary, KEIN Chromium/Playwright, kein Netz zu release-assets.
+# -> Engine-Gruppen werden darum korrekt als [SKIP] mit Begründung gemeldet (kein Fehler, Exit-Code 0).
+# Vollständige Läufe mit echter Engine/Browser: GitHub Actions, z. B. Lauf 52178656491 (4/4 Jobs grün).
+# Erzeugen mit: python3 tests/run_tests.py --skip-external | tee tests/test_results.txt
+
+Game Sight Test-Suite — Skript: /home/user/Software-Rasterizer-CPU-only-/see_game.py
+Lokal genutztes Godot-Binary für Tempo: Automatik (Game Sight lädt selbst passende Version)
+Temporäre Testbilder landen in: /var/tmp/game_sight_test_out (auf Festplatte)
+
+=== GRUPPE 1: Unit-Tests ===
+  [OK] Autoload-Injektion hängt an bestehende [autoload]-Sektion an, doppelt nie (MusicPlayer bleibt erhalten)
+  [OK] Autoload-Injektion legt sauber eine neue [autoload]-Sektion an, wenn keine existiert
+  [OK] Log-Parser ordnet SCRIPT ERROR + Zeile (res://...gd:42) der richtigen Szene zu und filtert Exit-Rauschen aus Fehlern
+  [OK] Auflösungs-Automatik behält Seitenverhältnis (480x720 bleibt Portrait, 4K wird proportional verkleinert)
+  [OK] Zip-Slip-Schutz verweigert ZIPs mit '../../'-Pfaden
+  [OK] Szenen-Stichprobe priorisiert Level/Menüs vor einzelnen Objekt-Prefabs (player, bullet)
+  [SKIP] Godot-Sheet-Fallback ohne lokales Binary (kein --godot-bin und kein Cache gefunden)
+
+=== GRUPPE 1b: CLI-Befehle --dry-run/--json-check/--version (erwartete Version 1.4.1) ===
+  [OK] v1.4.1: --version gibt die Version 1.4.1 aus
+  [OK] v1.4.1: --check --json-check liefert Machine-Readable JSON (all_ok + components mit name/ok/info)
+  [OK] v1.4.1: --dry-run an Godot-Fixture → sauberes JSON (dry-run/engine godot), KEINE Screenshots [Umgebungsprobleme akzeptiert]
+  [OK] v1.4.1: --dry-run an Web-Fixture → sauberes JSON, Engine web erkannt [Umgebungsprobleme akzeptiert]
+  [OK] v1.4.1: --dry-run bei fehlendem Pfad schlägt sauber mit Fehler fehl (rc != 0)
+  [OK] v1.4.1: ungültige Parameter (--frames abc, --web-size quatsch, --main-timeout -1) werden sichtbar korrigiert
+  [OK] v1.4.1: --no-home-search ist in --help dokumentiert und läuft ohne Fehler
+  [OK] v1.4.1: --check prüft zusätzlich Schreibrechte im work-dir, den Godot-Cache und die Plattform
+  [SKIP] v1.4.1: Bundle-see_game.py in GAME_SIGHT_CHAT.md == Quelldatei (SHA-256 identisch) -> GAME_SIGHT_CHAT.md liegt nicht im Repo
+  [SKIP] Gruppe godot_menu_game: Lauf übersprungen (Umgebung) -> Kein 'xvfb-run'/Xvfb und kein DISPLAY gefunden — Godot kann ohne virtuellen Bildschirm keine echten Pixel rendern (Installation: apt-get install xvfb).
+  [SKIP] Gruppe godot_broken: Lauf übersprungen (Umgebung) -> Kein 'xvfb-run'/Xvfb und kein DISPLAY gefunden — Godot kann ohne virtuellen Bildschirm keine echten Pixel rendern (Installation: apt-get install xvfb).
+  [SKIP] Gruppe godot_hang: Lauf übersprungen (Umgebung) -> Kein 'xvfb-run'/Xvfb und kein DISPLAY gefunden — Godot kann ohne virtuellen Bildschirm keine echten Pixel rendern (Installation: apt-get install xvfb).
+  [SKIP] Gruppe web_pixel_pilot: Lauf übersprungen (Umgebung) -> Kein Browser verfügbar (Python-Paket 'playwright' fehlt UND kein Chromium/Chrome-Binary) — der Web-Modus kann so keine Screenshots erzeugen.
+  [SKIP] Gruppe godot_menu_game: Lauf übersprungen (Umgebung) -> Kein 'xvfb-run'/Xvfb und kein DISPLAY gefunden — Godot kann ohne virtuellen Bildschirm keine echten Pixel rendern (Installation: apt-get install xvfb).
+  [SKIP] Gruppe godot_touch_menu_game: Lauf übersprungen (Umgebung) -> Kein 'xvfb-run'/Xvfb und kein DISPLAY gefunden — Godot kann ohne virtuellen Bildschirm keine echten Pixel rendern (Installation: apt-get install xvfb).
+  [SKIP] Gruppe godot_csharp_game: Lauf übersprungen (Umgebung) -> Kein 'xvfb-run'/Xvfb und kein DISPLAY gefunden — Godot kann ohne virtuellen Bildschirm keine echten Pixel rendern (Installation: apt-get install xvfb).
+  [SKIP] Gruppe godot_menu_game: Lauf übersprungen (Umgebung) -> Kein 'xvfb-run'/Xvfb und kein DISPLAY gefunden — Godot kann ohne virtuellen Bildschirm keine echten Pixel rendern (Installation: apt-get install xvfb).
+
+=== GRUPPE 10: Godot-HTML5-Web-Export live aus Text-Fixture bauen und im Browser starten ===
+  [SKIP] Keine offiziellen Godot Web-Export-Templates gefunden (web_nothreads_release.zip / web_release.zip).
+         Hinweis: Diese ~20 MB Templates liegen bewusst NICHT im Repo (komplettes offizielles Template-Paket ist >1,2 GB).
+         Mit --web-templates-dir <ordner> oder Env GODOT_EXPORT_TEMPLATES_DIR kann dieser Live-Test jederzeit mitlaufen.
+
+[SKIP] Externe GitHub-Netzwerk-Tests (--skip-external)
+
+======================================================================
+ERGEBNIS: 14/14 Prüfungen OK (1.7s Gesamtdauer), 9 übersprungen
+Übersprungen (keine Fehler):
+  - v1.4.1: Bundle-see_game.py in GAME_SIGHT_CHAT.md == Quelldatei (SHA-256 identisch)
+  - Gruppe godot_menu_game: Lauf übersprungen (Umgebung)
+  - Gruppe godot_broken: Lauf übersprungen (Umgebung)
+  - Gruppe godot_hang: Lauf übersprungen (Umgebung)
+  - Gruppe web_pixel_pilot: Lauf übersprungen (Umgebung)
+  - Gruppe godot_menu_game: Lauf übersprungen (Umgebung)
+  - Gruppe godot_touch_menu_game: Lauf übersprungen (Umgebung)
+  - Gruppe godot_csharp_game: Lauf übersprungen (Umgebung)
+  - Gruppe godot_menu_game: Lauf übersprungen (Umgebung)
+======================================================================

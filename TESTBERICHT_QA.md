@@ -19,7 +19,7 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 |---|---|---|
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
-| Grüne Prüfungen in CI | – | ✅ **143 Prüfungen, 4/4 Jobs grün** (Lauf 52176601474) |
+| Grüne Prüfungen in CI | – | ✅ **159 Prüfungen, 4/4 Jobs grün** (v1.4.1, Lauf 52178656491) |
 | Echte Defekte gefunden | – | **13 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
 | Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **83** (v1.4.1) |
@@ -177,9 +177,10 @@ Die `SHA512-SUMS.txt` selbst wird über HTTPS aus derselben Release geladen — 
 | `see_game.py` „rund 179 KB" | ❌ real 191 KB → korrigiert (v1.4.1: 216 KB / 4.446 Zeilen) |
 | verweist auf `tests/fixtures/LICENSE.txt` | ❌ fehlte → ergänzt |
 | `GAME_SIGHT_CHAT.md` / `repo_templates/` / `examples/` | ❌ waren im Repo nicht vorhanden → **v1.4.1**: `repo_templates/` (AGENTS-, Prompt-, gitignore-Vorlagen + `README.txt`) und `examples/` (3 Beispiel-Kontaktblätter + Offline-Galerie) existieren jetzt; `GAME_SIGHT_CHAT.md` bleibt bewusst außerhalb des Repos (Chat-Upload-Datei) und ist im README so gekennzeichnet |
-| `test_results.txt` (56/56) | historisch; nennt Pfade außerhalb des Repos (`/home/user/game-sight/…`) — als Zeitdokument belassen |
+| `test_results.txt` (damals 56/56) | war ein veralteter Log von v1.3.0 mit Pfaden außerhalb des Repos → als `tests/test_results_historie_v1.3.0.txt` archiviert; `tests/test_results.txt` ist jetzt ein **frisches** Protokoll (mit ehrlichen `[SKIP]`-Gründen, Lauf oben) |
 | Beispielbilder „live von Game Sight erzeugt" | ✅ **geprüft**: `examples/01_…jpg` ist ein echtes Kontaktblatt mit 6 numerierten Kacheln (Menü → Klick → Level 1 → Shop) |
 | Exit-Codes | ❌ undokumentiert → neuer Abschnitt inkl. neuem Code 3 |
+| `LICENSE.txt` im Root | ❌ war eine Fixture-Lizenz-Notiz am falschen Ort → als `tests/fixtures/HERKUNFT.txt` beim Fixture-Ordner, Root-Duplikat entfernt |
 
 ---
 
@@ -226,14 +227,16 @@ b50ca35 CI: Suite-Ausgabe als Annotation veröffentlichen (tests/ci_annotate.py)
 179626b QA: Testsuite lauffähig machen (Fixtures rekonstruiert), echte Bugs fixen, CI mit Xvfb/Godot/Chromium
 ```
 
-**CI-Nachweis v1.4.0** (`68f5c0d`, Lauf `52176601474`, 4/4 Jobs grün):
+**CI-Nachweis v1.4.1** (`470f6df`, Lauf `52178656491`, 4/4 Jobs grün):
 
 | Job | Ergebnis |
 |---|---|
-| `lint-and-core` | **67** `unittest`-Kern-Tests OK, Suite-Gruppen 1+1b **14/14**, ruff E9/F sauber |
+| `lint-and-core` | **83** `unittest`-Kern-Tests OK, Suite-Gruppen 1+1b **14/14**, ruff E9/F sauber |
 | `godot-e2e` | Suite **29/29**, Härtetests **13/13** |
 | `web-e2e` | Suite **8/8**, Härtetests **6/6** |
 | `csharp-e2e` | Suite **6/6** |
+
+Summe: **159 Prüfungen grün** (v1.4.0 kam auf 143 — die Differenz sind die 16 neuen Kern-Tests).
 
 **Neue/geänderte Dateien:** `.github/workflows/ci.yml`, `.gitignore`, `tests/run_tests.py` (aus Root verschoben + gefixt), `tests/fixtures/**` (8 Fixtures rekonstruiert), `tests/test_core.py`, `tests/test_edge_godot.py`, `tests/test_edge_web.py`, `tests/ci_annotate.py`, `see_game.py`, `README.md`.
 
