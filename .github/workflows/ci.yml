@@ -91,6 +91,10 @@ jobs:
         run: |
           set -o pipefail
           python tests/run_tests.py --groups godot --skip-external 2>&1 | tee "$CI_LOG"
+      - name: "Härtetests Godot (kaputte/grenzwertige Projekte)"
+        run: |
+          set -o pipefail
+          python tests/test_edge_godot.py -v 2>&1 | tee -a "$CI_LOG"
       - name: Ergebnis in Annotation + Step-Summary
         if: always()
         run: python tests/ci_annotate.py
@@ -126,6 +130,10 @@ jobs:
         run: |
           set -o pipefail
           python tests/run_tests.py --groups web 2>&1 | tee "$CI_LOG"
+      - name: "Härtetests Web (JS-Fehler, 404, Canvas ohne Button)"
+        run: |
+          set -o pipefail
+          python tests/test_edge_web.py -v 2>&1 | tee -a "$CI_LOG"
       - name: Ergebnis in Annotation + Step-Summary
         if: always()
         run: python tests/ci_annotate.py
