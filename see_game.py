@@ -218,6 +218,27 @@ def copy_project_to(src_dir: Path, dst_dir: Path, out_dir: Optional[Path] = None
         return skip
 
     shutil.copytree(src_dir, dst_dir, ignore=_ignore, symlinks=False)
+    # Wichtig: copytree/copy2 übernimmt auch Dateirechte. Ein schreibgeschütztes Quellprojekt
+    # (z. B. read-only gemountetes Checkout oder chmod 444) machte damit auch die KOPIE
+    # schreibgeschützt -> Godot-Import und Probe-Autoload scheiterten mit rc=2.
+    _make_writable(dst_dir)
+
+
+def _make_writable(root: Path) -> None:
+    """Gibt der isolierten Kopie Schreibrechte für den aktuellen Nutzer (Original bleibt unberührt)."""
+    for dirpath, dirnames, filenames in os.walk(root):
+        d = Path(dirpath)
+        try:
+            d.chmod(d.stat().st_mode | 0o700)
+        except Exception:
+            pass
+        for fn in filenames:
+            f = d / fn
+            try:
+                if not f.is_symlink():
+                    f.chmod(f.stat().st_mode | 0o200)
+            except Exception:
+                continue
 
 
 def safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:

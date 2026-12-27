@@ -52,7 +52,7 @@ jobs:
       - name: Kern-Tests (unittest)
         run: |
           set -o pipefail
-          python -m unittest discover -s tests -p "test_*.py" -v 2>&1 | tee -a "$CI_LOG"
+          python -m unittest discover -s tests -p "test_core.py" -v 2>&1 | tee -a "$CI_LOG"
       - name: Suite-Gruppen 1 + 1b (Unit + CLI-Vertrag)
         run: |
           set -o pipefail

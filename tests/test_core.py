@@ -166,6 +166,25 @@ class TestGodotLogParsing(unittest.TestCase):
 
 
 class TestProjectCopy(TmpMixin, unittest.TestCase):
+    def test_readonly_source_copy_is_writable(self):
+        """Regression: read-only Quellen (chmod 444/555) machten die Arbeitskopie schreibgeschützt ->
+        Godot-Import und Probe-Autoload scheiterten (auf dem CI-Runner gefunden)."""
+        src = self._make("readonly_proj")
+        for f in src.rglob("*"):
+            if f.is_file():
+                f.chmod(0o444)
+        src.chmod(0o555)
+        try:
+            dst = self.tmp / "ro_copy"
+            sg.copy_project_to(src, dst)
+            (dst / "probe_neu.gd").write_text("extends Node\n")
+            self.assertTrue((dst / "probe_neu.gd").is_file())
+        finally:
+            src.chmod(0o755)
+            for f in src.rglob("*"):
+                if f.is_file():
+                    f.chmod(0o644)
+
     def _make(self, name: str = "proj") -> Path:
         p = self.tmp / name
         (p / ".git").mkdir(parents=True)

@@ -191,8 +191,9 @@ class TestEdgeGodot(unittest.TestCase):
             r = run_cli(["--project", str(proj), "--out", str(OUT_BASE / "readonly"),
                          "--frames", "4,10", "--no-click", "--no-scenes", "--main-timeout", "12"], self.tmp)
             ok = r["rc"] in (0, 3) and sha_tree(proj) == before and not (proj / ".godot").exists()
-            self.assertTrue(mark(ok, "Nur-Lese-Projekt: Lauf funktioniert auf der Kopie, Original unverändert",
-                                 f"rc={r['rc']}, shots={r['json'].get('screenshots_count')}"))
+            detail = (f"rc={r['rc']}, shots={r['json'].get('screenshots_count')}"
+                      f", stderr_tail={r['stderr'][-300:]}, stdout_tail={r['stdout'][-300:]}")
+            self.assertTrue(mark(ok, "Nur-Lese-Projekt: Lauf funktioniert auf der Kopie, Original unverändert", detail))
         finally:
             proj.chmod(0o755)
             for p in proj.rglob("*"):
