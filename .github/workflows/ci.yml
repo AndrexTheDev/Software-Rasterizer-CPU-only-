@@ -47,7 +47,31 @@ jobs:
       - name: Kern-Tests (unittest)
         run: python -m unittest discover -s tests -p "test_*.py" -v
       - name: Suite-Gruppen 1 + 1b (Unit + CLI-Vertrag)
-        run: python tests/run_tests.py --groups core --skip-external
+        env:
+          CI_LOG: /tmp/ci-core.log
+        run: |
+          set -o pipefail
+          python tests/run_tests.py --groups core --skip-external 2>&1 | tee "$CI_LOG"
+
+      - name: Ergebnis in Annotation + Step-Summary (für Agenten lesbar)
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os, pathlib
+          log_path = pathlib.Path(os.environ.get("CI_LOG", "/tmp/ci.log"))
+          text = log_path.read_text(errors="replace") if log_path.exists() else "(kein Log)"
+          lines = text.splitlines()
+          results = [l.strip() for l in lines if l.startswith("ERGEBNIS:")]
+          fails = [l.strip() for l in lines if "[FAIL]" in l]
+          skips = [l.strip() for l in lines if l.strip().startswith("[SKIP]")]
+          head = results[-1] if results else "KEIN 'ERGEBNIS:' gefunden — Suite evtl. abgebrochen"
+          body = head + "\n" + ("\n".join(fails[:40]) if fails else "keine [FAIL]-Zeilen")
+          body += "\nÜbersprungen: " + (", ".join(s[:120] for s in skips[:10]) if skips else "keine")
+          print(("::error title=Testsuite-Ergebnis::" if fails or not results else "::notice title=Testsuite-Ergebnis::")
+                + body.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
+          with open(os.environ.get("GITHUB_STEP_SUMMARY", "/dev/null"), "a", encoding="utf-8") as f:
+              f.write("### " + head + "\n\n```\n" + "\n".join(fails[:60]) + "\n```\n")
+          PY
 
   godot-e2e:
     name: "E2E Godot: Menü/Klick, kaputte Szenen, Hang, Touch, Tastatur, ZIP"
@@ -76,7 +100,30 @@ jobs:
       - name: Umgebungs-Health-Check
         run: python see_game.py --check
       - name: Suite-Gruppen Godot (2,3,4,6,7,9)
-        run: python tests/run_tests.py --groups godot --skip-external
+        env:
+          CI_LOG: /tmp/ci-godot.log
+        run: |
+          set -o pipefail
+          python tests/run_tests.py --groups godot --skip-external 2>&1 | tee "$CI_LOG"
+      - name: Ergebnis in Annotation + Step-Summary (für Agenten lesbar)
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os, pathlib
+          log_path = pathlib.Path(os.environ.get("CI_LOG", "/tmp/ci.log"))
+          text = log_path.read_text(errors="replace") if log_path.exists() else "(kein Log)"
+          lines = text.splitlines()
+          results = [l.strip() for l in lines if l.startswith("ERGEBNIS:")]
+          fails = [l.strip() for l in lines if "[FAIL]" in l]
+          skips = [l.strip() for l in lines if l.strip().startswith("[SKIP]")]
+          head = results[-1] if results else "KEIN 'ERGEBNIS:' gefunden — Suite evtl. abgebrochen"
+          body = head + "\n" + ("\n".join(fails[:40]) if fails else "keine [FAIL]-Zeilen")
+          body += "\nÜbersprungen: " + (", ".join(s[:120] for s in skips[:10]) if skips else "keine")
+          print(("::error title=Testsuite-Ergebnis::" if fails or not results else "::notice title=Testsuite-Ergebnis::")
+                + body.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
+          with open(os.environ.get("GITHUB_STEP_SUMMARY", "/dev/null"), "a", encoding="utf-8") as f:
+              f.write("### " + head + "\n\n```\n" + "\n".join(fails[:60]) + "\n```\n")
+          PY
       - name: Screenshots/Logs als Artefakt
         if: always()
         uses: actions/upload-artifact@v4
@@ -106,7 +153,30 @@ jobs:
       - name: Umgebungs-Health-Check
         run: python see_game.py --check
       - name: Suite-Gruppen Web (5, 11 inkl. echtem GitHub-Repo)
-        run: python tests/run_tests.py --groups web
+        env:
+          CI_LOG: /tmp/ci-web.log
+        run: |
+          set -o pipefail
+          python tests/run_tests.py --groups web 2>&1 | tee "$CI_LOG"
+      - name: Ergebnis in Annotation + Step-Summary (für Agenten lesbar)
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os, pathlib
+          log_path = pathlib.Path(os.environ.get("CI_LOG", "/tmp/ci.log"))
+          text = log_path.read_text(errors="replace") if log_path.exists() else "(kein Log)"
+          lines = text.splitlines()
+          results = [l.strip() for l in lines if l.startswith("ERGEBNIS:")]
+          fails = [l.strip() for l in lines if "[FAIL]" in l]
+          skips = [l.strip() for l in lines if l.strip().startswith("[SKIP]")]
+          head = results[-1] if results else "KEIN 'ERGEBNIS:' gefunden — Suite evtl. abgebrochen"
+          body = head + "\n" + ("\n".join(fails[:40]) if fails else "keine [FAIL]-Zeilen")
+          body += "\nÜbersprungen: " + (", ".join(s[:120] for s in skips[:10]) if skips else "keine")
+          print(("::error title=Testsuite-Ergebnis::" if fails or not results else "::notice title=Testsuite-Ergebnis::")
+                + body.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
+          with open(os.environ.get("GITHUB_STEP_SUMMARY", "/dev/null"), "a", encoding="utf-8") as f:
+              f.write("### " + head + "\n\n```\n" + "\n".join(fails[:60]) + "\n```\n")
+          PY
       - name: Artefakte
         if: always()
         uses: actions/upload-artifact@v4
@@ -146,7 +216,30 @@ jobs:
             /var/tmp/game_sight_work/nuget_cache
           key: csharp-${{ runner.os }}-4.7.2
       - name: Suite-Gruppe C# (8)
-        run: python tests/run_tests.py --groups csharp --skip-external
+        env:
+          CI_LOG: /tmp/ci-csharp.log
+        run: |
+          set -o pipefail
+          python tests/run_tests.py --groups csharp --skip-external 2>&1 | tee "$CI_LOG"
+      - name: Ergebnis in Annotation + Step-Summary (für Agenten lesbar)
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os, pathlib
+          log_path = pathlib.Path(os.environ.get("CI_LOG", "/tmp/ci.log"))
+          text = log_path.read_text(errors="replace") if log_path.exists() else "(kein Log)"
+          lines = text.splitlines()
+          results = [l.strip() for l in lines if l.startswith("ERGEBNIS:")]
+          fails = [l.strip() for l in lines if "[FAIL]" in l]
+          skips = [l.strip() for l in lines if l.strip().startswith("[SKIP]")]
+          head = results[-1] if results else "KEIN 'ERGEBNIS:' gefunden — Suite evtl. abgebrochen"
+          body = head + "\n" + ("\n".join(fails[:40]) if fails else "keine [FAIL]-Zeilen")
+          body += "\nÜbersprungen: " + (", ".join(s[:120] for s in skips[:10]) if skips else "keine")
+          print(("::error title=Testsuite-Ergebnis::" if fails or not results else "::notice title=Testsuite-Ergebnis::")
+                + body.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
+          with open(os.environ.get("GITHUB_STEP_SUMMARY", "/dev/null"), "a", encoding="utf-8") as f:
+              f.write("### " + head + "\n\n```\n" + "\n".join(fails[:60]) + "\n```\n")
+          PY
       - name: Artefakte
         if: always()
         uses: actions/upload-artifact@v4

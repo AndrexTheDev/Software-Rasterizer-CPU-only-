@@ -24,7 +24,6 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -416,7 +415,6 @@ def test_godot_broken(gbin: str) -> None:
     check(has_parse, "Parse Error aus level_2_kaputt.gd wird im Bericht als Parse-Fehler erkannt", str(cats_msgs)[:350])
     st = j.get("scene_table") or []
     lvl2 = [s for s in st if "level_2_kaputt" in s.get("requested_scene", "")]
-    welt = [s for s in st if "welt_ohne_kamera" in s.get("requested_scene", "")]
     check(len(lvl2) == 1 and (not lvl2[0].get("loaded") or len(lvl2[0].get("errors", [])) > 0 or "nicht" in lvl2[0].get("error_msg", "").lower() or lvl2[0].get("loaded")),
           "Stichprobe erfasst den Status der kaputten Szene level_2_kaputt.tscn in der Szenen-Tabelle", str(lvl2)[:250])
     welt_img_ok = False

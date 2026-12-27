@@ -41,7 +41,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import http.server
 import json
 import math
 import os
@@ -3077,7 +3076,6 @@ def write_reports(
 
     # Haupt- und Klicklauf-Fehler deduplizieren:
     run_errs: Dict[str, Dict[str, Any]] = {}
-    scene_segment_notes: List[str] = []
     if engine == "godot":
         for run in res.get("runs", []):
             tname = run.get("tag", "")
@@ -3259,7 +3257,6 @@ def write_reports(
     else:
         md.append("- Keine besonderen Vorbehalte von Game Sight (im Zweifel siehst du Details in den Logs).")
     if engine == "godot":
-        imp = res.get("import_info", {})
         ci = res.get("csharp_info") or {}
         if ci.get("detected"):
             md.append(f"- **C#-Projekt:** Godot-Binary `{Path(res.get('godot_bin', '')).name}` mit .NET-Unterstützung. {ci.get('dotnet_note', '')} · C#-Build-Exit-Code `{ci.get('build_rc', 'n/a')}` (DLL erwartet unter `.godot/mono/temp/bin/Debug/{ci.get('assembly_name', '?')}.dll`, vorhanden: `{ci.get('assembly_dll_exists', False)}`). Für die Assembly-Zuordnung wurde auf der Kopie `project.godot` um `[dotnet] project/assembly_name` ergänzt (Original unverändert).")
@@ -3340,7 +3337,7 @@ def write_reports(
     md.append("## 6. Was du dem Menschen zeigen / sagen kannst")
     md.append("")
     md.append(f"- **Galerie für den Menschen (zeigt alle Bilder hübsch an, Offline-HTML):** `{str((out_dir / 'galerie.html').resolve())}` — kannst du dem Menschen mit `present_file` öffnen.")
-    md.append(f"- **Kontaktblatt-Dateien (zum Herunterladen oder erneuten Hochladen in einen anderen Chat — JPG/PNG sind offizielle Arena-Upload-Formate, Limit 25 MB/Datei):**")
+    md.append("- **Kontaktblatt-Dateien (zum Herunterladen oder erneuten Hochladen in einen anderen Chat — JPG/PNG sind offizielle Arena-Upload-Formate, Limit 25 MB/Datei):**")
     for sp in sheet_paths:
         md.append(f"  - `{sp}`")
     md.append(f"- **Alle Einzelbilder in Originalgröße:** `{str((out_dir / 'shots').resolve())}`")
@@ -3535,7 +3532,6 @@ _JSON_CHECK_ACTIVE = False
 
 def run_check() -> int:
     """Environment health-check: tells the agent what is ready and what is missing."""
-    import importlib.util as _ilu
     global _JSON_CHECK_ACTIVE
     _JSON_CHECK_ACTIVE = getattr(_GS_ARGS, "json_check", False) if "_GS_ARGS" in globals() else False
     if _JSON_CHECK_ACTIVE:
@@ -3831,7 +3827,7 @@ def print_agent_guide(out_dir: Path, summary: Dict[str, Any]) -> None:
     print(f"2. Lies den Bericht: {(out_dir / 'BERICHT_FUER_AGENTEN.md').resolve()}")
     sheets = summary.get("contact_sheets", [])
     if sheets:
-        print(f"3. Lade JEDES Kontaktblatt mit deinem Werkzeug `read_file` in den Kontext:")
+        print("3. Lade JEDES Kontaktblatt mit deinem Werkzeug `read_file` in den Kontext:")
         for s in sheets:
             print(f"   - {s}")
     print("4. `present_file` zeigt Bilder nur dem MENSCHEN — nicht dir!")
