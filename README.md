@@ -305,7 +305,7 @@ auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `
 
 | Bereich | Was v1.4.5 bringt |
 |---|---|
-| **CI-Plattform-Matrix** | Die engine-freie Kern-Suite läuft jetzt zusätzlich auf **macOS** und **Windows** (`platform-matrix`-Job). Ergebnis des ersten Durchlaufs: **macOS 135/135 grün**, **Windows 135/135 grün mit 4 übersprungenen POSIX-Tests** — die Engine-E2E-Tests (Godot/Web/C#) bleiben Linux, weil dort Xvfb + Mesa llvmpipe nötig sind. |
+| **CI-Plattform-Matrix** | Die engine-freie Kern-Suite läuft jetzt zusätzlich auf **Windows** (bei jedem Push) und **macOS** (auf Abruf, weil der macOS-Runner-Pool knapp ist). Ergebnis der ersten Durchläufe: **macOS 135/135 grün**, **Windows 135/135 grün mit 4 übersprungenen POSIX-Tests** — die Engine-E2E-Tests (Godot/Web/C#) bleiben Linux, weil dort Xvfb + Mesa llvmpipe nötig sind. |
 | **Der erste Windows-Lauf hat echte Fehler gefunden** | 10 von 135 Tests waren rot: `%TEMP%` liefert 8.3-Kurznamen (`RUNNER~1`), Windows bringt einen **WSL-`bash`-Stub** im `PATH` (der ohne Distro scheitert), die Auto-Suche suchte im nicht existierenden `/home/user`, und `zipfile` normalisiert Pfadtrenner. Alles behoben bzw. mit klarer Begründung übersprungen — nicht „grün geredet“. |
 | **Plattformbewusste Ordner** | `--out` und Arbeitsordner richten sich nach dem System (`%LOCALAPPDATA%/game_sight_out` bzw. `~/Library/Caches/game_sight/work`), Env-Overrides `GAME_SIGHT_OUT` / `GAME_SIGHT_WORK_DIR`. Die Auto-Suche nutzt außerhalb von Linux das Home-Verzeichnis statt eines hart kodierten `/home/user`. |
 | **Nebenbei einen Race gefunden und behoben** | `atomic_write_text` benutzte einen nur PID-basierten Temp-Namen: zwei Threads im selben Prozess teilten sich eine `.part`-Datei, ein `os.replace` konnte eine noch **leere** Datei an ihren Platz schieben (Leser sahen kurz 0 Byte). Jetzt `tempfile.mkstemp`. Aufgefallen ist es dem eigenen Parallelitäts-Test aus v1.4.4, der sporadisch rot wurde. |
@@ -435,7 +435,7 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + **10 (echter Godot-HTML5-Export im Browser)** + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
 | `csharp-e2e` | Suite-Gruppe 8 (Mono-Godot + `dotnet build` auf der Kopie) |
-| `platform-matrix` | **macOS + Windows**: dieselben 135 Kern-Tests ohne Engine (Windows überspringt 4 POSIX-Tests mit Begründung). Zeigt, dass Game Sight auch außerhalb von Linux sauber läuft — Engine-Rendering bleibt Linux vorbehalten. |
+| `platform-matrix` | **Windows** bei jedem Push (135 Kern-Tests ohne Engine, davon 4 POSIX-Tests mit Begründung übersprungen) und **macOS auf Abruf** (`workflow_dispatch`): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |
 
 Die Ergebnisse werden über `tests/ci_annotate.py` als **Check-Run-Annotation** veröffentlicht. Das ist Absicht: CI-Rohlogs und Artifacts liegen bei GitHub auf Azure-Blob-Storage, das eine Agenten-Sandbox mit Netzwerk-Allowlist (nur `github.com`/`api.github.com`) nicht erreicht. Annotationen sind dagegen per API lesbar:
 

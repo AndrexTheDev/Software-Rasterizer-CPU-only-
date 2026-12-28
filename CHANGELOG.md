@@ -6,9 +6,11 @@ bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https:
 ## [1.4.5] — 2026-12-28
 
 ### Hinzugefügt
-- **CI-Plattform-Matrix (`macos-latest` + `windows-latest`)**: dieselbe engine-freie Kern-Suite läuft jetzt auch
-  außerhalb von Linux. macOS: **135/135 grün**. Windows: **135/135 grün, 4 übersprungen** (POSIX-Prozessgruppen
-  via `killpg` und bash-Logs — dort beendet Game Sight per `taskkill /T`, dieser Zweig ist weiterhin ungetestet).
+- **CI-Plattform-Matrix (`windows-latest` bei jedem Push, `macos-latest` auf Abruf)**: dieselbe engine-freie
+  Kern-Suite läuft jetzt auch außerhalb von Linux. macOS: **135/135 grün**. Windows: **135/135 grün, 4 übersprungen**
+  (POSIX-Prozessgruppen via `killpg` und bash-Logs — dort beendet Game Sight per `taskkill /T`, dieser Zweig ist
+  weiterhin ungetestet). Der macOS-Leg läuft nur auf `workflow_dispatch`: der Runner-Pool ist knapp, Pushes hingen
+  dort >15 min in der Warteschlange und wurden von GitHub abgebrochen (Gesamtstatus wäre dauerhaft rot).
 - **Plattformbewusste Defaults**: `--out` ist auf Linux `/home/user/game_sight_out`, auf macOS
   `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`; der Arbeitsordner nutzt auf Windows
   `%LOCALAPPDATA%/game_sight/work`, auf macOS `~/Library/Caches/game_sight/work`. Überschreibbar per

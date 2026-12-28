@@ -189,10 +189,14 @@ jobs:
     name: "Plattform-Matrix: ${{ matrix.os }} (Kern-Suite ohne Engine)"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    # macOS nur auf Abruf ("Run workflow"): der macOS-Runner-Pool ist knapp, Pushes hingen
+    # dort >25 Minuten in der Warteschlange (GitHub bricht Wartende nach ~15 min ab) und
+    # blockierten damit den Gesamtstatus. Windows läuft bei jedem Push mit.
+    if: matrix.os == 'windows-latest' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-13, windows-latest]
+        os: [macos-latest, windows-latest]
     defaults:
       run:
         shell: bash
