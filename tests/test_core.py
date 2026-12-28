@@ -20,6 +20,7 @@ import tempfile
 import time
 import unittest
 import zipfile
+import shutil
 from pathlib import Path
 from unittest import mock
 
@@ -34,6 +35,27 @@ sys.path.insert(0, str(TESTS_DIR))
 import see_game as sg  # noqa: E402
 import fetch_godot_demo as demo_fetch  # noqa: E402
 import fetch_export_templates as tpl_fetch  # noqa: E402
+
+
+# Plattform-Fähigkeiten: einzelne Tests brauchen POSIX-Features (bash, Symlinks).
+# Auf Windows/macOS werden sie mit klarer Begründung übersprungen statt rot zu werden.
+_HAS_BASH = shutil.which("bash") is not None
+
+
+def _symlinks_usable() -> bool:
+    try:
+        with tempfile.TemporaryDirectory(prefix="gs_sym_") as d:
+            src = Path(d) / "ziel"
+            src.write_text("x", encoding="utf-8")
+            os.symlink(src, Path(d) / "link")
+            return True
+    except (OSError, NotImplementedError, AttributeError):
+        return False
+
+
+_CAN_SYMLINK = _symlinks_usable()
+_SKIP_NO_SYMLINK = unittest.skipUnless(_CAN_SYMLINK, "Symlinks nicht erlaubt (z. B. Windows ohne Developer Mode)")
+_SKIP_NO_BASH = unittest.skipUnless(_HAS_BASH, "bash nicht im PATH (nur POSIX-Runner)")
 
 
 class TmpMixin:
@@ -592,6 +614,7 @@ class TestArgSanitization(TmpMixin, unittest.TestCase):
         self.assertIn("--frames", r.stdout + r.stderr)
 
 
+@_SKIP_NO_SYMLINK
 class TestSymlinkLoops(TmpMixin, unittest.TestCase):
     """N6: Symlink-Schleifen führen zu einer klaren Meldung statt zu einem Kopier-Hänger."""
 
@@ -796,6 +819,66 @@ class TestPlatformSupport(unittest.TestCase):
         self.assertIn("Plattform", r.stdout)
 
 
+class TestPlatformDefaults(TmpMixin, unittest.TestCase):
+    """v1.4.5: Default-Ordner sind plattformbewusst (kein hart kodiertes /home/user auf Windows/macOS)."""
+
+    def test_out_default_linux(self):
+        with mock.patch.dict(os.environ, {"GAME_SIGHT_OUT": "", "LOCALAPPDATA": ""}), \
+                mock.patch.object(sg, "_IS_WINDOWS", False), mock.patch("sys.platform", "linux"):
+            self.assertEqual(sg.default_out_dir(), Path("/home/user/game_sight_out"))
+
+    def test_out_default_macos_is_home(self):
+        with mock.patch.dict(os.environ, {"GAME_SIGHT_OUT": ""}), \
+                mock.patch.object(sg, "_IS_WINDOWS", False), mock.patch("sys.platform", "darwin"):
+            self.assertEqual(sg.default_out_dir(), Path.home() / "game_sight_out")
+
+    def test_out_default_windows_uses_localappdata(self):
+        with mock.patch.dict(os.environ, {"GAME_SIGHT_OUT": "", "LOCALAPPDATA": str(self.tmp)}), \
+                mock.patch.object(sg, "_IS_WINDOWS", True):
+            self.assertEqual(sg.default_out_dir(), self.tmp / "game_sight_out")
+
+    def test_out_env_override_wins(self):
+        with mock.patch.dict(os.environ, {"GAME_SIGHT_OUT": str(self.tmp / "wunsch")}):
+            self.assertEqual(sg.default_out_dir(), self.tmp / "wunsch")
+
+    def test_work_candidates_linux_starts_with_var_tmp(self):
+        with mock.patch.dict(os.environ, {"GAME_SIGHT_WORK_DIR": ""}), \
+                mock.patch.object(sg, "_IS_WINDOWS", False), mock.patch("sys.platform", "linux"):
+            self.assertEqual(sg.default_work_candidates()[0], Path("/var/tmp/game_sight_work"))
+
+    def test_work_candidates_macos_uses_cache_dir(self):
+        with mock.patch.dict(os.environ, {"GAME_SIGHT_WORK_DIR": ""}), \
+                mock.patch.object(sg, "_IS_WINDOWS", False), mock.patch("sys.platform", "darwin"):
+            first = str(sg.default_work_candidates()[0])
+            self.assertIn("Library", first)
+            self.assertIn("game_sight", first)
+
+    def test_work_candidates_windows_uses_localappdata(self):
+        with mock.patch.dict(os.environ, {"GAME_SIGHT_WORK_DIR": "", "LOCALAPPDATA": str(self.tmp)}), \
+                mock.patch.object(sg, "_IS_WINDOWS", True):
+            first = sg.default_work_candidates()[0]
+            self.assertEqual(first.parent, self.tmp / "game_sight")
+            self.assertEqual(first.name, "work")
+
+    def test_work_env_override_is_only_candidate(self):
+        with mock.patch.dict(os.environ, {"GAME_SIGHT_WORK_DIR": str(self.tmp / "arbeit")}):
+            self.assertEqual(sg.default_work_candidates(), [self.tmp / "arbeit"])
+
+    def test_safe_work_root_honours_explicit_dir(self):
+        target = self.tmp / "explizit"
+        self.assertEqual(sg.safe_work_root(str(target)), target.resolve())
+        self.assertTrue(target.is_dir())
+
+    def test_work_root_is_always_writable_and_absolute(self):
+        root = sg.safe_work_root(None)
+        self.assertTrue(root.is_absolute(), root)
+        probe = root / f".gs_probe_{os.getpid()}"
+        probe.write_text("ok", encoding="utf-8")
+        self.assertEqual(probe.read_text(encoding="utf-8"), "ok")
+        probe.unlink()
+
+
+@_SKIP_NO_BASH
 class TestProcessGroupKill(TmpMixin, unittest.TestCase):
     """Timeout beendet die komplette Prozessgruppe (keine Waisen) — auch nach dem Refactoring."""
 
@@ -885,6 +968,7 @@ class TestAgentGuide(TmpMixin, unittest.TestCase):
         self.assertIn("ANWEISUNG FÜR DEN KI-AGENTEN", buf.getvalue())
 
 
+@_SKIP_NO_BASH
 class TestRedaction(TmpMixin, unittest.TestCase):
     """Tokens dürfen weder in der Konsole noch im Logfile auftauchen."""
 

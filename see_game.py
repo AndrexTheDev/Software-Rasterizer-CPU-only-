@@ -59,7 +59,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.4.4"
+VERSION = "1.4.5"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 20.12.2026:
 VERIFIED_FALLBACK_TAGS = {
@@ -221,12 +221,20 @@ def atomic_write_text(path: Path, text: str) -> None:
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.part{os.getpid()}")
+    # Eindeutiger Temp-Name pro Aufruf (mkstemp): mit einem pid-basierten Namen konnten zwei
+    # Threads/Drittprozesse dieselbe .part-Datei benutzen und eine noch leere Datei
+    # per os.replace an ihren Platz schieben -> Leser sahen kurz 0 Byte (v1.4.5 behoben).
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".part")
+    tmp = Path(tmp_name)
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
+        try:
+            os.chmod(tmp, 0o644)  # mkstemp legt 0600 an; Bericht/Galerie sollen lesbar bleiben
+        except OSError:
+            pass
         os.replace(tmp, path)
     finally:
         try:
@@ -236,17 +244,48 @@ def atomic_write_text(path: Path, text: str) -> None:
             pass
 
 
+def default_out_dir() -> Path:
+    """Plattformbewusster Default-Ausgabeordner (persistent, nicht im flüchtigen /tmp).
+
+    Linux/Arena: /home/user/game_sight_out (so dokumentiert), macOS: ~/game_sight_out,
+    Windows: %LOCALAPPDATA%/game_sight_out. Mit GAME_SIGHT_OUT überschreibbar.
+    """
+    env = os.environ.get("GAME_SIGHT_OUT", "").strip()
+    if env:
+        return Path(env).expanduser()
+    if _IS_WINDOWS:
+        base = os.environ.get("LOCALAPPDATA") or os.environ.get("USERPROFILE") or str(Path.home())
+        return Path(base) / "game_sight_out"
+    if sys.platform == "darwin":
+        return Path.home() / "game_sight_out"
+    return Path("/home/user/game_sight_out")
+
+
+def default_work_candidates() -> List[Path]:
+    """Kandidaten für den Arbeitsordner, plattformbewusst (Linux bevorzugt /var/tmp = echte Festplatte)."""
+    env = os.environ.get("GAME_SIGHT_WORK_DIR", "").strip()
+    if env:
+        return [Path(env).expanduser()]
+    tmp = Path(tempfile.gettempdir())
+    if _IS_WINDOWS:
+        base = os.environ.get("LOCALAPPDATA") or os.environ.get("USERPROFILE") or str(Path.home())
+        return [Path(base) / "game_sight" / "work", tmp / "game_sight_work"]
+    if sys.platform == "darwin":
+        return [Path.home() / "Library" / "Caches" / "game_sight" / "work", tmp / "game_sight_work"]
+    return [
+        Path("/var/tmp/game_sight_work"),
+        Path.home() / ".cache" / "game_sight" / "work",
+        tmp / "game_sight_work",
+    ]
+
+
 def safe_work_root(user_work_dir: Optional[str]) -> Path:
     """Bevorzugt Festplatte (/var/tmp, ~20 GB), NICHT das kleine RAM-tmpfs /tmp (~992 MB auf manchen Sandboxes)."""
     cands: List[Path] = []
     if user_work_dir:
         cands.append(Path(user_work_dir).expanduser().resolve())
     else:
-        cands += [
-            Path("/var/tmp/game_sight_work"),
-            Path.home() / ".cache" / "game_sight" / "work",
-            Path(tempfile.gettempdir()) / "game_sight_work",
-        ]
+        cands += default_work_candidates()
     fallback: Optional[Path] = None
     for c in cands:
         try:
@@ -3854,7 +3893,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     opt = p.add_argument_group("Modus & Ausgabe")
     opt.add_argument("--engine", choices=["auto", "godot", "web"], default="auto", help="Engine erzwingen oder automatisch erkennen.")
-    opt.add_argument("--out", default="/home/user/game_sight_out", help="Ausgabeordner für Kontaktblätter, Bericht und Galerie (Default: /home/user/game_sight_out — persistent im Workspace, NICHT im flüchtigen /tmp!).")
+    opt.add_argument("--out", default=str(default_out_dir()),
+                     help="Ausgabeordner für Kontaktblätter, Bericht und Galerie (Default: /home/user/game_sight_out auf Linux, ~/game_sight_out auf macOS, %%LOCALAPPDATA%%/game_sight_out auf Windows — persistent, NICHT im flüchtigen /tmp!).")
     opt.add_argument("--work-dir", default=None, help="Temporärer Ordner für Arbeitskopien (Default: /var/tmp/game_sight_work auf Festplatte, nicht RAM-tmpfs).")
     opt.add_argument("--keep-work", action="store_true", help="Isolierte Arbeitskopien nach dem Lauf behalten (zum Debuggen).")
 
