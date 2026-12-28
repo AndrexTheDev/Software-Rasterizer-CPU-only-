@@ -60,7 +60,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.4.13"
+VERSION = "1.4.14"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 20.12.2026:
 VERIFIED_FALLBACK_TAGS = {
@@ -3093,6 +3093,19 @@ import functools
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 
+HTTP_ERRORS_MAX = 200  # so viele 404er/Serverfehler werden höchstens gesammelt (Spam-Schutz)
+
+
+def web_should_enable_coi(served_dir: Path, flag: bool) -> bool:
+    """COOP/COEP nötig? Godot-Web-Exporte (SharedArrayBuffer/Threads) erkennt man an .wasm/.pck daneben."""
+    if flag:
+        return True
+    try:
+        return any(p.suffix.lower() in (".wasm", ".pck") for p in served_dir.iterdir() if p.is_file())
+    except OSError:
+        return False
+
+
 class GameSightHTTPHandler(SimpleHTTPRequestHandler):
     extensions_map = dict(getattr(SimpleHTTPRequestHandler, "extensions_map", {}) or {})
     extensions_map.update({
@@ -3117,7 +3130,10 @@ class GameSightHTTPHandler(SimpleHTTPRequestHandler):
 
     def send_error(self, code: int, message: Optional[str] = None, explain: Optional[str] = None) -> None:
         try:
-            self.server.http_errors.append({"code": code, "path": self.path})  # type: ignore[attr-defined]
+            errs = self.server.http_errors  # type: ignore[attr-defined]
+            # Ein Spiel, das hunderte fehlende Dateien anfragt, darf Bericht und Speicher nicht fluten.
+            if len(errs) < HTTP_ERRORS_MAX:
+                errs.append({"code": code, "path": str(self.path)[:300]})
         except Exception:
             pass
         super().send_error(code, message, explain)
@@ -3357,13 +3373,8 @@ def inspect_web(
             "tool_problems": ["Kein Web-Einstiegspunkt gefunden (index.html/build) — es konnte nichts aufgenommen werden."],
         }
 
-    enable_coi = args.web_coop_coep
-    if not enable_coi:
-        # Automatisch an, wenn Godot-Web-Export-Dateien direkt daneben liegen:
-        try:
-            enable_coi = any(p.suffix.lower() in (".wasm", ".pck") for p in served_dir.iterdir() if p.is_file())
-        except Exception:
-            pass
+    # Automatisch an, wenn Godot-Web-Export-Dateien direkt daneben liegen (SharedArrayBuffer/Threads):
+    enable_coi = web_should_enable_coi(served_dir, bool(args.web_coop_coep))
 
     http_errors: List[Dict[str, Any]] = []
     handler = functools.partial(GameSightHTTPHandler, directory=str(served_dir))
@@ -3729,11 +3740,7 @@ def inspect_web(
                         tail = logf.read_text(encoding="utf-8", errors="replace")[-500:] if logf.exists() else ""
                         notes.append(f"Chromium-CLI Screenshot {i} lieferte kein Bild (rc={rc}, timeout={to}): {tail[-300:]}")
             # Dedup html-Dateien aus Fällen mit 0 index.html nicht nötig hier
-        # Server-404 zusätzlich zur Liste http_errors hinzufügen (in einheitlichem Format):
-        for he in http_errors:
-            if isinstance(he, dict) and "code" in he:
-                # Handler-Format normalisieren
-                pass
+        # Server-404 und Playwright-Antworten in ein einheitliches, dedupliziertes Format bringen:
         normalized_http: List[Any] = []
         seen_paths = set()
         # Zuerst lokale Server-Einträge (präziser Pfad), dann Playwright-Antworten (falls Pfad neu):
