@@ -3,6 +3,23 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.12] — 2026-12-28
+
+### Behoben
+- **GitHub-Token konnte im Bericht landen (Leak).** `redact` in `run_proc` reinigte nur das **Logfile** —
+  `out`/`err` kamen unverändert zurück und wurden in Fehlermeldungen (`git clone fehlgeschlagen … {err}`)
+  und damit in `BERICHT_FUER_AGENTEN.md` + `report.json` geschrieben. Nachgewiesen mit einem gesprächigen
+  `git`: `AUTHORIZATION: bearer ghp_…` stand im Notfallbericht. Neu: zentrale Geheimnis-Registry
+  (`register_secret`/`scrub_secrets`), angewendet in `log()`, `run_proc()` (auch auf die Kommandozeile im
+  Log) und `atomic_write_text()` — damit sind alle Berichte/JSON/Galerie abgedeckt.
+- **Zugangsdaten in der Repo-URL** (`https://user:token@github.com/…`) werden registriert und maskiert
+  geloggt (`bob:***@github.com`), mit Hinweis auf `GITHUB_TOKEN` (taucht nicht in `ps` auf).
+
+### Hinzugefügt
+- **9 neue Kern-Tests** (224 → 233): `run_proc`-Rückgaben entschärft, Kommandozeile im Log entschärft,
+  Registry-Regeln (leer/zu kurz/idempotent), `atomic_write_text`, `log()`, URL-Maskierung, Bericht/JSON/Galerie
+  ohne Token, Notfallbericht-Pfad und ein **End-to-End-Test mit Fake-`git`**, das den Authorization-Header ausgibt.
+
 ## [1.4.11] — 2026-12-28
 
 ### Behoben

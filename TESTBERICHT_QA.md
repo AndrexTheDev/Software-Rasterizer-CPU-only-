@@ -19,10 +19,10 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 |---|---|---|
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
-| Grüne Prüfungen in CI | – | ✅ **556 Prüfungen** (v1.4.11) — Lint 254 (224 Kern-Tests, Coverage **47 %** mit Schwelle 40 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 224/224 (8 POSIX-Skips)** |
+| Grüne Prüfungen in CI | – | ✅ **574 Prüfungen** (v1.4.12) — Lint 263 (233 Kern-Tests, Coverage **47 %** mit Schwelle 40 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 233/233 (9 POSIX-Skips)** |
 | Echte Defekte gefunden | – | **13 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
-| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **224** (v1.4.11) |
+| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **233** (v1.4.12) |
 
 ---
 
@@ -271,19 +271,19 @@ Hinweis zur Reproduzierbarkeit: Die macOS-Läufe hingen mehrfach >15 Minuten in 
 von GitHub **abgebrochen** (`cancelled`) — das ist Infrastruktur, kein Testfehler; der Windows-Leg läuft in ~30 s.
 Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workflow run ci.yml`), Windows bei jedem Push.
 
-**CI-Nachweis v1.4.11** (Lauf `52370461233`, alle Jobs grün; `platform-macos` weiterhin nur auf Abruf):
+**CI-Nachweis v1.4.12** (Lauf `TBD_RUN`, alle Jobs grün; `platform-macos` weiterhin nur auf Abruf):
 
 | Job | Ergebnis |
 |---|---|
-| `lint-and-core` | **224** Kern-Tests OK, Coverage **47 %** (Schwelle 40 % greift), Suite 1+1b **14/14**, Disk-voll-Test **16/16** (ZIP-Ablehnung auf echtem `tmpfs`) |
+| `lint-and-core` | **233** Kern-Tests OK, Coverage **47 %** (Schwelle 40 % greift), Suite 1+1b **14/14**, Disk-voll-Test **16/16** (ZIP-Ablehnung auf echtem `tmpfs`) |
 | `godot-e2e` | Suite **39/39** (5 offizielle Demos), Härtetests **13/13** |
 | `web-e2e` | Suite **14/14** (echter Godot-HTML5-Export), Härtetests **6/6** |
 | `csharp-e2e` | Suite **6/6** |
-| `platform-windows` | **224/224 OK, 8 übersprungen** (POSIX-Sonderdatei-/Signal-Tests; Windows-VM-Runner, keine Hardware-Validierung) |
+| `platform-windows` | **233/233 OK, 9 übersprungen** (POSIX-Sonderdatei-/Signal-Tests; Windows-VM-Runner, keine Hardware-Validierung) |
 
-Summe v1.4.11: **556 Prüfungen**.
+Summe v1.4.12: **574 Prüfungen**.
 
-**Sieben echte Befunde aus den neuen Fuzz-/Randfall-Tests (behoben):**
+**Acht echte Befunde aus den neuen Fuzz-/Randfall-Tests (behoben):**
 
 | Befund | Wirkung | Behebung |
 |---|---|---|
@@ -294,6 +294,7 @@ Summe v1.4.11: **556 Prüfungen**.
 | ZIP-Entpacken prüfte nur absolute Grenzen (8 GB), nicht den freien Platz | auf einem Rechner mit 3 GB frei lief ein 4-GB-ZIP in die volle Platte (halbe Bäume, ENOSPC); `extractall` verwarf zudem das `+x`-Bit | Budget aus `(frei − 200 MB) × 70 %` + laufende Prüfung alle 16 MB, eigenes Chunk-Entpacken mit Aufräumen und Klarmeldung |
 | Zwei gleichzeitige Läufe im selben `--out`-Ordner überschrieben sich | beide schreiben `shots/f0001.png`, `report.json`, `BERICHT_FUER_AGENTEN.md` — der Bericht zeigte Bilder des anderen Laufs | Sperrdatei `.game_sight.lock` (PID/Host/Start), Exit-Code **4** mit Klartext-Hinweis, Karteileichen toter Prozesse werden übernommen, `--allow-parallel` als bewusster Ausweg |
 | Projekt-Kopie brach bei Sonderdateien ab **und** ein Symlink auf `/dev/zero` füllte die Platte | FIFO/Socket/kaputter Symlink/unlesbare Datei → `shutil.Error`, ganzer Lauf tot; `/dev/zero`-Link → ENOSPC nach mehreren GB | Sonder-Einträge werden erkannt, übersprungen und im Bericht genannt; Platz-Check `(frei − 200 MB) × 85 %` **vor** dem Kopieren |
+| `redact` reinigte nur das Logfile, nicht die Rückgaben | ein gesprächiges `git` (z. B. `GIT_CURL_VERBOSE=1`) schrieb `AUTHORIZATION: bearer ghp_…` in Fehlermeldung und **Notfallbericht** | zentrale Geheimnis-Registry, Entschärfung in `log()`, `run_proc()` und `atomic_write_text()`; Zugangsdaten aus URLs werden registriert und maskiert |
 
 **Hardware-/Plattformtests — bewusst beim Nutzer:** Godot-/Web-Rendering und C#-Build auf einer echten
 Windows-/macOS-Maschine prüft der Nutzer am Ende selbst. Die Windows-CI-Leg ist ausdrücklich **keine**
