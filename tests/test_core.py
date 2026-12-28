@@ -966,6 +966,106 @@ class TestSignalAbort(TmpMixin, unittest.TestCase):
         self.assertEqual(sg.signal_exit_code(sg.SignalAbort(int(signal.SIGTERM))), 143)
 
 
+def _has_pillow() -> bool:
+    try:
+        import PIL  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+class TestStaleOutputCleanup(TmpMixin, unittest.TestCase):
+    """v1.4.13: der Standard-Ausgabeordner wird wiederverwendet — alte Bilder dürfen nicht als aktuell gelten."""
+
+    def _shot(self, name: str) -> Path:
+        d = self.tmp / "out" / "shots"
+        d.mkdir(parents=True, exist_ok=True)
+        p = d / name
+        p.write_bytes(TINY_PNG)
+        return p
+
+    def test_stale_shots_and_sheets_are_removed(self):
+        out = self.tmp / "out"
+        keep = self._shot("f0000.png")
+        old1 = self._shot("f0001.png")
+        old2 = self._shot("f0002.png")
+        sheet_keep = out / "01_kontaktblatt.jpg"
+        sheet_old = out / "02_kontaktblatt.jpg"
+        sheet_keep.write_bytes(b"x")
+        sheet_old.write_bytes(b"x")
+        removed = sg.remove_stale_outputs(out, keep_shots={keep.resolve()},
+                                          keep_sheets={sheet_keep.resolve()}, remove_sheets=True)
+        self.assertEqual(removed, {"shots": 2, "sheets": 1})
+        self.assertTrue(keep.exists())
+        self.assertTrue(sheet_keep.exists())
+        self.assertFalse(old1.exists() or old2.exists() or sheet_old.exists())
+
+    def test_non_image_and_foreign_files_are_untouched(self):
+        out = self.tmp / "out"
+        keep = self._shot("f0000.png")
+        (out / "report.json").write_text("{}", encoding="utf-8")
+        (out / "BERICHT_FUER_AGENTEN.md").write_text("x", encoding="utf-8")
+        (out / "galerie.html").write_text("x", encoding="utf-8")
+        (out / ".game_sight.lock").write_text("{}", encoding="utf-8")
+        (out / "notizen.txt").write_text("x", encoding="utf-8")
+        (out / "logs").mkdir()
+        (out / "logs" / "godot.log").write_text("x", encoding="utf-8")
+        removed = sg.remove_stale_outputs(out, keep_shots={keep.resolve()}, keep_sheets=set(), remove_sheets=True)
+        self.assertEqual(removed, {"shots": 0, "sheets": 0})
+        for name in ("report.json", "BERICHT_FUER_AGENTEN.md", "galerie.html", ".game_sight.lock",
+                     "notizen.txt", "logs/godot.log"):
+            self.assertTrue((out / name).exists(), name)
+
+    def test_nothing_removed_when_current_run_has_no_images(self):
+        out = self.tmp / "out"
+        self._shot("f0001.png")
+        (out / "02_kontaktblatt.jpg").write_bytes(b"x")
+        # Lauf ohne Bilder/Blätter (z. B. rc=3): alter Stand bleibt erhalten
+        removed = sg.remove_stale_outputs(out, keep_shots=set(), keep_sheets=set(), remove_sheets=True)
+        self.assertEqual(removed, {"shots": 0, "sheets": 0})
+        self.assertTrue((out / "shots" / "f0001.png").exists())
+        self.assertTrue((out / "02_kontaktblatt.jpg").exists())
+
+    def _write_run(self, n_shots: int) -> dict:
+        out = self.tmp / "out"
+        recs = []
+        for i in range(n_shots):
+            p = self._shot(f"f{i:04d}.png")
+            recs.append({"tag": "start", "label": f"f{i}", "shot_file": p.name, "png_path": str(p),
+                         "has_image": True, "loaded": True})
+        args = sg.build_arg_parser().parse_args([])
+        return sg.write_reports(out, args,
+                                {"source_type": "local_project", "original_path": str(self.tmp)},
+                                {"engine": "godot", "records": recs, "work_base": str(self.tmp),
+                                 "project_meta": {"name": "Spiel"}}, 1.0)
+
+    def test_second_run_leaves_only_its_own_shots(self):
+        self._write_run(6)
+        summary = self._write_run(2)
+        shots = sorted(p.name for p in (self.tmp / "out" / "shots").glob("*.png"))
+        self.assertEqual(shots, ["f0000.png", "f0001.png"])
+        self.assertEqual(summary["stale_removed"]["shots"], 4)
+
+    def test_report_mentions_the_cleanup(self):
+        self._write_run(5)
+        self._write_run(1)
+        md = (self.tmp / "out" / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertIn("Aufgeräumt", md)
+        self.assertIn("früheren Läufen", md)
+        data = json.loads((self.tmp / "out" / "report.json").read_text(encoding="utf-8"))
+        self.assertIn("stale_removed", data)
+
+    @unittest.skipUnless(_has_pillow(), "Pillow fehlt (Kontaktblatt-Pfad nicht prüfbar)")
+    def test_old_contact_sheet_of_a_bigger_run_disappears(self):
+        self._write_run(12)
+        out = self.tmp / "out"
+        before = sorted(p.name for p in out.glob("*_kontaktblatt.*"))
+        self.assertGreaterEqual(len(before), 2, before)
+        self._write_run(2)
+        after = sorted(p.name for p in out.glob("*_kontaktblatt.*"))
+        self.assertEqual(len(after), 1, f"altes Blatt blieb liegen: {after}")
+
+
 class TestSecretScrubbing(TmpMixin, unittest.TestCase):
     """v1.4.12: ein GitHub-Token darf nirgends in Logs/Berichten landen.
 

@@ -301,6 +301,14 @@ Der Standard-Ausgabeordner ist persistent (nicht im flüchtigen `/tmp`): auf Lin
 auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `--out` oder `GAME_SIGHT_OUT`
 übersteuerbar.
 
+## Neu in v1.4.13 — keine Altlasten im Ausgabeordner
+
+| Bereich | Was v1.4.13 bringt |
+|---|---|
+| **Nur aktuelle Bilder im Ordner** | Der Standard-Ausgabeordner wird wiederverwendet. Bisher blieb `02_kontaktblatt.jpg` eines älteren, größeren Laufs liegen (samt alter Einzelbilder in `shots/`) — ein Agent, der den Ordner zeigt, präsentierte damit **veraltete** Bilder als aktuell. Jetzt räumt der Lauf seine Altlasten weg und schreibt es in den Bericht: „**Aufgeräumt:** 10 veraltete Einzelbilder und 1 Kontaktblatt aus früheren Läufen …". |
+| **Vorsichtig dabei** | Aufgeräumt wird nur, wenn der Lauf selbst Bilder/Blätter erzeugt hat (0-Screenshot-Lauf zerstört nichts) und nur eigene Bilddateien — `report.json`, `logs/`, `galerie.html`, Sperrdatei bleiben. |
+| **Mehr Tests** | **239 Kern-Tests** (+6), Coverage **48 %** — inkl. Nachweis, dass ein zweiter Lauf nur seine eigenen Shots hinterlässt. |
+
 ## Neu in v1.4.12 — ein Token landet garantiert nicht im Bericht
 
 | Bereich | Was v1.4.12 bringt |
@@ -498,11 +506,11 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 233 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 40 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
+| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 239 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 40 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (fünf offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + **10 (echter Godot-HTML5-Export im Browser)** + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
 | `csharp-e2e` | Suite-Gruppe 8 (Mono-Godot + `dotnet build` auf der Kopie) |
-| `platform-matrix` | **Windows** bei jedem Push (233 Kern-Tests ohne Engine, **Sonderdatei-/Shell-Tests sind POSIX-gebunden** — inkl. echtem `taskkill /T`-Timeout-Pfad) und **macOS auf Abruf** (`workflow_dispatch`, `macos-13`): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |
+| `platform-matrix` | **Windows** bei jedem Push (239 Kern-Tests ohne Engine, **Sonderdatei-/Shell-Tests sind POSIX-gebunden** — inkl. echtem `taskkill /T`-Timeout-Pfad) und **macOS auf Abruf** (`workflow_dispatch`, `macos-13`): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |
 
 Die Ergebnisse werden über `tests/ci_annotate.py` als **Check-Run-Annotation** veröffentlicht. Das ist Absicht: CI-Rohlogs und Artifacts liegen bei GitHub auf Azure-Blob-Storage, das eine Agenten-Sandbox mit Netzwerk-Allowlist (nur `github.com`/`api.github.com`) nicht erreicht. Annotationen sind dagegen per API lesbar:
 

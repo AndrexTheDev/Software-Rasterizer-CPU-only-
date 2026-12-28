@@ -3,6 +3,26 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.13] — 2026-12-28
+
+### Behoben
+- **Alte Bilder aus früheren Läufen blieben im Ausgabeordner liegen.** Der Standard-Ausgabeordner wird
+  bewusst wiederverwendet (`/home/user/game_sight_out`). Ein Lauf mit 12 Bildern erzeugt zwei Kontaktblätter —
+  lief danach ein Lauf mit 2 Bildern, blieb `02_kontaktblatt.jpg` **des alten Laufs** liegen, samt der 10
+  alten Einzelbilder in `shots/`. Wer den Ordner zeigte (Agent oder Mensch), präsentierte damit **veraltete**
+  Bilder als aktuell. Jetzt entfernt der Lauf seine Altlasten aus demselben Ordner und nennt es im Bericht:
+  „**Aufgeräumt:** 10 veraltete Einzelbilder und 1 Kontaktblatt aus früheren Läufen …".
+- Aufgeräumt wird **nur**, wenn der aktuelle Lauf selbst Bilder/Blätter erzeugt hat (ein Lauf mit 0 Screenshots
+  zerstört also nicht den vorherigen Stand), und ausschließlich eigene Bilddateien — `report.json`, `logs/`,
+  `galerie.html` und die Sperrdatei bleiben unangetastet.
+
+### Hinzugefügt
+- `remove_stale_outputs()` (Shots + Kontaktblätter, mit Schutzzonen) und `stale_removed` in `report.json`
+  bzw. der Zusammenfassung.
+- **6 neue Kern-Tests** (233 → 239): Altlasten werden entfernt, aktuelle Dateien und Fremddateien bleiben,
+  ohne eigene Bilder passiert nichts, zweiter Lauf hinterlässt nur seine eigenen Shots, Bericht nennt das
+  Aufräumen, und (mit Pillow) verschwindet das alte zweite Kontaktblatt.
+
 ## [1.4.12] — 2026-12-28
 
 ### Behoben
