@@ -62,6 +62,10 @@ jobs:
         run: |
           set -o pipefail
           python tests/run_tests.py --groups core --skip-external 2>&1 | tee -a "$CI_LOG"
+      - name: "Disk-voll-Test (tmpfs, 24 MB — Rest-Risiko 'volle Festplatte')"
+        run: |
+          set -o pipefail
+          sudo python tests/test_disk_full.py 2>&1 | tee -a "$CI_LOG"
       - name: Ergebnis in Annotation + Step-Summary
         if: always()
         run: python tests/ci_annotate.py

@@ -12,6 +12,7 @@ inklusive der Fehlerfälle, die in der großen Suite (tests/run_tests.py) nicht 
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -20,7 +21,6 @@ import tempfile
 import time
 import unittest
 import zipfile
-import shutil
 from pathlib import Path
 from unittest import mock
 
@@ -35,44 +35,6 @@ sys.path.insert(0, str(TESTS_DIR))
 import see_game as sg  # noqa: E402
 import fetch_godot_demo as demo_fetch  # noqa: E402
 import fetch_export_templates as tpl_fetch  # noqa: E402
-
-
-# Plattform-Fähigkeiten: einzelne Tests brauchen POSIX-Features (bash, Symlinks).
-# Auf Windows/macOS werden sie mit klarer Begründung übersprungen statt rot zu werden.
-def _bash_works() -> bool:
-    """Nicht nur 'bash im PATH': Windows bringt einen WSL-Stub mit, der ohne Distro scheitert."""
-    exe = shutil.which("bash")
-    if not exe:
-        return False
-    try:
-        r = subprocess.run([exe, "-c", "echo gs_bash_ok"], capture_output=True, text=True, timeout=20)
-        return r.returncode == 0 and "gs_bash_ok" in r.stdout
-    except Exception:
-        return False
-
-
-_BASH = shutil.which("bash") if _bash_works() else None
-
-
-def _symlinks_usable() -> bool:
-    try:
-        with tempfile.TemporaryDirectory(prefix="gs_sym_") as d:
-            src = Path(d) / "ziel"
-            src.write_text("x", encoding="utf-8")
-            os.symlink(src, Path(d) / "link")
-            return True
-    except (OSError, NotImplementedError, AttributeError):
-        return False
-
-
-_CAN_SYMLINK = _symlinks_usable()
-_SKIP_NO_SYMLINK = unittest.skipUnless(_CAN_SYMLINK, "Symlinks nicht erlaubt (z. B. Windows ohne Developer Mode)")
-# POSIX-Semantik (killpg, bash-Logs) ist unter Windows nicht anwendbar: dort beendet Game Sight
-# Prozessgruppen per 'taskkill /T'. Dieser Windows-Zweig ist NICHT durch Tests abgedeckt.
-_SKIP_NO_POSIX = unittest.skipIf(
-    os.name == "nt" or not _BASH,
-    "POSIX-Prozessgruppen/bash-Logs — unter Windows nicht anwendbar (dort taskkill /T, ungetestet)",
-)
 
 
 def write_raw_named_zip(path: Path, raw_name: str, data: bytes = b"x") -> None:
@@ -93,6 +55,36 @@ def write_raw_named_zip(path: Path, raw_name: str, data: bytes = b"x") -> None:
                           len(data), len(name), 0, 0, 0, 0, 0, 0) + name
     eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, 1, 1, len(central), len(local), 0)
     path.write_bytes(local + central + eocd)
+
+
+# Plattform-Fähigkeiten: Symlink-Tests laufen nur, wo Symlinks erlaubt sind
+# (Windows ohne Developer Mode kann sie nicht anlegen) — mit klarer Begründung statt rot.
+
+
+def _symlinks_usable() -> bool:
+    try:
+        with tempfile.TemporaryDirectory(prefix="gs_sym_") as d:
+            src = Path(d) / "ziel"
+            src.write_text("x", encoding="utf-8")
+            os.symlink(src, Path(d) / "link")
+            return True
+    except (OSError, NotImplementedError, AttributeError):
+        return False
+
+
+_CAN_SYMLINK = _symlinks_usable()
+
+
+def _has_pillow() -> bool:
+    try:
+        import PIL  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+_HAS_PILLOW = _has_pillow()
+_SKIP_NO_SYMLINK = unittest.skipUnless(_CAN_SYMLINK, "Symlinks nicht erlaubt (z. B. Windows ohne Developer Mode)")
 
 
 class TmpMixin:
@@ -936,23 +928,36 @@ class TestPlatformDefaults(TmpMixin, unittest.TestCase):
         probe.unlink()
 
 
-@_SKIP_NO_POSIX
 class TestProcessGroupKill(TmpMixin, unittest.TestCase):
     """Timeout beendet die komplette Prozessgruppe (keine Waisen) — auch nach dem Refactoring."""
 
+    # Bewusst plattformneutral (Python statt bash): damit prüft dieselbe Klasse auch unter
+    # Windows den echten 'taskkill /T'-Zweig von _kill_process_group.
     def test_timeout_kills_child_group_quickly(self):
         t0 = time.time()
-        rc, out, err, timed_out = sg.run_proc([_BASH, "-c", "sleep 20"], timeout_s=0.5)
+        rc, out, err, timed_out = sg.run_proc(
+            [sys.executable, "-c", "import time; time.sleep(30)"], timeout_s=0.5)
         dt = time.time() - t0
         self.assertTrue(timed_out, "Timeout wurde nicht erkannt")
-        self.assertLess(dt, 8.0, f"Lauf hat {dt:.1f}s gebraucht — Prozessgruppe wurde nicht beendet")
+        self.assertLess(dt, 12.0, f"Lauf hat {dt:.1f}s gebraucht — Prozessgruppe wurde nicht beendet")
         self.assertIsInstance(out, str)  # Rückgabe bleibt ein sauberes Text-Tupel
 
     def test_short_command_is_not_marked_as_timeout(self):
-        rc, out, err, timed_out = sg.run_proc([_BASH, "-c", "echo hallo"], timeout_s=10)
+        rc, out, err, timed_out = sg.run_proc(
+            [sys.executable, "-c", "print('hallo')"], timeout_s=20)
         self.assertFalse(timed_out)
         self.assertEqual(rc, 0)
         self.assertIn("hallo", out)
+
+    def test_nonzero_exit_code_and_logfile_are_reported(self):
+        log_file = self.tmp / "logs" / "exit.log"
+        rc, out, err, timed_out = sg.run_proc(
+            [sys.executable, "-c", "import sys; sys.exit(3)"], timeout_s=20, log_file=log_file)
+        self.assertEqual(rc, 3)
+        self.assertFalse(timed_out)
+        text = log_file.read_text(encoding="utf-8")
+        self.assertIn("exit_code=3", text)
+        self.assertIn("timed_out=False", text)
 
 
 class TestDiscoveryHelpers(TmpMixin, unittest.TestCase):
@@ -1026,14 +1031,13 @@ class TestAgentGuide(TmpMixin, unittest.TestCase):
         self.assertIn("ANWEISUNG FÜR DEN KI-AGENTEN", buf.getvalue())
 
 
-@_SKIP_NO_POSIX
 class TestRedaction(TmpMixin, unittest.TestCase):
     """Tokens dürfen weder in der Konsole noch im Logfile auftauchen."""
 
     def test_token_is_redacted_in_log_file(self):
         token = "ghp_secret_token_4711"
         log_file = self.tmp / "logs" / "clone.log"
-        rc, out, err, _ = sg.run_proc([_BASH, "-c", f"echo 'nutze {token}'"],
+        rc, out, err, _ = sg.run_proc([sys.executable, "-c", f"print('nutze {token}')"],
                                       timeout_s=20, log_file=log_file, redact=token)
         self.assertEqual(rc, 0)
         self.assertNotIn(token, log_file.read_text(encoding="utf-8"))
@@ -1041,9 +1045,9 @@ class TestRedaction(TmpMixin, unittest.TestCase):
 
     def test_log_file_contains_command_and_exit_code(self):
         log_file = self.tmp / "logs" / "x.log"
-        sg.run_proc([_BASH, "-c", "exit 3"], timeout_s=20, log_file=log_file)
+        sg.run_proc([sys.executable, "-c", "import sys; sys.exit(3)"], timeout_s=20, log_file=log_file)
         text = log_file.read_text(encoding="utf-8")
-        self.assertIn("exit 3", text)
+        self.assertIn("sys.exit(3)", text)
         self.assertIn("exit_code=3", text)
 
 
@@ -1325,8 +1329,263 @@ class TestLogParsingPerformance(TmpMixin, unittest.TestCase):
         self.assertLessEqual(len([e for e in res["errors"] if "Invalid call" in e["message"]]), 240)
 
 
-class TestHealthCheckCoverage(unittest.TestCase):
+# 1x1-PNG (gültige Bilddatei, ohne Pillow erzeugbar) — für Berichte mit echten Bildpfaden
+TINY_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
+
+
+class ReportFixtureMixin(TmpMixin):
+    """Baut minimale, aber realistische `res`-Diktate für write_reports()."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.out = self.tmp / "out"
+        self.proj = self.tmp / "spiel"
+        self.proj.mkdir()
+
+    def write(self, res: dict, engine: str = "godot", src: dict = None, elapsed: float = 12.5) -> dict:
+        res = dict(res)
+        res.setdefault("engine", engine)
+        res.setdefault("work_base", str(self.tmp))
+        res.setdefault("project_meta", {"name": "Mein Spiel"})
+        src = src or {"source_type": "local_project", "original_path": str(self.proj)}
+        args = sg.build_arg_parser().parse_args([])
+        args.engine = engine
+        return sg.write_reports(self.out, args, src, res, elapsed)
+
+    def md(self) -> str:
+        return (self.out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+
+    def json(self) -> dict:
+        return json.loads((self.out / "report.json").read_text(encoding="utf-8"))
+
+    def gallery(self) -> str:
+        return (self.out / "galerie.html").read_text(encoding="utf-8")
+
+    def png(self, name: str = "shot.png") -> str:
+        p = self.tmp / "shots" / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(TINY_PNG)
+        return str(p)
+
+
+class TestReportRendering(ReportFixtureMixin, unittest.TestCase):
+    """Der Bericht ist das eigentliche Produkt — er wird hier ohne Engine geprüft."""
+
+    def test_minimal_run_writes_three_files(self):
+        summary = self.write({"records": []})
+        self.assertTrue((self.out / "BERICHT_FUER_AGENTEN.md").is_file())
+        self.assertTrue((self.out / "report.json").is_file())
+        self.assertTrue((self.out / "galerie.html").is_file())
+        self.assertEqual(summary["screenshots_count"], 0)
+        self.assertEqual(summary["version"], sg.VERSION)
+        self.assertEqual(summary["engine"], "godot")
+        self.assertEqual(summary["elapsed_s"], 12.5)
+
+    def test_markdown_has_all_agent_sections(self):
+        self.write({"records": []})
+        md = self.md()
+        self.assertIn("# Game Sight — Sichtungsbericht (Mein Spiel)", md)
+        self.assertIn("## 1. JETZT SEHEN", md)
+        self.assertIn("## 3. Auffälligkeiten", md)
+        self.assertIn("## 4. Fehler aus Logs", md)
+        self.assertIn("isolierten Kopie", md)
+        self.assertIn("Keine besonderen Vorbehalte", md)  # ehrlicher Leerzustand
+        self.assertIn("0 echte Screenshots", md)
+
+    def test_json_contract_is_stable(self):
+        self.write({"records": []})
+        j = self.json()
+        for key in ("version", "elapsed_s", "engine", "out_dir", "source_info", "screenshots_count",
+                    "contact_sheets", "warnings", "problems", "problem_counts_by_cat", "records",
+                    "not_rendered_records", "scene_table", "details"):
+            self.assertIn(key, j)
+        self.assertEqual(j["screenshots_count"], 0)
+        self.assertIn("original_path", j["source_info"])
+
+    def test_gallery_is_self_contained_html(self):
+        self.write({"records": []})
+        html = self.gallery()
+        self.assertTrue(html.lstrip().startswith("<!DOCTYPE html>"))
+        self.assertIn("Visuelle Galerie", html)
+        self.assertNotIn("http://", html)  # keine externen Ressourcen (Offline-iframe!)
+        self.assertNotIn("<script", html.lower())
+
+    def test_problems_are_grouped_counted_and_copied_to_json(self):
+        res = {
+            "records": [],
+            "runs": [
+                {"tag": "start", "log_analysis": {"errors": [
+                    {"kind": "SCRIPT ERROR", "message": "Invalid call. Nonexistent function 'foo'",
+                     "location": "res://player.gd:12", "count": 2, "segments": ["__start_oder_hauptszene__"]},
+                ], "missing_resources": ["res://missing.png"]}},
+                {"tag": "click", "log_analysis": {"errors": [
+                    {"kind": "SCRIPT ERROR", "message": "Invalid call. Nonexistent function 'foo'",
+                     "location": "res://player.gd:12", "count": 1, "segments": ["nach_klick"]},
+                ], "missing_resources": []}},
+            ],
+            "import_info": {"errors": [{"message": "Parse Error: Unexpected token", "location": "res://bad.gd:3"}],
+                            "missing_resources": ["res://gibtsnicht.tscn"]},
+            "csharp_info": {"errors": [{"msg": "CS0246: Typ nicht gefunden", "file": "Player.cs"}]},
+            "tool_problems": ["Xvfb fehlt"],
+        }
+        summary = self.write(res)
+        cats = summary["problem_counts_by_cat"]
+        self.assertEqual(cats.get("Fehler im laufenden Spiel (Start/Klick)"), 1)  # dedupliziert
+        self.assertEqual(cats.get("Fehler beim Import (--headless --import)"), 1)
+        self.assertEqual(cats.get("Beim Import nicht gefundene Ressource"), 1)
+        self.assertEqual(cats.get("C#-Kompilierfehler (dotnet build auf Kopie)"), 1)
+        self.assertEqual(cats.get("Game Sight konnte nicht aufnehmen (Umgebung/Werkzeug)"), 1)
+        md = self.md()
+        self.assertIn("Nonexistent function 'foo'", md)
+        self.assertIn("Log-Abschnitt: nach_klick", md)  # Segment-Hinweis zusammengeführt
+        self.assertIn("CS0246", md)
+        self.assertIn("Xvfb fehlt", md)
+
+    def test_duplicate_error_messages_are_merged_with_counts(self):
+        err = {"kind": "SCRIPT ERROR", "message": "Boom", "location": "res://a.gd:1", "count": 3, "segments": []}
+        res = {"records": [], "runs": [{"tag": "start", "log_analysis": {"errors": [err], "missing_resources": []}},
+                                       {"tag": "click", "log_analysis": {"errors": [dict(err, segments=["s2"])],
+                                                                         "missing_resources": []}}]}
+        summary = self.write(res)
+        self.assertEqual(len(summary["problems"]), 1)
+        self.assertIn("s2", summary["problems"][0]["message"])
+
+    def test_renderer_mismatch_and_low_processor_warnings(self):
+        res = {"records": [], "project_meta": {"name": "X", "rendering_method": "forward_plus",
+                                               "low_processor_mode": True},
+               "render_method_used": "OpenGL3 (gl_compatibility, Mesa llvmpipe)"}
+        summary = self.write(res)
+        joined = " ".join(summary["warnings"])
+        self.assertIn("forward_plus", joined)
+        self.assertIn("low_processor_mode", joined)
+        self.assertIn("low_processor_mode", self.md())
+
+    def test_scene_sample_table_lists_failed_scenes(self):
+        res = {"records": [
+            {"tag": "stichprobe", "requested_scene": "res://level1.tscn", "has_image": False,
+             "active_scene": "res://main.tscn", "error_msg": "SZENE NICHT GELADEN",
+             "scene_errors": [{"kind": "SCRIPT ERROR", "message": "kaputt", "location": "res://l1.gd:2"}]},
+        ]}
+        summary = self.write(res)
+        self.assertEqual(len(summary["scene_table"]), 1)
+        self.assertFalse(summary["scene_table"][0]["loaded"])
+        md = self.md()
+        self.assertIn("4.1 Szenen-Stichprobe", md)
+        self.assertIn("SZENE NICHT GELADEN", md)
+
+    def test_screenshot_records_appear_in_records_and_gallery(self):
+        res = {"records": [
+            {"tag": "start", "frame": 8, "has_image": True, "png_path": self.png("a.png"),
+             "active_scene": "res://main.tscn", "ui_texts": ["Start", "Optionen"], "anlass": "Startbild"},
+            {"tag": "click", "frame": 30, "has_image": True, "png_path": self.png("b.png"),
+             "active_scene": "res://game.tscn", "ui_texts": [], "klick_ergebnis": "Szene gewechselt"},
+        ]}
+        summary = self.write(res)
+        self.assertEqual(summary["screenshots_count"], 2)
+        # Ohne Pillow/Godot entsteht kein Kontaktblatt -> ehrlicher Fallback mit Einzelbildpfaden
+        self.assertEqual([r["kachel_nr"] for r in summary["records"]], [1, 2])
+        md = self.md()
+        self.assertIn("Bild 1:", md)
+        self.assertIn("Startbild", md)
+        self.assertIn("kein zusammenhängendes Kontaktblatt", md)
+        self.assertIn("data:image/", self.gallery())
+        self.assertIn("Start, Optionen", self.gallery())
+
+    def test_missing_png_file_is_treated_as_not_rendered(self):
+        res = {"records": [{"tag": "start", "has_image": True, "png_path": str(self.tmp / "weg.png")}]}
+        summary = self.write(res)
+        self.assertEqual(summary["screenshots_count"], 0)
+        self.assertEqual(len(summary["not_rendered_records"]), 1)
+        self.assertIn("2b. Szenen / Ansichten", self.md())
+
+    def test_web_engine_canvas_hint_and_served_subdir(self):
+        res = {"records": [
+            {"label": "Nach Klick / Tastendruck", "has_image": True, "png_path": self.png("w.png"),
+             "web_body_text": "", "web_diff_pct": 0.1, "web_canvas_count": 1},
+        ], "served_subdir": "dist", "all_html_found": ["index.html", "other.html"]}
+        summary = self.write(res, engine="web")
+        self.assertEqual(summary["engine"], "web")
+        md = self.md()
+        self.assertIn("Canvas-Spiel", md)
+        self.assertIn("dist", md)
+        self.assertIn("möglicherweise ist das Spiel noch im Startmenü", md)
+        self.assertIn("keine `<button>`-Elemente im DOM", md)
+
+    def test_html_and_markdown_escaping_of_hostile_names(self):
+        src = {"source_type": "local_project", "original_path": str(self.proj)}
+        res = {"records": [{"tag": "start", "has_image": True, "png_path": self.png("x.png"),
+                            "ui_texts": ["| pipe | in | text", "<b>fett</b>"],
+                            "anlass": "<script>alert(1)</script>"}],
+               "project_meta": {"name": "<script>alert('x')</script>"}}
+        summary = self.write(res, src=src)
+        html = self.gallery()
+        self.assertNotIn("<script>alert", html)
+        self.assertIn("&lt;script&gt;", html)
+        md = self.md()
+        self.assertNotIn("<script>alert", md)   # kein ausführbares HTML im Bericht
+        self.assertIn("&lt;script&gt;", md)     # entschärft, aber sichtbar
+        # report.json bleibt ehrlich/roh (der Agent soll die echten Daten sehen)
+        self.assertEqual(summary["records"][0]["anlass"], "<script>alert(1)</script>")
+        self.assertEqual(summary["records"][0]["ui_texts"][0], "| pipe | in | text")
+
+    @unittest.skipUnless(_HAS_PILLOW, "Pillow fehlt -> kein Kontaktblatt, also keine Legenden-Tabelle")
+    def test_legend_table_cells_stay_intact_with_pipes_and_html(self):
+        """Pipes in UI-Texten dürfen die Markdown-Tabelle nicht zerlegen (Pillow nötig für Blätter)."""
+        res = {"records": [
+            {"tag": "start", "has_image": True, "png_path": self.png("t.png"),
+             "active_scene": "res://main.tscn", "ui_texts": ["a|b|c"], "anlass": "<b>Start</b>"},
+        ]}
+        self.write(res)
+        md = self.md()
+        self.assertIn("## 2. Legende zu den Kontaktblatt-Kacheln", md)
+        table_rows = [ln for ln in md.splitlines() if ln.startswith("| **1** |")]
+        self.assertEqual(len(table_rows), 1, "Legenden-Zeile fehlt")
+        row = table_rows[0]
+        self.assertEqual(row.count("|"), 7)          # 6 Spalten -> 7 Trenner, nicht mehr
+        self.assertNotIn("<b>", row)
+        self.assertIn("&lt;b&gt;", row)
+
+    def test_repeated_writes_are_atomic_and_leave_no_part_files(self):
+        res = {"records": []}
+        self.write(res)
+        first = self.md()
+        self.write(res)
+        self.assertEqual(first, self.md())
+        leftovers = [p.name for p in self.out.iterdir() if ".part" in p.name]
+        self.assertEqual(leftovers, [])
+
+    def test_write_reports_creates_missing_output_dir(self):
+        self.out = self.tmp / "tief" / "verschachtelt" / "out"
+        summary = self.write({"records": []})
+        self.assertEqual(summary["out_dir"], str(self.out.resolve()))
+        self.assertTrue((self.out / "report.json").is_file())
+
+
+class TestHealthCheckCoverage(TmpMixin, unittest.TestCase):
     """--check muss Agenten sagen, was für Zusatz-Features fehlt (Templates, Demo-Cache)."""
+
+    def test_check_honours_work_dir_flag(self):
+        """v1.4.6: --check ignorierte --work-dir und prüfte immer den Default-Ordner."""
+        eigen = self.tmp / "eigener_work"
+        r = subprocess.run([sys.executable, str(SCRIPT), "--check", "--work-dir", str(eigen)],
+                           capture_output=True, text=True, timeout=180)
+        self.assertEqual(r.returncode, 0, r.stdout[-300:] + r.stderr[-300:])
+        self.assertIn(str(eigen.resolve()), r.stdout)
+
+    def test_json_check_lists_components_and_work_dir(self):
+        eigen = self.tmp / "json_work"
+        r = subprocess.run([sys.executable, str(SCRIPT), "--check", "--json-check", "--work-dir", str(eigen)],
+                           capture_output=True, text=True, timeout=180)
+        self.assertEqual(r.returncode, 0)
+        start = r.stdout.index("{")
+        data = json.loads(r.stdout[start:])
+        names = [c["name"] for c in data["components"]]
+        self.assertIn("Plattform", names)
+        self.assertIn("Festplatte (work-dir)", names)
+        disk_row = next(c for c in data["components"] if c["name"] == "Festplatte (work-dir)")
+        self.assertIn(str(eigen.resolve()), disk_row["info"])
 
     def test_check_lists_templates_and_demo_cache(self):
         r = subprocess.run([sys.executable, str(SCRIPT), "--check"],

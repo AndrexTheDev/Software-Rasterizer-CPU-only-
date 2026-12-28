@@ -301,6 +301,15 @@ Der Standard-Ausgabeordner ist persistent (nicht im flüchtigen `/tmp`): auf Lin
 auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `--out` oder `GAME_SIGHT_OUT`
 übersteuerbar.
 
+## Neu in v1.4.6 — volle Festplatte, fremde Projektnamen und mehr Testtiefe
+
+| Bereich | Was v1.4.6 bringt |
+|---|---|
+| **Volle Festplatte ist jetzt getestet** | `tests/test_disk_full.py` legt ein 24-MB-`tmpfs` an, füllt es und prüft: vorhandener Bericht bleibt **heil** (kein 0-Byte-File), keine `.part`-Reste, `copy_project_to` bricht ab, Quellprojekt unangetastet, echter CLI-Lauf endet mit **`rc=2`**, deutscher Meldung, **ohne Traceback** und schreibt den Notfallbericht. Läuft im CI-Lint-Job mit root; ohne root sauberes `[SKIP]` mit Nachhol-Befehl. |
+| **`--check --work-dir` wirkt jetzt** | Vorher prüfte `--check` immer den Default-Ordner — die Platz-Warnung galt also für die falsche Platte. Jetzt zählt der Ordner, den ein Lauf wirklich benutzt. |
+| **Kein Markdown-Injection-Risiko mehr** | Projektname, Szenennamen, UI-Texte und Fehlermeldungen stammen aus dem (potenziell fremden) Spiel. `<`/`>` und Backticks werden beim Einbau in `BERICHT_FUER_AGENTEN.md` entschärft (z. B. `<img onerror=…>` landet nicht mehr roh im Bericht), Pipes werden in Tabellenzellen ersetzt. `report.json` bleibt roh und ehrlich. |
+| **Mehr Testtiefe** | **153 Kern-Tests** (vorher 135), Coverage der Kern-Tests **32 % → 36 %**: die komplette Berichts-Ausgabe (`write_reports`) wird jetzt ohne Engine geprüft — Markdown-Abschnitte, JSON-Vertrag, Galerie, Fehler-Gruppierung, Szenen-Stichprobe, Escaping, Atomarität. |
+
 ## Neu in v1.4.5 — auch außerhalb von Linux getestet (und dort lauffähig gemacht)
 
 | Bereich | Was v1.4.5 bringt |
@@ -431,7 +440,7 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 135 `unittest`-Kern-Tests (mit Coverage-Bericht), Suite-Gruppen 1 + 1b (ohne Engine) |
+| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 153 `unittest`-Kern-Tests (mit Coverage-Bericht), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + **10 (echter Godot-HTML5-Export im Browser)** + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
 | `csharp-e2e` | Suite-Gruppe 8 (Mono-Godot + `dotnet build` auf der Kopie) |
