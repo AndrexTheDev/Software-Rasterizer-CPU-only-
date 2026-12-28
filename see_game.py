@@ -244,6 +244,18 @@ def atomic_write_text(path: Path, text: str) -> None:
             pass
 
 
+def workspace_search_root() -> Optional[Path]:
+    """Wurzel der automatischen Spielsuche: /home/user im Arena-Sandbox, sonst das Home-Verzeichnis.
+
+    Vorher war "/home/user" hart kodiert — unter Windows/macOS läuft diese Suche damit ins Leere
+    (bzw. auf ein nicht existierendes Laufwerks-relatives Verzeichnis).
+    """
+    if _IS_WINDOWS or sys.platform == "darwin":
+        return Path.home()
+    arena_home = Path("/home/user")
+    return arena_home if arena_home.exists() else Path.home()
+
+
 def default_out_dir() -> Path:
     """Plattformbewusster Default-Ausgabeordner (persistent, nicht im flüchtigen /tmp).
 
@@ -654,8 +666,9 @@ def prepare_source(args: argparse.Namespace, run_dir: Path, out_dir: Path,
 
     # Automatische Suche in cwd und Workspace (/home/user)
     search_roots = [Path.cwd().resolve()]
-    ws = Path("/home/user")
-    if ws.exists() and ws.resolve() not in search_roots and not getattr(args, "no_home_search", False):
+    ws = workspace_search_root()
+    if ws is not None and ws.exists() and ws.resolve() not in search_roots \
+            and not getattr(args, "no_home_search", False):
         search_roots.append(ws.resolve())
     script_dir = Path(__file__).resolve().parent
     # WICHTIG: Liegt das Spiel im selben Ordner wie see_game.py (häufig: Tool liegt im Spiel-Repo-Root),

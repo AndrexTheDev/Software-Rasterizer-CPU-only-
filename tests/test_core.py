@@ -39,7 +39,19 @@ import fetch_export_templates as tpl_fetch  # noqa: E402
 
 # Plattform-Fähigkeiten: einzelne Tests brauchen POSIX-Features (bash, Symlinks).
 # Auf Windows/macOS werden sie mit klarer Begründung übersprungen statt rot zu werden.
-_HAS_BASH = shutil.which("bash") is not None
+def _bash_works() -> bool:
+    """Nicht nur 'bash im PATH': Windows bringt einen WSL-Stub mit, der ohne Distro scheitert."""
+    exe = shutil.which("bash")
+    if not exe:
+        return False
+    try:
+        r = subprocess.run([exe, "-c", "echo gs_bash_ok"], capture_output=True, text=True, timeout=20)
+        return r.returncode == 0 and "gs_bash_ok" in r.stdout
+    except Exception:
+        return False
+
+
+_HAS_BASH = _bash_works()
 
 
 def _symlinks_usable() -> bool:
@@ -61,7 +73,10 @@ _SKIP_NO_BASH = unittest.skipUnless(_HAS_BASH, "bash nicht im PATH (nur POSIX-Ru
 class TmpMixin:
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory(prefix="gs_core_")
-        self.tmp = Path(self._tmp.name)
+        # resolve(): unter Windows liefert %TEMP% oft einen 8.3-Kurznamen (RUNNER~1), der
+        # nicht identisch mit den von see_game.py aufgelösten Pfaden ist -> Vergleichstests
+        # schlugen nur deshalb fehl.
+        self.tmp = Path(self._tmp.name).resolve()
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
@@ -349,7 +364,8 @@ class TestScenePriority(TmpMixin, unittest.TestCase):
 class TestOriginalPathHint(unittest.TestCase):
     def test_local_project_is_mapped_back(self):
         hint = sg.original_path_hint("sub", {"source_type": "local_project", "original_path": "/work/spiel"})
-        self.assertEqual(hint, "/work/spiel/sub")
+        # native Trennzeichen: auf Windows ist "\work\spiel\sub" korrekt
+        self.assertEqual(hint, str(Path("/work/spiel") / "sub"))
 
     def test_zip_keeps_zip_reference(self):
         hint = sg.original_path_hint(".", {"source_type": "zip", "zip": "https://x/y.zip", "used_subdir_in_zip": "paket"})

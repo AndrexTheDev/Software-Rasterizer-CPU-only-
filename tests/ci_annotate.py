@@ -20,8 +20,9 @@ from __future__ import annotations
 import os
 import pathlib
 
-# GitHub kürzt einzelne Annotationen (praktisch ~4000 Zeichen) -> bewusst klein halten.
-MAX_ANNOTATION = 3800
+# GitHub akzeptiert Annotationen bis 64 KB; wir bleiben deutlich darunter, wollen aber
+# vollständige Tracebacks sehen (die ersten Windows-Läufe wurden abgeschnitten).
+MAX_ANNOTATION = 20000
 
 
 def _emit(level: str, title: str, text: str) -> None:
