@@ -749,6 +749,48 @@ class TestStaleRunDirs(TmpMixin, unittest.TestCase):
         self.assertTrue(other.exists())
 
 
+class TestStaleRunDirCleanup(TmpMixin, unittest.TestCase):
+    """v1.4.7: auch *volle* Rest-Ordner abgebrochener Läufe werden irgendwann entfernt (Plattenfresser)."""
+
+    def _mk(self, name: str, with_content: bool, age_hours: float) -> Path:
+        d = self.tmp / "work" / name
+        d.mkdir(parents=True)
+        if with_content:
+            (d / "isolated_copy").mkdir()
+            (d / "isolated_copy" / "project.godot").write_text("[application]\n", encoding="utf-8")
+        old = time.time() - age_hours * 3600
+        os.utime(d, (old, old))
+        return d
+
+    def test_empty_dir_removed_after_24h(self):
+        d = self._mk("run_leer_alt", False, 30)
+        self.assertEqual(sg.prune_stale_run_dirs(self.tmp / "work"), ["run_leer_alt"])
+        self.assertFalse(d.exists())
+
+    def test_full_dir_kept_before_72h(self):
+        d = self._mk("run_voll_mittel", True, 48)
+        self.assertEqual(sg.prune_stale_run_dirs(self.tmp / "work"), [])
+        self.assertTrue(d.exists())
+
+    def test_full_dir_removed_after_72h(self):
+        d = self._mk("run_voll_alt", True, 80)
+        self.assertEqual(sg.prune_stale_run_dirs(self.tmp / "work"), ["run_voll_alt"])
+        self.assertFalse(d.exists())
+
+    def test_fresh_dirs_and_foreign_dirs_are_untouched(self):
+        fresh = self._mk("run_frisch", True, 1)
+        cache = self._mk("godot_cache", True, 500)
+        other = self._mk("isolated_home", True, 500)
+        self.assertEqual(sg.prune_stale_run_dirs(self.tmp / "work"), [])
+        for d in (fresh, cache, other):
+            self.assertTrue(d.exists(), d.name)
+
+    def test_thresholds_are_configurable(self):
+        d = self._mk("run_voll_2h", True, 2)
+        self.assertEqual(sg.prune_stale_run_dirs(self.tmp / "work", min_age_hours_full=1), ["run_voll_2h"])
+        self.assertFalse(d.exists())
+
+
 class TestAtomicWrites(TmpMixin, unittest.TestCase):
     """Berichte/Galerie werden atomar geschrieben (nie halbe Dateien im --out-Ordner)."""
 

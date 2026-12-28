@@ -197,20 +197,33 @@ def run_proc(
     return p.returncode, out, err, timed_out
 
 
-def prune_stale_run_dirs(work_base: Path, min_age_hours: float = 24.0) -> List[str]:
-    """Entfernt leere run_*-Ordner, die ältere Läufe nach harten Abbrüchen hinterlassen haben."""
+def prune_stale_run_dirs(work_base: Path, min_age_hours: float = 24.0,
+                         min_age_hours_full: float = 72.0) -> List[str]:
+    """Räumt Rest-Ordner abgebrochener Läufe auf.
+
+    Zwei Stufen, damit weder Platz noch fremder Inhalt unnötig verloren geht:
+    - **leere** `run_*`-Ordner ab `min_age_hours` (24 h, wie bisher),
+    - **volle** `run_*`-Ordner (isolierte Projektkopie nach SIGKILL/Abbruch) ab `min_age_hours_full` (72 h).
+      Ohne die zweite Stufe blieb eine komplette Projektkopie für immer liegen — bei wiederholten Läufen
+      ein echter Plattenfresser (siehe Disk-voll-Test).
+    Andere Ordner (`godot_cache`, `isolated_home`, …) werden nie angefasst.
+    """
     removed: List[str] = []
-    cutoff = time.time() - min_age_hours * 3600
+    now = time.time()
     try:
         for child in work_base.iterdir():
             if not child.is_dir() or not child.name.startswith("run_"):
                 continue
             try:
-                if child.stat().st_mtime > cutoff:
-                    continue
-                if not any(child.iterdir()):
+                age_h = (now - child.stat().st_mtime) / 3600.0
+                is_empty = not any(child.iterdir())
+                if is_empty and age_h >= min_age_hours:
                     child.rmdir()
                     removed.append(child.name)
+                elif not is_empty and age_h >= min_age_hours_full:
+                    shutil.rmtree(child, ignore_errors=True)
+                    if not child.exists():
+                        removed.append(child.name)
             except OSError:
                 continue
     except OSError:
@@ -4456,7 +4469,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         (out_dir / "logs").mkdir(parents=True, exist_ok=True)
     work_base = safe_work_root(args.work_dir)
     for stale in prune_stale_run_dirs(work_base):
-        log(f"Aufgeräumt: leerer Rest-Ordner {stale} aus einem früheren, hart abgebrochenen Lauf.")
+        log(f"Aufgeräumt: Rest-Ordner {stale} aus einem früheren, hart abgebrochenen Lauf "
+            f"(leer ab 24 h, mit Inhalt ab 72 h — Kopien alter Läufe werden nicht ewig aufbewahrt).")
     run_dir = work_base / f"run_{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
     run_dir.mkdir(parents=True, exist_ok=True)
 
