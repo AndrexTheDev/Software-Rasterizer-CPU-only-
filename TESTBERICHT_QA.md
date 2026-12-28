@@ -1,7 +1,7 @@
 # QA-Bericht — Game Sight (`see_game.py`) „auf Herz und Nieren"
 
 **Datum:** 2026-12-27 · **Branch:** `arena/2010df00-software-rasterizer-cpu-only`
-**Geprüfte Anwendung:** `see_game.py` (Game Sight v1.4.2, 4.446 Zeilen Python) + Testsuite `tests/run_tests.py`
+**Geprüfte Anwendung:** `see_game.py` (Game Sight v1.4.3, 4.446 Zeilen Python) + Testsuite `tests/run_tests.py`
 **Status nach der Finalisierung:** alle 13 Fehler (F1–F14) und alle 9 Rest-Risiken (N1–N9) **behoben** (v1.4.0),
 zusätzlich **v1.4.1**: atomare Berichts-Dateien, Plattform-Hinweise (Windows/macOS), echtes `repo_templates/`+
 `examples/`, aufgeräumte Ablage, 97 Kern-Tests — Änderungsliste in `CHANGELOG.md`
@@ -19,10 +19,10 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 |---|---|---|
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
-| Grüne Prüfungen in CI | – | ✅ **194 Prüfungen, 4/4 Jobs grün** (v1.4.2, Lauf 52180685648) |
+| Grüne Prüfungen in CI | – | ✅ **208 Prüfungen, 4/4 Jobs grün** (v1.4.3, Lauf 52266515721) — inkl. echtem Godot-HTML5-Export im Browser |
 | Echte Defekte gefunden | – | **13 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
-| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **112** (v1.4.2) |
+| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **120** (v1.4.3) |
 
 ---
 
@@ -62,7 +62,7 @@ Letzter grüner Lauf: **run 52175422297** (Commit `2ebd820`) — https://github.
 | Härtetests Web (`tests/test_edge_web.py`) | 6/6 |
 | **Summe** | **113 Prüfungen grün** |
 
-Gruppe 10 (Godot-HTML5-Export) ist **nicht** gelaufen: braucht ~1 GB offizielle Export-Templates (bewusst nicht im Repo). Gruppe 12 (offizielle Godot-Demos) lief ab v1.4.2 in der CI mit drei spärlich geladenen Demos (2D/UI/3D) — siehe Abschnitt 8.
+**Ab v1.4.3 laufen auch die vorher offenen Zusatz-Gruppen in der CI:** Gruppe 10 (echter Godot-HTML5-Export im Browser, Templates per `tests/fetch_export_templates.py` gecacht) und Gruppe 12 (drei offizielle Godot-Demos, spärlich geladen) — Zahlen in Abschnitt 8.
 
 ---
 
@@ -205,7 +205,7 @@ Nicht getestet (und daher nicht bewertet):
 1. **Private Repos mit Token** — kein Nutzer-Token vorhanden; nur öffentliche Klone (Datei-Repo + 2048 auf GitHub) verifiziert.
 2. **Echtes Godot-3-Spiel** — nur der Warnpfad mit einem künstlichen `config_version=3`-Projekt.
 3. **`forward_plus`/Vulkan** und **4K** — nur Rechenlogik (Auflösungsformel) geprüft, nicht gerendert.
-4. **Godot-Web-Export (Gruppe 10)** — Export-Templates (>1 GB) nicht verfügbar.
+4. **Godot-Web-Export (Gruppe 10)** — seit v1.4.3 in der CI mit echten offiziellen Export-Templates live gebaut und im Browser gespielt; lokal hier nicht möglich (1,3-GB-Download gesperrt).
 5. **Offizielle Godot-Demos (Gruppe 12)** — seit v1.4.2 in der CI für drei Demos live gerendert (2D/UI/3D, spärlich geladen); die übrigen Demos des Sammelrepos bleiben ungeprüft.
 6. **Windows/macOS** — alle Aussagen gelten für Linux.
 7. **Sehr große Spiele/Performance** — gemessene Laufzeiten hier: 6 Godot-Gruppen ~50 s auf dem Runner; keine Aussage über 3D-Kracher aus dem README („0,5 s pro Frame").
@@ -216,6 +216,7 @@ Nicht getestet (und daher nicht bewertet):
 ## 8. Änderungen in diesem Branch (Commits)
 
 ```
+a06616a v1.4.3: echter Godot-Web-Export in der CI (Template-Fetcher mit Cache, Gruppe 10 selbstheilend, Backslash-Fix), 120 Kern-Tests
 57138a9 v1.4.2: Demo-Fetcher (GitHub-API, spärlich) + CI-Gruppe 12 mit offiziellen Godot-Demos + Coverage-Bericht (112 Kern-Tests)
 381f62a v1.4.1: Erkennungs-/Guide-/Redaktions-Tests, toleranter Frame-Parser (97 Kern-Tests)
 faecd7c v1.4.1: Ablage aufgeräumt (repo_templates/, examples/, Fixture-Herkunft), frisches Testprotokoll
@@ -231,16 +232,16 @@ b50ca35 CI: Suite-Ausgabe als Annotation veröffentlichen (tests/ci_annotate.py)
 179626b QA: Testsuite lauffähig machen (Fixtures rekonstruiert), echte Bugs fixen, CI mit Xvfb/Godot/Chromium
 ```
 
-**CI-Nachweis v1.4.2** (`57138a9`, Lauf `52180685648`, 4/4 Jobs grün):
+**CI-Nachweis v1.4.3** (`a06616a`, Lauf `52266515721`, 4/4 Jobs grün):
 
 | Job | Ergebnis |
 |---|---|
-| `lint-and-core` | **112** `unittest`-Kern-Tests OK, Suite-Gruppen 1+1b **14/14**, Coverage der Kern-Tests **31 %**, ruff E9/F sauber |
-| `godot-e2e` | Suite **35/35** (inkl. **3 offizieller Godot-Demos** aus Gruppe 12: `dodge_the_creeps`, `control_gallery`, `squash_the_creeps`), Härtetests **13/13** |
-| `web-e2e` | Suite **8/8**, Härtetests **6/6** |
+| `lint-and-core` | **120** `unittest`-Kern-Tests OK, Suite-Gruppen 1+1b **14/14**, Coverage der Kern-Tests **31 %**, ruff E9/F sauber |
+| `godot-e2e` | Suite **35/35** (inkl. **3 offizieller Godot-Demos** aus Gruppe 12), Härtetests **13/13** |
+| `web-e2e` | Suite **14/14** — inkl. **Gruppe 10: echter Godot-HTML5-Export** (`index.html` + `.pck` + `.wasm`), im Chromium gespielt, Canvas reagiert (Pixel-Diff, 0 JS-Fehler) und Quell-Fixture unverändert — plus Härtetests **6/6** |
 | `csharp-e2e` | Suite **6/6** |
 
-Summe: **194 Prüfungen grün** (v1.4.0: 143 → v1.4.1: 173 → v1.4.2: 194; die Differenz sind 15 neue Kern-Tests und 6 Prüfungen an echten Godot-Demos).
+Summe: **208 Prüfungen grün** (v1.4.0: 143 → v1.4.1: 173 → v1.4.2: 194 → v1.4.3: 208; die Differenz sind 8 neue Kern-Tests und 6 Prüfungen am echten Web-Export).
 
 **Neue/geänderte Dateien:** `.github/workflows/ci.yml`, `.gitignore`, `tests/run_tests.py` (aus Root verschoben + gefixt), `tests/fixtures/**` (8 Fixtures rekonstruiert), `tests/test_core.py`, `tests/test_edge_godot.py`, `tests/test_edge_web.py`, `tests/ci_annotate.py`, `tests/fetch_godot_demo.py` (Demo-Downloader), `tests/test_results*.txt`, `see_game.py`, `README.md`, `CHANGELOG.md`, `repo_templates/**`, `examples/**`.
 
