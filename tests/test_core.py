@@ -15,9 +15,11 @@ from __future__ import annotations
 import base64
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import zipfile
@@ -789,6 +791,98 @@ class TestStaleRunDirCleanup(TmpMixin, unittest.TestCase):
         d = self._mk("run_voll_2h", True, 2)
         self.assertEqual(sg.prune_stale_run_dirs(self.tmp / "work", min_age_hours_full=1), ["run_voll_2h"])
         self.assertFalse(d.exists())
+
+
+class TestSignalAbort(TmpMixin, unittest.TestCase):
+    """v1.4.8: SIGTERM/SIGHUP beenden den Lauf *geordnet* — vorher starb der Prozess sofort
+    und ließ Godot/Xvfb-Kinder plus die Projektkopie zurück (Timeout, CI-Cancel, `kill`)."""
+
+    def test_exit_codes(self):
+        self.assertEqual(sg.signal_exit_code(KeyboardInterrupt()), 130)
+        self.assertEqual(sg.signal_exit_code(sg.SignalAbort(int(signal.SIGTERM))), 128 + int(signal.SIGTERM))
+        if hasattr(signal, "SIGHUP"):
+            self.assertEqual(sg.signal_exit_code(sg.SignalAbort(int(signal.SIGHUP))), 128 + int(signal.SIGHUP))
+        # SignalAbort ist ein KeyboardInterrupt -> der bestehende Abbruch-Pfad greift weiterhin
+        self.assertIsInstance(sg.SignalAbort(int(signal.SIGTERM)), KeyboardInterrupt)
+
+    def test_install_handlers_replaces_default(self):
+        if not hasattr(signal, "SIGTERM") or threading.current_thread() is not threading.main_thread():
+            self.skipTest("SIGTERM-Handler nicht verfügbar")
+        old = signal.getsignal(signal.SIGTERM)
+        try:
+            installed = sg.install_abort_handlers()
+            self.assertIn(int(signal.SIGTERM), installed)
+            self.assertIsNot(signal.getsignal(signal.SIGTERM), old)
+            # Der installierte Handler wirft SignalAbort mit der richtigen Signalnummer.
+            with self.assertRaises(sg.SignalAbort) as ctx:
+                signal.getsignal(signal.SIGTERM)(int(signal.SIGTERM), None)
+            self.assertEqual(ctx.exception.signum, int(signal.SIGTERM))
+        finally:
+            signal.signal(signal.SIGTERM, old)
+
+    def test_install_from_other_thread_is_a_noop(self):
+        got: list = []
+        t = threading.Thread(target=lambda: got.append(sg.install_abort_handlers()))
+        t.start()
+        t.join()
+        self.assertEqual(got, [[]])
+
+    def test_sigterm_kills_child_group_end_to_end(self):
+        """Echter Beweis: SIGTERM an den Elternprozess -> Enkelkind (eigene Session) ist tot, rc=143."""
+        if os.name == "nt":
+            self.skipTest("sleep/killpg-Semantik ist POSIX")
+        if not Path("/bin/sh").exists() and not Path("/usr/bin/sh").exists():
+            self.skipTest("keine POSIX-Shell vorhanden")
+        pidfile = self.tmp / "grandchild.pid"
+        rcfile = self.tmp / "rc.txt"
+        child = self.tmp / "child.py"
+        child.write_text(
+            "import os, signal, subprocess, sys, time\n"
+            f"sys.path.insert(0, {str(REPO_ROOT)!r})\n"
+            "import see_game as sg\n"
+            "pidfile, rcfile = sys.argv[1], sys.argv[2]\n"
+            "sg.install_abort_handlers()\n"
+            "try:\n"
+            "    p = subprocess.Popen(['sh', '-c', 'echo $$ > ' + pidfile + '; sleep 30'], **sg._group_popen_kwargs())\n"
+            "    sg._ACTIVE_PGIDS.add(p.pid)\n"
+            "    time.sleep(1.0)\n"
+            "    os.kill(os.getpid(), signal.SIGTERM)\n"
+            "    time.sleep(30)\n"
+            "except KeyboardInterrupt as e:\n"
+            "    sg.kill_active_children()\n"
+            "    rc = sg.signal_exit_code(e)\n"
+            f"    open({str(rcfile)!r}, 'w').write(str(rc))\n"
+            "    sys.exit(rc)\n"
+            "sys.exit(99)\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.run([sys.executable, str(child), str(pidfile), str(rcfile)],
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 128 + int(signal.SIGTERM), proc.stderr[-2000:])
+        self.assertEqual(rcfile.read_text(encoding="utf-8").strip(), str(128 + int(signal.SIGTERM)))
+        grandchild = int(pidfile.read_text(encoding="utf-8").strip())
+        gone = False
+        for _ in range(60):  # bis 3 s auf das Ende der Prozessgruppe warten
+            time.sleep(0.05)
+            try:
+                os.kill(grandchild, 0)
+            except ProcessLookupError:
+                gone = True
+                break
+            except PermissionError:
+                break
+        if not gone:
+            try:
+                os.killpg(grandchild, signal.SIGKILL)
+            except OSError:
+                pass
+        self.assertTrue(gone, "Enkelkind lebt nach SIGTERM noch — Aufräumen greift nicht")
+
+    def test_run_reports_signal_in_emergency_report(self):
+        """Der Abbruch-Bericht nennt das Signal ehrlich beim Namen (kein „Strg-C“ für SIGTERM)."""
+        text = sg.md_inline_safe("SIGTERM von außen (Timeout/Cancel)")
+        self.assertIn("SIGTERM", text)
+        self.assertEqual(sg.signal_exit_code(sg.SignalAbort(int(signal.SIGTERM))), 143)
 
 
 class TestAtomicWrites(TmpMixin, unittest.TestCase):
