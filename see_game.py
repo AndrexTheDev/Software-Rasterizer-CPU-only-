@@ -59,7 +59,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.4.7"
+VERSION = "1.4.8"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 20.12.2026:
 VERIFIED_FALLBACK_TAGS = {
@@ -108,6 +108,48 @@ def _kill_process_group(pid: int, hard: bool = True) -> None:
         return
     sig = signal.SIGKILL if hard else signal.SIGTERM
     os.killpg(pid, sig)
+
+
+class SignalAbort(KeyboardInterrupt):
+    """Abbruch durch ein Signal (SIGTERM/SIGHUP/SIGBREAK) — wird wie Strg-C behandelt, aber mit eigenem Exit-Code.
+
+    Warum das nötig ist: ohne Handler beendet Python den Prozess bei SIGTERM **sofort** — kein `finally`,
+    kein Aufräumen, keine Kindprozess-Beendigung. Ein Timeout von außen (`timeout 300 …`, CI-Cancel, kill)
+    hinterließ deshalb laufende Godot-/Xvfb-Prozesse und eine volle Projektkopie im Arbeitsordner.
+    """
+
+    def __init__(self, signum: int):
+        super().__init__(signum)
+        self.signum = signum
+
+
+def signal_exit_code(exc: BaseException) -> int:
+    """130 (Strg-C) bzw. 128+Signalnummer (z. B. 143 für SIGTERM, 129 für SIGHUP)."""
+    signum = getattr(exc, "signum", None)
+    if isinstance(signum, int) and signum > 0:
+        return 128 + signum
+    return 130
+
+
+def install_abort_handlers() -> List[int]:
+    """Macht SIGTERM/SIGHUP (Windows: SIGBREAK) zu einem geordneten Abbruch. Gibt die installierten Signale zurück."""
+    installed: List[int] = []
+    if threading.current_thread() is not threading.main_thread():
+        return installed  # signal.signal() ist nur im Hauptthread erlaubt
+
+    def _handler(signum, _frame):
+        raise SignalAbort(int(signum))
+
+    for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):
+        signum = getattr(signal, name, None)
+        if signum is None:
+            continue
+        try:
+            signal.signal(signum, _handler)
+        except (OSError, ValueError, RuntimeError):
+            continue
+        installed.append(int(signum))
+    return installed
 
 
 def kill_active_children() -> None:
@@ -4467,6 +4509,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         out_dir = Path.cwd() / "game_sight_out"
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "logs").mkdir(parents=True, exist_ok=True)
+    aborted_by = install_abort_handlers()
+    if aborted_by:
+        log("Abbruch-Signale " + ", ".join(signal.Signals(n).name for n in aborted_by)
+            + " werden aufgeräumt behandelt (Kindprozesse beendet, Bericht geschrieben).")
     work_base = safe_work_root(args.work_dir)
     for stale in prune_stale_run_dirs(work_base):
         log(f"Aufgeräumt: Rest-Ordner {stale} aus einem früheren, hart abgebrochenen Lauf "
@@ -4559,16 +4605,28 @@ def main(argv: Optional[List[str]] = None) -> int:
         log(f"Bericht für den Agenten: {(out_dir / 'BERICHT_FUER_AGENTEN.md').resolve()}")
         log(f"Galerie für den Menschen (mit present_file zeigbar): {(out_dir / 'galerie.html').resolve()}")
         return 3 if int(summary.get("screenshots_count") or 0) == 0 else 0
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as e:
         kill_active_children()
         elapsed = time.time() - t_start
+        rc = signal_exit_code(e)
+        if rc == 130:
+            reason = "Strg-C"
+            how = "manuell abgebrochen"
+        else:
+            signum = getattr(e, "signum", 0) or 0
+            try:
+                sname = signal.Signals(int(signum)).name
+            except (ValueError, TypeError):
+                sname = f"Signal {signum}"
+            reason = f"{sname} von außen (Timeout/Cancel)"
+            how = f"von außen beendet ({sname})"
         atomic_write_text(
             out_dir / "BERICHT_FUER_AGENTEN.md",
-            f"# Game Sight — abgebrochen (Strg-C)\n\nDer Lauf wurde nach {round(elapsed, 1)} s manuell abgebrochen. "
+            f"# Game Sight — abgebrochen ({md_inline_safe(reason)})\n\nDer Lauf wurde nach {round(elapsed, 1)} s {how}. "
             "Bereits erzeugte Screenshots liegen in `shots/`; Godot/Xvfb-Prozesse wurden beendet.\n",
         )
-        log("Abgebrochen (Strg-C) — Kindprozesse beendet.")
-        return 130
+        log(f"Abgebrochen ({reason}) — Kindprozesse beendet.")
+        return rc
     except Exception as e:
         import traceback
         tb = traceback.format_exc()
@@ -4591,6 +4649,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         log(f"Notfall-Bericht geschrieben: {out_dir / 'BERICHT_FUER_AGENTEN.md'}")
         return 2
     finally:
+        if _ACTIVE_PGIDS:
+            log(f"Räume {len(_ACTIVE_PGIDS)} noch laufende Kindprozessgruppe(n) auf.")
+            kill_active_children()
         cleanup_run_dir(run_dir, args.keep_work)
 
 

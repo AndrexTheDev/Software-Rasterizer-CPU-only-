@@ -3,6 +3,25 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.8] — 2026-12-28
+
+### Behoben
+- **SIGTERM/SIGHUP töteten den Lauf hart — ohne Aufräumen.** Ein Timeout von außen (`timeout 300 …`,
+  CI-Abbruch, `kill`) beendete Python **sofort**: kein `finally`, kein Notfallbericht, kein
+  `cleanup_run_dir`, keine Kindprozess-Beendigung. Zurück blieben **laufende Godot-/Xvfb-Prozesse**
+  (eigene Session, überleben den Elternprozess) und die **komplette Projektkopie** im Arbeitsordner.
+  Jetzt werden SIGTERM, SIGHUP (und SIGBREAK auf Windows) zu einem geordneten Abbruch: Kindprozessgruppen
+  beendet, Notfallbericht geschrieben, Arbeitsordner aufgeräumt — Exit-Code **143** (SIGTERM) bzw. **129**
+  (SIGHUP) statt eines stummen Todes; Strg-C bleibt **130**.
+- **Sicherheitsnetz im `finally`**: sind beim Verlassen noch Kindprozessgruppen aktiv, werden sie beendet
+  und protokolliert (bisher nur im Strg-C-Zweig).
+
+### Hinzugefügt
+- **5 neue Kern-Tests** (192 → 197): Exit-Code-Abbildung (130/129/143), Handler-Installation (auch als
+  No-op außerhalb des Hauptthreads), direkter Handler-Aufruf, **echter End-to-End-Beweis** (SIGTERM an einen
+  Elternprozess → Enkelkind in eigener Session ist tot, rc 143) und die Signal-Benennung im Bericht.
+- Der Bericht nennt den Grund jetzt ehrlich: „abgebrochen (SIGTERM von außen (Timeout/Cancel))" statt pauschal „Strg-C".
+
 ## [1.4.7] — 2026-12-28
 
 ### Behoben

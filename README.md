@@ -301,6 +301,15 @@ Der Standard-Ausgabeordner ist persistent (nicht im flüchtigen `/tmp`): auf Lin
 auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `--out` oder `GAME_SIGHT_OUT`
 übersteuerbar.
 
+## Neu in v1.4.8 — ein `kill` von außen räumt jetzt auf
+
+| Bereich | Was v1.4.8 bringt |
+|---|---|
+| **SIGTERM/SIGHUP räumen auf** | Wird Game Sight von außen beendet (Timeout, CI-Abbruch, `kill`), stirbt Python normalerweise **sofort** — kein `finally`, kein Bericht, und die Godot-/Xvfb-Kinder (eigene Session!) **überleben** den Elternprozess, während die Projektkopie liegen bleibt. Jetzt wird daraus ein geordneter Abbruch: Kindprozessgruppen beendet, Notfallbericht geschrieben, Arbeitsordner aufgeräumt. Exit-Code **143** (SIGTERM), **129** (SIGHUP), Strg-C bleibt **130**. |
+| **Ehrlicher Abbruchgrund** | Der Bericht sagt, was wirklich passierte — „abgebrochen (SIGTERM von außen (Timeout/Cancel))" statt pauschal „Strg-C". |
+| **Sicherheitsnetz** | Beim Verlassen werden noch aktive Kindprozessgruppen immer beendet und protokolliert, nicht nur im Strg-C-Zweig. |
+| **Mehr Tests** | **197 Kern-Tests** (vorher 192), Coverage **44 %**: Exit-Codes, Handler-Installation (inkl. No-op im Neben-Thread), direkter Handler-Aufruf und ein **echter** End-to-End-Test (SIGTERM an den Elternprozess → Enkelkind tot, rc 143). |
+
 ## Neu in v1.4.7 — Robustheit gegen kaputte Ausgaben und mehr Testtiefe
 
 | Bereich | Was v1.4.7 bringt |
@@ -452,11 +461,11 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 192 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 40 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
+| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 197 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 40 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (fünf offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + **10 (echter Godot-HTML5-Export im Browser)** + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
 | `csharp-e2e` | Suite-Gruppe 8 (Mono-Godot + `dotnet build` auf der Kopie) |
-| `platform-matrix` | **Windows** bei jedem Push (192 Kern-Tests ohne Engine, **0 übersprungen** — inkl. echtem `taskkill /T`-Timeout-Pfad) und **macOS auf Abruf** (`workflow_dispatch`, `macos-13`): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |
+| `platform-matrix` | **Windows** bei jedem Push (197 Kern-Tests ohne Engine, **1 Skip**: der POSIX-Signal-Test — inkl. echtem `taskkill /T`-Timeout-Pfad) und **macOS auf Abruf** (`workflow_dispatch`, `macos-13`): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |
 
 Die Ergebnisse werden über `tests/ci_annotate.py` als **Check-Run-Annotation** veröffentlicht. Das ist Absicht: CI-Rohlogs und Artifacts liegen bei GitHub auf Azure-Blob-Storage, das eine Agenten-Sandbox mit Netzwerk-Allowlist (nur `github.com`/`api.github.com`) nicht erreicht. Annotationen sind dagegen per API lesbar:
 
