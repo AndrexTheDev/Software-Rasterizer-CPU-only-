@@ -75,6 +75,26 @@ _SKIP_NO_POSIX = unittest.skipIf(
 )
 
 
+def write_raw_named_zip(path: Path, raw_name: str, data: bytes = b"x") -> None:
+    """Schreibt ein minimales ZIP (Store-Verfahren) mit exaktem Dateinamen im Archiv.
+
+    Nötig, weil CPython in ZipInfo.__init__ os.sep zu '/' normalisiert: unter Windows käme
+    ein Backslash-Eintrag über zipfile.writestr() nie im Archiv an. Ein bösartiges ZIP kann
+    ihn aber enthalten — genau diesen Fall muss der Extraktor abfangen.
+    """
+    import struct
+    import zlib
+
+    name = raw_name.encode("utf-8")
+    crc = zlib.crc32(data) & 0xFFFFFFFF
+    local = struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, 0, 0, 0x0021, 0, crc, len(data), len(data),
+                        len(name), 0) + name + data
+    central = struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, 0, 0, 0x0021, 0, crc, len(data),
+                          len(data), len(name), 0, 0, 0, 0, 0, 0) + name
+    eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, 1, 1, len(central), len(local), 0)
+    path.write_bytes(local + central + eocd)
+
+
 class TmpMixin:
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory(prefix="gs_core_")
@@ -113,15 +133,20 @@ class TestZipSafety(TmpMixin, unittest.TestCase):
         deshalb wird der Eintrag hier über ein ZipInfo-Objekt mit rohem Dateinamen erzeugt.
         """
         zp = self.tmp / "backslash.zip"
-        with zipfile.ZipFile(zp, "w") as zf:
-            zi = zipfile.ZipInfo("platzhalter.txt")
-            zi.filename = "..\\..\\evil.txt"
-            zf.writestr(zi, "x")
-        self.assertIn("\\", zipfile.ZipFile(zp).infolist()[0].filename)  # Backslash kommt wirklich an
+        write_raw_named_zip(zp, "..\\..\\evil.txt")
         with self.assertRaises(ValueError) as ctx:
             sg.safe_extract_zip(zp, self.tmp / "out_backslash")
-        self.assertIn("Backslash", str(ctx.exception))
+        msg = str(ctx.exception)
+        self.assertIn("Unsicherer Pfad im ZIP", msg)
+        if os.sep == "/":
+            # POSIX: der Eintragsname bleibt roh -> gezielte Backslash-Meldung
+            self.assertIn("Backslash", msg)
+        else:
+            # Windows: zipfile normalisiert os.sep bereits beim Lesen zu '/', der
+            # Zip-Slip-Schutz greift — ebenfalls abgelehnt, nur mit anderer Meldung.
+            self.assertIn("Zip-Slip", msg)
         self.assertFalse((self.tmp.parent / "evil.txt").exists())
+        self.assertFalse((self.tmp / "evil.txt").exists())
 
     def test_accepts_nested_path(self):
         dest = self._extract("nested", [("sub/ok.txt", "inhalt")])

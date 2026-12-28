@@ -46,7 +46,7 @@ def main() -> int:
         _emit("error", "Testsuite-Ergebnis", f"KEIN LOG unter {log_path} — Testschritt lief nicht oder brach vorher ab.")
         return 0
 
-    summary = results[-1] if results else "KEIN 'ERGEBNIS:' im Log gefunden"
+    summary = results[-1] if results else "kein 'ERGEBNIS:' im Log (reine unittest-Suite, z. B. Plattform-Matrix)"
     compact = [summary, f"[OK]-Zeilen: {ok_count} · [FAIL]-Zeilen: {len(fails)} · Log: {len(lines)} Zeilen", ""]
     compact += ["--- GRUPPEN ---"] + groups
     compact += ["", "--- FEHLER ---"] + (fails or ["keine"])
@@ -56,7 +56,7 @@ def main() -> int:
     coverage = [ln.strip() for ln in lines if ln.strip().startswith("TOTAL")]
     if coverage:
         compact += ["", "--- COVERAGE (see_game.py) ---"] + coverage
-    _emit("error" if fails or not results else "notice", "Testsuite-Ergebnis", "\n".join(compact))
+    _emit("error" if fails else "notice", "Testsuite-Ergebnis", "\n".join(compact))
 
     tail = "\n".join(lines[-45:])
     _emit("notice", "Testsuite-Log-Ende", tail)
