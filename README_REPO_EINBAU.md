@@ -47,9 +47,9 @@ Beachte auch die Standard-Godot-Einträge deines Projekts (`.godot/` gehört üb
 
 ## 3. `AGENTS.md` ergänzen (sinnvoll, aber nicht allein drauf verlassen)
 
-- Hänge den Inhalt von `AGENTS_SNIPPET.md` an eine **vorhandene** `AGENTS.md` im Repo-Root an (oder lege `AGENTS.md` neu an).
+- Hänge den Inhalt von `repo_templates/AGENTS_SNIPPET.md` an eine **vorhandene** `AGENTS.md` im Repo-Root an (oder lege `AGENTS.md` neu an).
 - **Wichtig für Arena Agent Mode:** Der Standard `https://agents.md/` nennt kompatible Coding-Tools (z. B. Codex, Cursor, Gemini CLI, GitHub Copilot), **Arena.ai ist dort nicht gelistet**. Es ist daher **nicht** belegt, dass Arena Agent Mode `AGENTS.md` automatisch in den Kontext lädt.
-- Deshalb am zuverlässigsten zusätzlich: **`PROMPT_REPO_SESSION.txt`** in die erste Nachricht einer neuen Agent-Mode-Session (mit GitHub-Repo verbunden) copy-pasten. Das kostet dich 5 Sekunden und funktioniert unabhängig davon, welches Orchestrator-Modell die Session gerade bekommen hat.
+- Deshalb am zuverlässigsten zusätzlich: **`repo_templates/PROMPT_REPO_SESSION.txt`** in die erste Nachricht einer neuen Agent-Mode-Session (mit GitHub-Repo verbunden) copy-pasten. Das kostet dich 5 Sekunden und funktioniert unabhängig davon, welches Orchestrator-Modell die Session gerade bekommen hat.
 
 ## 4. Warum Game Sight selbst nichts ins Git pusht
 

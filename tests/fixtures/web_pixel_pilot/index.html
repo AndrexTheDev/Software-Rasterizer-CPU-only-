@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <title>Pixel Pilot (Web-Prototyp)</title>
+  <style>
+    body { margin:0; background:#0d1326; color:#eef; font-family:sans-serif; display:flex; flex-direction:column; align-items:center; }
+    h1 { margin: 16px 0 8px; }
+    #wrap { position:relative; width:800px; height:500px; }
+    canvas { background:#10264d; border:3px solid #4cc9f0; display:block; }
+    #menu { position:absolute; inset:0; background:rgba(8,16,38,0.86); display:flex; flex-direction:column; align-items:center; justify-content:center; }
+    button { font-size:24px; padding:14px 30px; background:#2ec4b6; border:none; border-radius:10px; cursor:pointer; color:#062; font-weight:bold; }
+  </style>
+</head>
+<body>
+  <h1>Pixel Pilot (Web-Prototyp)</h1>
+  <div id="wrap">
+    <canvas id="cv" width="800" height="500"></canvas>
+    <div id="menu">
+      <h2>Drücke auf Spiel starten!</h2>
+      <button id="startBtn">Spiel starten</button>
+    </div>
+  </div>
+  <!-- Absichtlich fehlendes Bild, um HTTP 404-Erkennung von Game Sight zu testen: -->
+  <img src="assets/nicht_da_banner.png" width="1" height="1" alt="">
+  <script>
+    console.error("GameSightTestMarker: Absichtlicher Test-Console-Error im Web-Spiel");
+  </script>
+  <script src="game.js"></script>
+</body>
+</html>

@@ -1,0 +1,326 @@
+name: CI
+
+# Systematischer Test von Game Sight (see_game.py) auf einem echten Linux-Runner:
+# - Kern-Tests ohne Engine (stdlib unittest + Suite-Gruppen 1/1b)
+# - E2E Godot 4 auf CPU: Xvfb + Mesa llvmpipe + automatisch geladenes Godot 4.7.2
+# - E2E Web/HTML5: Playwright + Chromium (SwiftShader)
+# - E2E C#/.NET: Mono-Godot + dotnet build
+# Gruppe 10 (Godot-Web-Export) braucht ~1 GB offizielle Export-Templates und wird übersprungen.
+#
+# Die Testergebnisse werden über tests/ci_annotate.py als Check-Run-Annotation veröffentlicht,
+# damit auch ein Agent ohne Zugriff auf Azure-Blob-Logs (nur api.github.com) sie lesen kann:
+#   gh api /repos/OWNER/REPO/check-runs/<job-id>/annotations
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.workflow }}
+  cancel-in-progress: true
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONUNBUFFERED: "1"
+  LIBGL_ALWAYS_SOFTWARE: "1"
+
+jobs:
+  lint-and-core:
+    name: "Lint + Kern-Tests (ohne Engine)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CI_LOG: /tmp/ci-core.log
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Abhängigkeiten
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ruff pillow
+      - name: Syntax/Compile
+        run: python -m compileall -q see_game.py tests
+      - name: "Ruff (Konfiguration aus pyproject.toml: E9 + F)"
+        run: ruff check .
+      - name: Kern-Tests (unittest)
+        run: |
+          set -o pipefail
+          python -m pip install --quiet coverage
+          python -m coverage run --source=see_game -m unittest discover -s tests -p "test_core.py" -v 2>&1 | tee -a "$CI_LOG"
+      - name: Coverage der Engine-freien Tests (nur Bericht, keine Schwelle)
+        if: always()
+        run: |
+          python -m coverage report --omit="tests/*" 2>&1 | tee -a "$CI_LOG" | tail -n 45
+      - name: Suite-Gruppen 1 + 1b (Unit + CLI-Vertrag)
+        run: |
+          set -o pipefail
+          python tests/run_tests.py --groups core --skip-external 2>&1 | tee -a "$CI_LOG"
+      - name: Ergebnis in Annotation + Step-Summary
+        if: always()
+        run: python tests/ci_annotate.py
+
+  godot-e2e:
+    name: "E2E Godot: Menü/Klick, kaputte Szenen, Hang, Touch, Tastatur, ZIP"
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CI_LOG: /tmp/ci-godot.log
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Systempakete für Xvfb + Mesa llvmpipe + Godot
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libgl1-mesa-dri libglu1-mesa libxcursor1 libxinerama1 libxrandr2 libxi6 \
+            libasound2t64 libpulse0 libfontconfig1 fonts-dejavu-core fonts-liberation unzip
+      - name: Python-Abhängigkeiten
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pillow
+      - name: Godot-Binary cachen
+        uses: actions/cache@v4
+        with:
+          path: /var/tmp/game_sight_work/godot_cache
+          key: godot-${{ runner.os }}-4.7.2
+      - name: Umgebungs-Health-Check
+        run: python see_game.py --check
+      - name: Offizielle Godot-Demos spärlich laden (Gruppe 12)
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -o pipefail
+          for demo in 2d/dodge_the_creeps gui/control_gallery 3d/squash_the_creeps; do
+            python tests/fetch_godot_demo.py --demo "$demo" --dest "/var/tmp/godot_demos/${demo##*/}" 2>&1 | tee -a "$CI_LOG" || true
+          done
+      - name: Suite-Gruppen Godot (2,3,4,6,7,9) + offizielle Demos (12)
+        run: |
+          set -o pipefail
+          python tests/run_tests.py --groups godot,12 --godot-demos-dir /var/tmp/godot_demos --skip-external 2>&1 | tee "$CI_LOG"
+      - name: "Härtetests Godot (kaputte/grenzwertige Projekte)"
+        run: |
+          set -o pipefail
+          python tests/test_edge_godot.py -v 2>&1 | tee -a "$CI_LOG"
+      - name: Ergebnis in Annotation + Step-Summary
+        if: always()
+        run: python tests/ci_annotate.py
+      - name: Screenshots/Logs als Artefakt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: godot-e2e-ergebnisse
+          path: /var/tmp/game_sight_test_out
+          if-no-files-found: warn
+          retention-days: 7
+
+  web-e2e:
+    name: "E2E Web/HTML5: Playwright + Chromium, 404/JS-Fehler, --repo 2048, Godot-Web-Export"
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CI_LOG: /tmp/ci-web.log
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Python-Abhängigkeiten
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pillow playwright
+      - name: Systempakete für Godot-Export (headless)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libfontconfig1 libasound2t64 libpulse0 libxcursor1 libxinerama1 libxrandr2 libxi6 fonts-dejavu-core
+      - name: Chromium (SwiftShader) installieren
+        run: python -m playwright install --with-deps chromium
+      - name: Umgebungs-Health-Check
+        run: python see_game.py --check
+      - name: Godot-Binary + Web-Export-Templates cachen
+        uses: actions/cache@v4
+        with:
+          path: |
+            /var/tmp/game_sight_work/godot_cache
+            /var/tmp/gs_templates_cache
+          key: godot-web-${{ runner.os }}-4.7.2
+      - name: Godot-Web-Export-Templates holen (nur Web-Teil, ~1,3 GB einmalig im Cache)
+        continue-on-error: true
+        env:
+          GODOT_TAG: 4.7.2-stable
+        run: |
+          set -o pipefail
+          python tests/fetch_export_templates.py --dest /var/tmp/gs_web_templates 2>&1 | tee -a "$CI_LOG"
+      - name: Suite-Gruppen Web (5, 11 inkl. echtem GitHub-Repo)
+        run: |
+          set -o pipefail
+          python tests/run_tests.py --groups web,10 --web-templates-dir /var/tmp/gs_web_templates 2>&1 | tee "$CI_LOG"
+      - name: "Härtetests Web (JS-Fehler, 404, Canvas ohne Button)"
+        run: |
+          set -o pipefail
+          python tests/test_edge_web.py -v 2>&1 | tee -a "$CI_LOG"
+      - name: Ergebnis in Annotation + Step-Summary
+        if: always()
+        run: python tests/ci_annotate.py
+      - name: Artefakte
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-e2e-ergebnisse
+          path: /var/tmp/game_sight_test_out
+          if-no-files-found: warn
+          retention-days: 7
+
+  platform-windows:
+    # Ehrliche Antwort auf die offene Frage "läuft das auch außerhalb von Linux?":
+    # dieselbe engine-freie Kern-Suite auf Windows bzw. macOS. Engine-E2E bleibt Linux
+    # (Xvfb + Mesa llvmpipe gibt es dort nicht); POSIX-spezifische Tests (bash, Symlinks)
+    # werden auf Windows mit Begründung übersprungen statt rot zu werden.
+    name: "Plattform-Matrix: Windows (Kern-Suite ohne Engine)"
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      CI_LOG: ci-platform.log
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Abhängigkeiten
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ruff pillow
+      - name: "Plattform-Info (zur Einordnung der Ergebnisse)"
+        run: |
+          python -c "import platform, sys; print('OS:', platform.platform()); print('Python:', sys.version)"
+      - name: Syntax/Compile
+        run: python -m compileall -q see_game.py tests
+      - name: "Ruff (gleiche Konfiguration wie auf Linux)"
+        run: ruff check .
+      - name: "Health-Check (muss auf jeder Plattform durchlaufen)"
+        run: |
+          set -o pipefail
+          python see_game.py --check 2>&1 | tee -a "$CI_LOG"
+          python see_game.py --check --json-check 2>&1 | tee -a "$CI_LOG" | tail -n 5
+      - name: "Kern-Suite (unittest) auf windows-latest"
+        run: |
+          set -o pipefail
+          python -m unittest discover -s tests -p "test_core.py" -v 2>&1 | tee -a "$CI_LOG"
+      - name: "Suite-Gruppe 1 + 1b (nur POSIX: bash-gebunden)"
+        if: runner.os != 'Windows'
+        run: |
+          set -o pipefail
+          python tests/run_tests.py --groups core --skip-external 2>&1 | tee -a "$CI_LOG"
+      - name: Ergebnis in Annotation + Step-Summary
+        if: always()
+        run: python tests/ci_annotate.py
+
+  platform-macos:
+    # Nur auf Abruf ('Run workflow'): der macOS-Runner-Pool ist knapp — Pushes hingen dort
+    # >25 Minuten in der Warteschlange (GitHub bricht Wartende nach ~15 min ab) und blockierten
+    # damit den Gesamtstatus. Ein Job-level 'if' kann nicht auf matrix.os zugreifen (das ist
+    # ein Workflow-Fehler), deshalb bewusst zwei getrennte Jobs.
+    name: "Plattform-Matrix: macOS (Kern-Suite ohne Engine, nur auf Abruf)"
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      CI_LOG: ci-platform.log
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Abhängigkeiten
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ruff pillow
+      - name: "Plattform-Info (zur Einordnung der Ergebnisse)"
+        run: |
+          python -c "import platform, sys; print('OS:', platform.platform()); print('Python:', sys.version)"
+      - name: Syntax/Compile
+        run: python -m compileall -q see_game.py tests
+      - name: "Ruff (gleiche Konfiguration wie auf Linux)"
+        run: ruff check .
+      - name: "Health-Check (muss auf jeder Plattform durchlaufen)"
+        run: |
+          set -o pipefail
+          python see_game.py --check 2>&1 | tee -a "$CI_LOG"
+          python see_game.py --check --json-check 2>&1 | tee -a "$CI_LOG" | tail -n 5
+      - name: "Kern-Suite (unittest) auf macos-latest"
+        run: |
+          set -o pipefail
+          python -m unittest discover -s tests -p "test_core.py" -v 2>&1 | tee -a "$CI_LOG"
+      - name: "Suite-Gruppe 1 + 1b (nur POSIX: bash-gebunden)"
+        if: runner.os != 'Windows'
+        run: |
+          set -o pipefail
+          python tests/run_tests.py --groups core --skip-external 2>&1 | tee -a "$CI_LOG"
+      - name: Ergebnis in Annotation + Step-Summary
+        if: always()
+        run: python tests/ci_annotate.py
+
+  csharp-e2e:
+    name: "E2E C#/.NET: Mono-Godot + dotnet build auf Kopie"
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CI_LOG: /tmp/ci-csharp.log
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Systempakete
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libgl1-mesa-dri libglu1-mesa libxcursor1 libxinerama1 libxrandr2 libxi6 \
+            libasound2t64 libpulse0 libfontconfig1 fonts-dejavu-core fonts-liberation unzip
+      - name: Python-Abhängigkeiten
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pillow
+      - name: "Caches (Mono-Godot + NuGet)"
+        uses: actions/cache@v4
+        with:
+          path: |
+            /var/tmp/game_sight_work/godot_cache
+            /var/tmp/game_sight_work/nuget_cache
+          key: csharp-${{ runner.os }}-4.7.2
+      - name: Suite-Gruppe C# (8)
+        run: |
+          set -o pipefail
+          python tests/run_tests.py --groups csharp --skip-external 2>&1 | tee "$CI_LOG"
+      - name: Ergebnis in Annotation + Step-Summary
+        if: always()
+        run: python tests/ci_annotate.py
+      - name: Artefakte
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: csharp-e2e-ergebnisse
+          path: /var/tmp/game_sight_test_out
+          if-no-files-found: warn
+          retention-days: 7

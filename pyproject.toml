@@ -1,0 +1,23 @@
+# Tool-Konfiguration für Game Sight.
+# Bewusst minimal: das Projekt ist ein einziges Skript ohne Build-Schritt und ohne
+# Pflicht-Abhängigkeiten (nur Python-Standardbibliothek; Pillow/Playwright sind optional).
+
+[project]
+name = "game-sight"
+version = "1.4.5"
+description = "Game Sight — echte Spiel-Screenshots für KI-Agenten in CPU-only-Sandboxen (Godot 4 + HTML5)"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Game Sight contributors" }]
+
+[tool.ruff]
+line-length = 130
+target-version = "py39"
+# Nur echte Fehlerquellen prüfen (so läuft die CI schnell und stabil):
+[tool.ruff.lint]
+select = ["E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+# Der Demo-Downloader/Extraktor nutzt bewusst breite except-Blöcke mit erklärenden Meldungen.
+"tests/fetch_*.py" = []

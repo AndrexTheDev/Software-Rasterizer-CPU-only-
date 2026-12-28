@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+game_sight_out/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/

@@ -1,4 +1,10 @@
-# Game Sight — Systematische Recherche, Messdaten & Machbarkeitsbelege (Version 1.3.0)
+# Game Sight — Systematische Recherche, Messdaten & Machbarkeitsbelege (Version 1.4.0)
+
+> **Hinweis (v1.4.0):** Die Messwerte in diesem Dokument stammen aus der Recherchephase bis v1.3.0
+> und bleiben als Zeitdokument unverändert. Neu in v1.4.0: Prüfsummen-Verifikation der Godot-Binary,
+> Token nur in der Umgebung, Backslash-ZIP-Schutz, mehrzeilige `config/features`, Symlink-Schleifen-Guard,
+> Parameter-Validierung mit Hinweisen, `--dry-run` ohne Projektkopie, `--no-home-search`, Aufräumen von
+> Restordnern. Details und Regressionstests: `TESTBERICHT_QA.md` (Abschnitt 4) und `README.md` (v1.4.0).
 
 **Beweisprinzip dieser Datei:** Jede wichtige Aussage steht in **genau einer von drei Hauptgruppen** (`## Gruppe 1`, `## Gruppe 2`, `## Gruppe 3` — es gibt keine anderen `##`-Überschriften).
 - **Gruppe 1 — Offiziell mit URL belegt:** Fakten, die aus offiziellen Hilfeseiten, Engine-Dokumentationen, Original-Quelltexten oder Original-Lizenzdateien stammen (mit URL und Abruf-/Prüfdatum, jeweils 21.12.2026).

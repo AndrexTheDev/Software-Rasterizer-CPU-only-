@@ -1,0 +1,291 @@
+# QA-Bericht — Game Sight (`see_game.py`) „auf Herz und Nieren"
+
+**Datum:** 2026-12-27 · **Branch:** `arena/2010df00-software-rasterizer-cpu-only`
+**Geprüfte Anwendung:** `see_game.py` (Game Sight v1.4.4) + Testsuite `tests/run_tests.py` + `pyproject.toml`
+**Status nach der Finalisierung:** alle 13 Fehler (F1–F14) und alle 9 Rest-Risiken (N1–N9) **behoben** (v1.4.0),
+zusätzlich **v1.4.1**: atomare Berichts-Dateien, Plattform-Hinweise (Windows/macOS), echtes `repo_templates/`+
+`examples/`, aufgeräumte Ablage, 97 Kern-Tests — Änderungsliste in `CHANGELOG.md`
+**Getestet auf:** Arena-Sandbox (Dateisystem/CLI/Netz) **und** echter GitHub-Actions-Runner (Xvfb + Mesa llvmpipe + Godot 4.7.2 + Chromium/SwiftShader + .NET 8)
+
+---
+
+## 1. Kurzfazit
+
+Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. Der Godot- und Web-Modus liefern echte Pixel, erkennen Start-Buttons per Maus/Touch/Leertaste, retten Bilder aus hängenden Spielen und berichten Fehler ehrlich.
+
+**Aber:** Das Repo war in dem Zustand, in dem es hier lag, **nicht testbar und in einem zentralen Bedienfall defekt**:
+
+| Kennzahl | Vorher | Nachher |
+|---|---|---|
+| Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
+| Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
+| Grüne Prüfungen in CI | – | ✅ **213 Prüfungen, 4/4 Jobs grün** (v1.4.4, Lauf 52269508106) — inkl. echtem Godot-HTML5-Export im Browser und 3 offiziellen Godot-Demos; seit v1.4.5 zusätzlich **Plattform-Matrix** (Windows 135/135, macOS 135/135) |
+| Echte Defekte gefunden | – | **13 — alle behoben** (+3 Härtungen) |
+| Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
+| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **135** (v1.4.5) |
+
+---
+
+## 2. Wie getestet wurde
+
+### 2.1 Sandbox (lokal)
+Nur hier möglich: CLI-Vertrag, Fehlerpfade, Dateisystem-Verhalten, Zip-Sicherheit, Parser, Report-Aufbau, Bild-Bausteine.
+Nicht möglich: echte Godot-/Browser-Renderings (Sandbox hat **kein** Xvfb, **kein** Mesa, **kein** Chromium; `apt` und die Godot-Release-CDN sind durch die Netzwerk-Allowlist blockiert).
+
+### 2.2 GitHub-Actions-Runner (der entscheidende Teil)
+`.github/workflows/ci.yml` (neu) startet vier parallele Jobs auf `ubuntu-latest`:
+
+| Job | Umgebung | Inhalt |
+|---|---|---|
+| `lint-and-core` | Python 3.11 | `compileall`, `ruff --select E9,F`, 40 `unittest`-Kern-Tests, Suite-Gruppen 1+1b |
+| `godot-e2e` | + Xvfb, Mesa llvmpipe, Godot 4.7.2, Pillow | Suite-Gruppen 2,3,4,6,7,9 **+ 13 Härtetests** |
+| `web-e2e` | + Playwright/Chromium (SwiftShader) | Suite-Gruppen 5,11 (inkl. echtem GitHub-Repo 2048) **+ 6 Härtetests** |
+| `csharp-e2e` | + Mono-Godot, .NET 8 | Suite-Gruppe 8 (C#) |
+
+**Trick, damit ein Agent die Ergebnisse lesen kann:** GitHub-CI-Rohlogs und Artifacts liegen auf Azure-Blob-Storage — aus der Agenten-Sandbox nicht erreichbar. `tests/ci_annotate.py` veröffentlicht die Ergebnisse deshalb als **Check-Run-Annotation**, die über `api.github.com` lesbar ist:
+`gh api /repos/OWNER/REPO/check-runs/<job-id>/annotations`.
+
+Letzter grüner Lauf: **run 52175422297** (Commit `2ebd820`) — https://github.com/AndrexTheDev/Software-Rasterizer-CPU-only-/actions/runs/52175422297
+
+### 2.3 Ergebniszahlen des QA-Laufs (Commit `2ebd820`, alles grün)
+
+> Nach der Finalisierung auf v1.4.0 (`68f5c0d`) sind es **143 Prüfungen** — Aufschlüsselung in Abschnitt 8.
+
+| Block | Prüfungen |
+|---|---|
+| Suite Gruppe 1+1b (Unit, CLI, dry-run) | 11/11 (+1 dokumentierter Skip) |
+| Suite Gruppe 2–4, 6, 7, 9 (Godot E2E) | 29/29 |
+| Suite Gruppe 5+11 (Web E2E) | 8/8 |
+| Suite Gruppe 8 (C#/.NET) | 6/6 |
+| Kern-`unittest` (`tests/test_core.py`) | 40/40 |
+| Härtetests Godot (`tests/test_edge_godot.py`) | 13/13 |
+| Härtetests Web (`tests/test_edge_web.py`) | 6/6 |
+| **Summe** | **113 Prüfungen grün** |
+
+**Ab v1.4.3 laufen auch die vorher offenen Zusatz-Gruppen in der CI:** Gruppe 10 (echter Godot-HTML5-Export im Browser, Templates per `tests/fetch_export_templates.py` gecacht) und Gruppe 12 (drei offizielle Godot-Demos, spärlich geladen) — Zahlen in Abschnitt 8.
+
+---
+
+## 3. Befunde — Fehler (alle mit Reproduktion)
+
+### 🔴 F1 — Repo war nicht lauffähig: Testsuite und Fixtures fehlten (behoben)
+- `run_tests.py` lag im Repo-Root statt in `tests/`, erwartete aber `tests/../see_game.py` → **alle** CLI-Aufrufe scheiterten mit `can't open file '/home/user/see_game.py'`.
+- `tests/fixtures/` existierte **nicht**; die Fixture-Dateien lagen verstreut im Root (z. B. `project.godot` vom WebExportProbe, `menu.gd` vom Touch-Fixture) — mit kollidierenden Dateinamen.
+- Folge: von 11 Gruppen liefen effektiv 0 E2E-Gruppen, die Suite brach zusätzlich mit `IndexError` ab (Gruppe 5), Exit-Code 1.
+- **Reproduktion (vorher):** `python3 run_tests.py --skip-external` → Traceback.
+- **Fix:** Layout auf `tests/` + rekonstruierte Fixtures umgestellt; `SCRIPT`/`FIXTURES` werden jetzt relativ und mit Fallback aufgelöst.
+
+### 🔴 F2 — Auto-Erkennung fand das Spiel nicht, wenn es neben `see_game.py` liegt (behoben)
+Der Ordner des Skripts wurde pauschal von der Suche ausgeschlossen. Genau so liegt dieses Repo (Tool + Spiel im Root) → `python3 see_game.py` meldete „Kein Spiel im Workspace gefunden", obwohl `project.godot` direkt daneben lag.
+- **Fix:** Ordner wird nur noch ausgeschlossen, wenn er selbst **kein** Projekt ist. Regressionstest: `TestCliContract.test_autodiscovery_finds_game_next_to_script`.
+
+### 🔴 F3 — Nur-Lese-Projekte brachen den Lauf (auf dem Runner entdeckt, behoben)
+`shutil.copytree`/`copy2` übernehmen Dateirechte. Bei `chmod 444` / Verzeichnissen `555` (read-only Checkout, Docker-Mounts, gehärtete CI) war auch die **Arbeitskopie** schreibgeschützt → Godot-Import und Probe-Autoload scheiterten, **rc=2, 0 Screenshots**.
+- **Fix:** Die Kopie wird nach dem Kopieren für den Nutzer beschreibbar gemacht (Original bleibt unangetastet). Regressionstest in `test_core.py` + Härtetest.
+
+### 🟠 F4 — `--godot-bin` mit falschem Pfad wurde stillschweigend ignoriert (behoben)
+Statt eines Fehlers nutzte das Tool eine andere Binary aus PATH/Cache/Download. Ein Nutzer glaubt dann, seine Binary sei verwendet worden — bei C#-/Mono-Fällen fatal (falsche Warnungen, keine C#-Ausführung).
+- **Fix:** klarer Abbruch mit Erklärung; `--dry-run` meldet es ebenfalls als Problem.
+
+### 🟠 F5 — Web-Modus ohne Browser: „0 Screenshots, 0 Probleme, rc=0" (behoben)
+Fehlte Playwright **und** Chromium, lief der Lauf „erfolgreich" durch: `problems: []`, Bericht Abschnitt 4 sagte wörtlich „Keine … Fehler gefunden!". Ein Agent hätte dem Menschen berichtet, das Spiel sei in Ordnung, obwohl **nichts** gerendert wurde — der gefährlichste Befund für den eigentlichen Einsatzzweck.
+- **Fix:** eigener Problemlisteneintrag („Game Sight konnte nicht aufnehmen (Umgebung/Werkzeug)") **und** neuer Exit-Code **3** bei 0 Screenshots.
+
+### 🟠 F6 — `--dry-run` versprach Startbarkeit ohne jede Renderer-Prüfung (behoben)
+In der Sandbox ohne Xvfb/Browser meldete `--dry-run`: „Projektstart ist möglich" — jeder echte Lauf scheiterte danach.
+- **Fix:** Preflight prüft jetzt `xvfb-run`/`DISPLAY` (Godot) bzw. Playwright/Chromium (Web) und die angegebene `--godot-bin`; bei Problemen Exit-Code 1. Godot-Download wird als Hinweis (kein Fehler) ausgegeben.
+
+### 🟠 F7 — Temp-Leak: `--dry-run` / `--list-projects` ließen Projektkopien liegen (behoben)
+Beide Zweige kehrten aus `main()` zurück, **bevor** das Aufräum-`finally` griff. In einer Sitzung sammelten sich 31 `run_*`-Ordner mit vollständigen Projektkopien in `/var/tmp` an. Bei großen Repos bzw. wiederholten Aufrufen ein reales Disk-Fill-Risiko.
+- **Fix:** zentrale `cleanup_run_dir()` (respektiert `--keep-work`) + Regressionstests.
+
+### 🟠 F8 — `--list-projects` gab Pfade aus, die Sekunden später gelöscht waren (behoben)
+Ausgegeben wurden Pfade **innerhalb der isolierten Kopie** (`/var/tmp/game_sight_work/run_…/isolated_copy/…`) — als `--project`-Argument unbrauchbar.
+- **Fix:** `original_path_hint()` übersetzt zurück auf Originalpfad, ZIP- oder Repo-Referenz; Kopie-Pfad nur als Zusatzinfo.
+
+### 🟡 F9 — Auflösungs-Automatik konnte auf 1280×8 schrumpfen (behoben)
+`compute_project_resolution({"vp_width":10000,"vp_height":10})` → `(1280, 8)`. Solche Screenshots sind unbrauchbar (und Godot lehnt Mini-Viewports gern ab).
+- **Fix:** Mindestgröße 64 px nach der Skalierung.
+
+### 🟡 F10 — Testsuite meldete „OK", wenn ein Fixture gar nicht existierte (behoben)
+`assert_fixture_clean()` verglich Hashes zweier leerer Verzeichnisse und meldete „Original unverändert" — auch für nicht vorhandene Fixtures. Genau so blieb F1 unbemerkt.
+- **Fix:** fehlender Fixture-Ordner ist jetzt ein FAIL.
+
+### 🟡 F11 — Testsuite stürzte bei 0 Records ab (behoben)
+`recs[-1]` in Gruppe 5 → `IndexError`, die ganze Suite brach ab (deshalb wurden die späteren Gruppen nie geprüft).
+- **Fix:** Guard, Suite läuft weiter.
+
+### 🟡 F12 — Testsuite war nicht portabel (behoben)
+Hartkodierte Pfade `Path("/home/user/game-sight/see_game.py")` und `/home/user/GAME_SIGHT_CHAT.md` in Gruppe 1b → auf jedem anderen Rechner FAIL. Die Chat-Übergabedatei gehört nicht ins Repo.
+- **Fix:** relative Suche + sauberes `[SKIP]` statt FAIL, wenn die Datei fehlt (eigene Skip-Zählung).
+
+### 🟡 F13 — Repo-Hygiene (behoben)
+Eingecheckter Bytecode `run_tests.cpython-313.pyc` (Python 3.13, Repo läuft auf 3.11) und **keine** `.gitignore` → `__pycache__` landete beim ersten Commit mit im Diff.
+- **Fix:** `.pyc` entfernt, `.gitignore` (`__pycache__/`, `*.pyc`, `game_sight_out/`) ergänzt.
+
+### 🟢 F14 — Härtungen aus dem Code-Review (behoben)
+- **ANSI-Farbcodes** im Godot-Log verhinderten die Klassifikation als `script_error` (wurde `engine_error` inkl. Steuerzeichen im Bericht) → Codes werden vor dem Parsen entfernt.
+- **ZIP ohne Grenzen** (Zip-Bomb / Disk-Fill): jetzt Limits 200.000 Einträge / 8 GB entpackt mit klarer Meldung.
+- **Strg-C** ließ Godot/Xvfb als Waisen zurück (nur der Timeout-Pfad killte die Prozessgruppe) → SIGINT-Handler beendet alle Kindprozessgruppen, Exit-Code 130, Notfallbericht. **Auf dem Runner verifiziert.**
+
+---
+
+## 4. Rest-Risiken — **alle in v1.4.0 geschlossen**
+
+Die ursprünglich bewusst offen gelassenen Punkte wurden im zweiten Schritt systematisch behoben — jeweils mit Regressionstest in `tests/test_core.py` (Kern-Suite am Ende **97 Tests**) bzw. in `tests/run_tests.py` (Gruppe 1b).
+
+| # | Befund (ursprünglich) | Maßnahme in v1.4.0 | Regressionstest |
+|---|---|---|---|
+| N1 | Godot-Binary wurde ohne Prüfsumme von GitHub geladen und ausgeführt | `fetch_release_sums()` lädt die offizielle `SHA512-SUMS.txt` der jeweiligen Release, `verify_download_checksum()` prüft den Download; bei Abweichung wird die Datei **gelöscht** und der Lauf bricht mit klarer Meldung ab. Status landet im Bericht („(SHA-512 verifiziert)“, sonst `unverified:<grund>`) und in `bin_dir/.verified_sha512.json`. | `TestChecksumVerification` (5 Tests: passt, Groß-/Kleinschreibung, Fehlmatch löscht Datei, fehlender Eintrag = unverified, Parser der SUMS-Datei) |
+| N2 | Token für private Repos im `git`-Argument sichtbar (`ps`) | Token geht ausschließlich über `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0` an genau diesen git-Prozess; `redact` bleibt aktiv, `--no-token` unverändert | `TestGitTokenNotInArgv` (Token nicht in argv, aber in env; `--no-token` setzt keine Header) |
+| N3 | Zip-Traversal-Schutz ignorierte Backslash-Pfade | `safe_extract_zip()` weist jeden Eintrag mit `\` ab, **bevor** Pfade aufgelöst werden | `TestZipSafety.test_rejects_backslash_path` |
+| N4 | Mehrzeilige `config/features=PackedStringArray(...)` wurden nicht geparst | Zeilen-Zusammenführung mit Klammer-Bilanz vor dem Parsen | `TestProjectGodotParsing.test_multiline_features_array` |
+| N5 | Notfallbericht bettete Fehlertext unescaped in Markdown | `md_inline_safe()` entschärft Backticks/Zeilenumbrüche und begrenzt die Länge | `TestMarkdownSafety` (2 Tests) |
+| N6 | Symlink-Schleife → riesiger `copytree`-Fehlertext | `find_symlink_loops()` prüft vorab (max. 3 Beispiele) und bricht mit lesbarer Meldung ab; normale Symlinks werden weiter kopiert | `TestSymlinkLoops` (3 Tests) |
+| N7 | Unsinnige `--frames`/`--click-frame`/`--web-size`/Timeouts wurden still ignoriert | `sanitize_args()` korrigiert und meldet **jedes** Problem als `Parameter-Hinweis: …` (bei `--json-summary` auf stderr, damit stdout valides JSON bleibt) | `TestArgSanitization` (8 Tests) + Suite-Prüfung in Gruppe 1b |
+| N8 | Auto-Suche durchlief immer auch `/home/user` | neuer Schalter `--no-home-search` (dokumentiert in `--help` und README) | `TestArgSanitization`/Gruppe 1b (`--help` + Lauf) |
+| N9 | `--dry-run` legte für große Repos die komplette Projektkopie an | `prepare_source(..., copy_source=False)` arbeitet im Dry-Run direkt auf dem Original (`"copy_skipped": true` im JSON); `--repo`/`--zip` werden weiterhin aufgelöst | `TestDryRunPreparation` (2 Tests) |
+
+**Zusätzlich in v1.4.0 (aus dem Code-Review, ohne eigenes N-Ticket):**
+
+- **Rest-Ordner**: `prune_stale_run_dirs()` entfernt leere `run_*`-Ordner (älter als 24 h) hart abgebrochener Läufe beim Start — fremde/laufende Ordner bleiben unberührt (`TestStaleRunDirs`).
+- **`--check`** prüft jetzt zusätzlich einen **echten Schreibtest** im Arbeitsverzeichnis, warnt unter 3 GB freiem Platz und listet gecachte Godot-Binaries inkl. Verifikationsstatus.
+- **Prüfsummen-Vergleich case-insensitiv** (beim Testschreiben aufgefallen: Großbuchstaben in einer Handkopie der SUMS-Datei hätten einen Fehlalarm ausgelöst).
+- **Testsuite meldet Umgebungs-Lücken als `[SKIP]`**: fehlt Xvfb/Browser/Netz, werden die betroffenen Gruppen mit Begründung übersprungen (Exit-Code bleibt 0), statt einen lokalen Fehlschlag vorzutäuschen. Auf dem CI-Runner laufen sie weiterhin vollständig.
+
+### Nachträge in v1.4.1 (aus dem Betriebs-Review)
+
+| Befund | Maßnahme | Test |
+|---|---|---|
+| Bericht/`report.json`/`galerie.html` wurden direkt geschrieben → bei Abbruch oder parallelem Lauf konnten halbe Dateien sichtbar sein | `atomic_write_text()` (temporäre Datei + `os.replace`) für alle drei Ausgaben und die Notfallberichte | `TestAtomicWrites`, `TestReportGeneration` |
+| Projektname mit `\n`/Tabs zerlegte die Markdown-Überschrift | `md_plain()` für die Überschrift | `TestReportGeneration.test_tricky_project_name_is_escaped` |
+| Windows/macOS: `os.killpg` fehlt bzw. kein Xvfb → undefiniertes Verhalten | plattformabhängiges Beenden (`taskkill /T`) + `Plattform-Hinweis` beim Start und in `--check` | `TestPlatformSupport`, `TestProcessGroupKill` |
+| README verwies auf `repo_templates/` und `examples/`, die es nicht gab | beide Ordner existieren jetzt mit echten Inhalten (+ `repo_templates/README.txt`) | manuell/`git ls-files` |
+| Berichts-Erzeugung (Markdown/JSON/Galerie) war **gar nicht** unit-getestet | 8 Tests prüfen Pflichtfelder, Abschnitte, Selbstständigkeit der Galerie und Escaping ohne Engine | `TestReportGeneration` |
+
+### Restrisiko, das bewusst bleibt
+
+Die `SHA512-SUMS.txt` selbst wird über HTTPS aus derselben Release geladen — sie schützt gegen beschädigte/untergeschobene Einzeldateien und Übertragungsfehler, ist aber **kein kryptografischer Anker** gegen eine vollständig kompromittierte GitHub-Release. Ein hartkodierter Hash pro Version würde das verschärfen, müsste aber bei jeder neuen Godot-Version gepflegt werden.
+
+---
+
+## 5. Doku-Abgleich (README ↔ Realität)
+
+| Aussage im README | Befund |
+|---|---|
+| „`tests/run_tests.py` findet alles relativ zu `__file__`" | ❌ war falsch (Root-Layout, absolute Pfade, Fixtures fehlten) → jetzt umgesetzt |
+| `see_game.py` „rund 179 KB" | ❌ real 191 KB → korrigiert (v1.4.1: 216 KB / 4.446 Zeilen) |
+| verweist auf `tests/fixtures/LICENSE.txt` | ❌ fehlte → ergänzt |
+| `GAME_SIGHT_CHAT.md` / `repo_templates/` / `examples/` | ❌ waren im Repo nicht vorhanden → **v1.4.1**: `repo_templates/` (AGENTS-, Prompt-, gitignore-Vorlagen + `README.txt`) und `examples/` (3 Beispiel-Kontaktblätter + Offline-Galerie) existieren jetzt; `GAME_SIGHT_CHAT.md` bleibt bewusst außerhalb des Repos (Chat-Upload-Datei) und ist im README so gekennzeichnet |
+| `test_results.txt` (damals 56/56) | war ein veralteter Log von v1.3.0 mit Pfaden außerhalb des Repos → als `tests/test_results_historie_v1.3.0.txt` archiviert; `tests/test_results.txt` ist jetzt ein **frisches** Protokoll (mit ehrlichen `[SKIP]`-Gründen, Lauf oben) |
+| Beispielbilder „live von Game Sight erzeugt" | ✅ **geprüft**: `examples/01_…jpg` ist ein echtes Kontaktblatt mit 6 numerierten Kacheln (Menü → Klick → Level 1 → Shop) |
+| Exit-Codes | ❌ undokumentiert → neuer Abschnitt inkl. neuem Code 3 |
+| `LICENSE.txt` im Root | ❌ war eine Fixture-Lizenz-Notiz am falschen Ort → als `tests/fixtures/HERKUNFT.txt` beim Fixture-Ordner, Root-Duplikat entfernt |
+
+---
+
+## 6. Was die Anwendung nachweislich **richtig** macht
+
+- **Echte Pixel ohne GPU**: Godot 4.7.2 über Xvfb + Mesa llvmpipe, Web über Chromium/SwiftShader — Kontaktblätter > 8 KB, Bildvergleich bestätigt Veränderung nach Klick (4,36 % Pixeldifferenz im Web-Fixture).
+- **Start-Interaktion**: normaler `Button` (Maus), `TouchScreenButton` (echtes `InputEventScreenTouch`), reines Tastatur-Menü (Leertaste) — alle drei führen nachweislich von `main_menu.tscn` nach `level_one.tscn`.
+- **Kaputte Spiele**: `SCRIPT ERROR` inkl. `res://…gd:42`, `Parse Error`, fehlende Textur (`res://art/…png`) und 3D-Szene **ohne Kamera** (transparent ergänzte Übersichtskamera) landen korrekt im Bericht.
+- **Hängendes Spiel**: Timeout nach ~10 s, 2 frühe Screenshots gerettet, Kontaktblatt gebaut, **keine** Godot/Xvfb-Waisen.
+- **C#/.NET ohne `.csproj`**: Ersatz-`.csproj` nur auf der Kopie, `dotnet build` rc=0, Mono-Godot lädt die Assembly, Button-Klick startet die C#-Mission.
+- **Original bleibt unangetastet**: SHA-256-Vergleich vor/nach in *allen* Fixture-Gruppen (inkl. Nur-Lese-, Web-, C#- und Repo-Fällen), kein `.godot` im Original.
+- **Zip-Slip-Schutz**: `../../…` und absolute Pfade werden abgewiesen (4 Varianten getestet).
+- **`--zip`** lokal, als `file://`, als Base64-Text und als `https://`-Download (echtes 2048-Repo) funktionieren.
+- **Robustheit**: Umlaute/Leerzeichen/„–" im Pfad, `--out` innerhalb des Projekts, zweiter Lauf in denselben Ordner, unsinnige Parameter (`--frames abc`, `0x0`, `--main-timeout -5`) → definiertes Verhalten, kein Absturz.
+
+---
+
+## 7. Ehrliche Grenzen dieser Prüfung
+
+Nicht getestet (und daher nicht bewertet):
+
+1. **Private Repos mit Token** — kein Nutzer-Token vorhanden; nur öffentliche Klone (Datei-Repo + 2048 auf GitHub) verifiziert.
+2. **Echtes Godot-3-Spiel** — nur der Warnpfad mit einem künstlichen `config_version=3`-Projekt.
+3. **`forward_plus`/Vulkan** und **4K** — nur Rechenlogik (Auflösungsformel) geprüft, nicht gerendert.
+4. **Godot-Web-Export (Gruppe 10)** — seit v1.4.3 in der CI mit echten offiziellen Export-Templates live gebaut und im Browser gespielt; lokal hier nicht möglich (1,3-GB-Download gesperrt).
+5. **Offizielle Godot-Demos (Gruppe 12)** — seit v1.4.2 in der CI für drei Demos live gerendert (2D/UI/3D, spärlich geladen); die übrigen Demos des Sammelrepos bleiben ungeprüft.
+6. **Windows/macOS** — seit v1.4.5 läuft die engine-freie Kern-Suite auch dort (Windows 135/135 mit 4 POSIX-Skips, macOS 135/135). **Nicht** abgedeckt bleiben: Godot-/Web-Rendering ohne Xvfb, das Beenden von Prozessgruppen per `taskkill /T` und der C#-Build auf Windows. Alle Rendering-Aussagen gelten weiterhin nur für Linux.
+7. **Sehr große Spiele/Performance** — gemessene Laufzeiten hier: 6 Godot-Gruppen ~50 s auf dem Runner; keine Aussage über 3D-Kracher aus dem README („0,5 s pro Frame").
+8. **Concurrent-Nutzung** (zwei Instanzen gleichzeitig), **volle Festplatte**, **Speicherverbrauch über lange Läufe**.
+
+---
+
+## 8. Änderungen in diesem Branch (Commits)
+
+```
+3aecb2b v1.4.4: pyproject.toml (Ruff-Konfiguration), --check zeigt Web-Templates + Demo-Cache, klare ZIP-Fehler, 125 Kern-Tests
+a06616a v1.4.3: echter Godot-Web-Export in der CI (Template-Fetcher mit Cache, Gruppe 10 selbstheilend, Backslash-Fix), 120 Kern-Tests
+57138a9 v1.4.2: Demo-Fetcher (GitHub-API, spärlich) + CI-Gruppe 12 mit offiziellen Godot-Demos + Coverage-Bericht (112 Kern-Tests)
+381f62a v1.4.1: Erkennungs-/Guide-/Redaktions-Tests, toleranter Frame-Parser (97 Kern-Tests)
+faecd7c v1.4.1: Ablage aufgeräumt (repo_templates/, examples/, Fixture-Herkunft), frisches Testprotokoll
+470f6df v1.4.1: atomare Berichte, Markdown-sichere Überschriften, Plattform-Kill + Hinweis, CHANGELOG, JSON-Vertrag
+68f5c0d v1.4.0: N1–N9 geschlossen (+ Restordner-Aufräumen, schärferer --check), 67 Kern-Tests, Suite-Skips, Doku
+2ebd820 Härtung: ANSI-Codes im Log, ZIP-Größenlimits, SIGINT räumt Kindprozesse auf; Fixture-Lizenz; Tests
+8dc2233 Fix: --dry-run/--list-projects ließen Projektkopien in /var/tmp liegen (+Regressionstests); README: CI, Exit-Codes
+f53f6f8 Fix: Nur-Lese-Quellprojekte brachen die Arbeitskopie (rc=2) — Kopie wird jetzt beschreibbar gemacht
+225f95c QA: --godot-bin mit falschem Pfad sauber melden; CI-Annotationen kompakt
+8cea6ec QA: Härtetests Godot (kaputte/grenzwertige Projekte) und Web (JS-Fehler, 404, Canvas)
+b50ca35 CI: Suite-Ausgabe als Annotation veröffentlichen (tests/ci_annotate.py)
+6d8c6ac CI: Testergebnisse als Annotation/Step-Summary, Lint-Findings (E9/F) bereinigt
+179626b QA: Testsuite lauffähig machen (Fixtures rekonstruiert), echte Bugs fixen, CI mit Xvfb/Godot/Chromium
+```
+
+**CI-Nachweis v1.4.4** (`3aecb2b`, Lauf `52269508106`, 4/4 Jobs grün):
+
+| Job | Ergebnis |
+|---|---|
+| `lint-and-core` | **125** `unittest`-Kern-Tests OK, Suite-Gruppen 1+1b **14/14**, Coverage der Kern-Tests **31 %**, `ruff check .` sauber (Konfiguration aus `pyproject.toml`) |
+| `godot-e2e` | Suite **35/35** (inkl. **3 offizieller Godot-Demos** aus Gruppe 12), Härtetests **13/13** |
+| `web-e2e` | Suite **14/14** — inkl. **Gruppe 10: echter Godot-HTML5-Export** (`index.html` + `.pck` + `.wasm`), im Chromium gespielt, Canvas reagiert (Pixel-Diff, 0 JS-Fehler) und Quell-Fixture unverändert — plus Härtetests **6/6** |
+| `csharp-e2e` | Suite **6/6** |
+
+Summe: **213 Prüfungen grün** (v1.4.0: 143 → v1.4.1: 173 → v1.4.2: 194 → v1.4.3: 208 → v1.4.4: 213).
+
+**CI-Nachweis v1.4.5** (Lauf `52284380352`; macOS-Leg per `workflow_dispatch`, Lauf `52285043991`):
+
+| Job | Ergebnis |
+|---|---|
+| `lint-and-core` | **135** `unittest`-Kern-Tests OK, Suite-Gruppen 1+1b **14/14**, `ruff check .` sauber |
+| `godot-e2e` | Suite **35/35**, Härtetests **13/13** |
+| `web-e2e` | Suite **14/14** (inkl. echtem HTML5-Export), Härtetests **6/6** |
+| `csharp-e2e` | Suite **6/6** |
+| `platform-windows` | **135/135 OK, 4 übersprungen** (POSIX-Prozessgruppen/bash — dort `taskkill /T`) |
+| `platform-macos` | **135/135 OK** + Suite-Gruppen 1/1b **14/14** (1 Skip: fehlendes Godot-Binary) |
+
+Summe v1.4.5: **493 Prüfungen** (223 Linux-Jobs + 270 Plattform-Matrix) — plus 10 neue Kern-Tests gegenüber v1.4.4.
+
+**Was der erste Windows-Lauf gefunden hat (10 von 135 Tests rot) — alle Punkte behoben bzw. begründet übersprungen:**
+
+| Befund | Ursache | Lösung |
+|---|---|---|
+| `%TEMP%`-Pfade passten nicht zu aufgelösten Pfaden | Windows liefert 8.3-Kurznamen (`RUNNER~1`) | `TemporaryDirectory`-Pfad wird in den Tests aufgelöst |
+| `bash -c` startete eine WSL-Meldung statt Shell | Windows hat einen **WSL-Stub**; `CreateProcess` findet System32 vor dem `PATH` | echter `bash`-Probe-Lauf + absoluter Pfad; POSIX-Klassen auf Windows mit Begründung übersprungen |
+| Auto-Suche fand nichts | `/home/user` ist hart kodiert | `workspace_search_root()` nutzt außerhalb von Linux das Home-Verzeichnis |
+| ZIP-Backslash-Test | `zipfile` normalisiert `os.sep` beim Schreiben *und* Lesen zu `/` | Test schreibt das Archiv byteweise; plattformrichtige Erwartung (Backslash- vs. Zip-Slip-Meldung) |
+Hinweis zur Reproduzierbarkeit: Die macOS-Läufe hingen mehrfach >15 Minuten in der Runner-Warteschlange und wurden
+von GitHub **abgebrochen** (`cancelled`) — das ist Infrastruktur, kein Testfehler; der Windows-Leg läuft in ~30 s.
+Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workflow run ci.yml`), Windows bei jedem Push.
+
+**Neue/geänderte Dateien:** `.github/workflows/ci.yml`, `.gitignore`, `tests/run_tests.py` (aus Root verschoben + gefixt), `tests/fixtures/**` (8 Fixtures rekonstruiert), `tests/test_core.py`, `tests/test_edge_godot.py`, `tests/test_edge_web.py`, `tests/ci_annotate.py`, `tests/fetch_godot_demo.py` (Demo-Downloader), `tests/test_results*.txt`, `see_game.py`, `README.md`, `CHANGELOG.md`, `repo_templates/**`, `examples/**`.
+
+---
+
+## 9. Selbst nachprüfen (3 Befehle)
+
+```bash
+python3 -m unittest discover -s tests -p "test_core.py" -v   # 135 Kern-Tests, keine Engine nötig
+python3 see_game.py --check                                  # Umgebungs-Health-Check
+gh run list --workflow=ci.yml --limit 3                      # letzte CI-Läufe
+gh api /repos/AndrexTheDev/Software-Rasterizer-CPU-only-/check-runs/<job-id>/annotations --jq '.[].message'
+```
+
+Auf einem Rechner **mit** Xvfb + Godot (oder im CI):
+
+```bash
+python3 tests/run_tests.py --skip-external      # komplette Suite
+python3 tests/test_edge_godot.py -v             # Härtetests Godot
+python3 tests/test_edge_web.py -v               # Härtetests Web (Playwright + Chromium)
+```

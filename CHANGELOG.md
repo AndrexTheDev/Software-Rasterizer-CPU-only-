@@ -1,0 +1,162 @@
+# Changelog — Game Sight (`see_game.py`)
+
+Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
+bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
+
+## [1.4.5] — 2026-12-28
+
+### Hinzugefügt
+- **CI-Plattform-Matrix (`windows-latest` bei jedem Push, `macos-latest` auf Abruf)**: dieselbe engine-freie
+  Kern-Suite läuft jetzt auch außerhalb von Linux. macOS (Lauf `52285043991`): **135/135 + Suite 14/14 grün**.
+  Windows (Lauf `52284380352`): **135/135 grün, 4 übersprungen**
+  (POSIX-Prozessgruppen via `killpg` und bash-Logs — dort beendet Game Sight per `taskkill /T`, dieser Zweig ist
+  weiterhin ungetestet). Der macOS-Leg läuft nur auf `workflow_dispatch`: der Runner-Pool ist knapp, Pushes hingen
+  dort >15 min in der Warteschlange und wurden von GitHub abgebrochen (Gesamtstatus wäre dauerhaft rot).
+- **Plattformbewusste Defaults**: `--out` ist auf Linux `/home/user/game_sight_out`, auf macOS
+  `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`; der Arbeitsordner nutzt auf Windows
+  `%LOCALAPPDATA%/game_sight/work`, auf macOS `~/Library/Caches/game_sight/work`. Überschreibbar per
+  `GAME_SIGHT_OUT` / `GAME_SIGHT_WORK_DIR`.
+- **Auto-Suche plattformfest**: statt hart kodiertem `/home/user` sucht Game Sight außerhalb von Linux im
+  Home-Verzeichnis (`workspace_search_root()`).
+- **10 neue Kern-Tests** (125 → 135): Default-Ordner pro Plattform, Env-Overrides, Schreibbarkeit des
+  Arbeitsordners.
+
+### Behoben
+- **Race in `atomic_write_text`**: Der Temp-Name war nur PID-basiert (`.name.part<pid>`). Zwei Threads im selben
+  Prozess (z. B. Bericht + Galerie) benutzten dieselbe `.part`-Datei — ein `os.replace` konnte eine noch leere
+  Datei an ihren Platz schieben. Leser sahen kurz **0 Byte**. Jetzt `tempfile.mkstemp` mit eindeutigem Namen.
+  Gefunden vom eigenen Parallelitäts-Test (`TestReportConcurrency`), der in v1.4.4 sporadisch rot war.
+- **Windows-Testläufe**: Test-Temp-Pfade werden aufgelöst (`%TEMP%` liefert 8.3-Kurznamen wie `RUNNER~1`),
+  `bash` wird real geprobt (Windows hat einen WSL-Stub, der ohne Distro scheitert), der Pfad-Hinweis wird
+  plattformneutral geprüft. Der ZIP-Backslash-Test schreibt das Archiv byteweise, weil `zipfile` beim Lesen
+  *und* Schreiben `os.sep` zu `/` normalisiert (auf Windows greift dort der Zip-Slip-Schutz statt der
+  Backslash-Meldung — beides wird abgelehnt, der Test prüft die plattformrichtige Meldung).
+- **`tests/ci_annotate.py`**: Annotationslimit 3 800 → 20 000 Zeichen (Windows-Tracebacks waren abgeschnitten);
+  ein Log ohne `ERGEBNIS:`-Zeile (reine unittest-Suite) erzeugt keine `error`-Annotation mehr.
+
+## [1.4.4] — 2026-12-27
+
+### Hinzugefügt
+- **`pyproject.toml`** mit Projekt-Metadaten und Ruff-Konfiguration (`E9`/`F`, Zeilenlänge 130) — CI und lokal
+  nutzen damit dieselbe Prüfung (`ruff check .`).
+- **`--check` erweitert**: neue Zeilen `Web-Export-Templates` und `Godot-Demos (Cache)` inklusive des Befehls,
+  mit dem man sie nachholt.
+- **5 neue Kern-Tests** (120 → 125): parallele Schreiber auf dieselbe Datei, 1,6-MB-Log-Performance,
+  leere/kaputte ZIPs, neue `--check`-Zeilen.
+
+### Behoben
+- **ZIP-Fehlermeldungen**: kaputte ZIPs (`BadZipFile`) und leere Archive liefern jetzt klare deutsche
+  `ValueError`-Meldungen statt englischer Tracebacks bzw. stiller Leer-Ordner.
+- `.gitignore`: `.coverage`, `htmlcov/` ergänzt.
+
+## [1.4.3] — 2026-12-27
+
+### Hinzugefügt
+- **`tests/fetch_export_templates.py`**: holt die offiziellen Godot-Export-Templates (`*.tpz`, ~1,3 GB) einmalig in
+  einen Cache und entpackt daraus nur die Web-Templates — damit läuft **Suite-Gruppe 10** (echter HTML5-Export +
+  Klick im Browser) in der CI. Nur der Web-Teil landet auf der Platte, nichts davon im Repo.
+- **Selbstheilende Gruppe 10**: holt fehlende Godot-Binaries selbst (`ensure_godot_binary`) und meldet fehlende
+  Templates als `[SKIP]` mit dem exakten Nachhol-Befehl.
+
+### Behoben
+- **Windows-ZIPs im Template-Paket**: Der Extraktor öffnete Einträge mit normalisierten Pfaden und scheiterte an
+  `templates\web_release.zip` (Backslash) — jetzt werden Original- und Zielname getrennt geführt (Test deckt es ab).
+
+### Tests
+- **8 neue Kern-Tests** (112 → 120) für den Template-Fetcher (flaches Entpacken, Backslash-Pfade, defekter Cache,
+  Paket ohne Web-Templates, Dry-Run).
+
+## [1.4.2] — 2026-12-27
+
+### Hinzugefügt
+- **`tests/fetch_godot_demo.py`**: lädt ein einzelnes offizielles Godot-Demo spärlich über die GitHub-API
+  (Blob-API statt `raw.githubusercontent`-Redirect, optionales Token, Größenlimit, `--dry-run`).
+  Damit läuft **Suite-Gruppe 12** in der CI gegen echte Fremdprojekte: `dodge_the_creeps` (2D),
+  `control_gallery` (UI) und `squash_the_creeps` (3D) — jeweils inkl. Beweis, dass das Original unverändert bleibt.
+- **Coverage-Bericht** im Lint-Job (Anzeige in der Check-Run-Annotation, bewusst ohne harte Schwelle).
+- **15 neue Kern-Tests** (97 → 112): Demo-Fetcher, Bild-Differenz, HTML-Escaping, Szenen-Label, isolierte Umgebung.
+
+### Geändert
+- Suite-Gruppe 12 hat jetzt eine Umgebungs-Vorprüfung: fehlt Xvfb/Godot oder das Demo, wird sie `[SKIP]`
+  mit Begründung gemeldet statt als Fehler.
+
+## [1.4.1] — 2026-12-27
+
+### Behoben
+- **Halb geschriebene Berichte**: `BERICHT_FUER_AGENTEN.md`, `report.json` und `galerie.html` werden jetzt atomar
+  geschrieben (temporäre Datei + `os.replace`). Zwei parallele Läufe in denselben `--out`-Ordner oder ein voller
+  Datenträger können keine abgeschnittene Datei mehr hinterlassen.
+- **Überschrift mit Zeilenumbruch**: Ein Projektname mit `\n`/Tabs zerlegte die Markdown-Überschrift des Berichts
+  (`md_plain()` fasst Weißraum zusammen).
+- **Nicht-Linux-Plattformen** scheiterten undefiniert (`os.killpg` fehlt unter Windows). Prozessgruppen werden nun
+  plattformabhängig beendet (`killpg` bzw. `taskkill /T`), und es gibt einen klaren `Plattform-Hinweis`
+  (Windows/macOS: nicht getestet, Empfehlung WSL2/Linux-Container). `--check` zeigt eine Zeile `Plattform`.
+- **Doku-Realität**: `README.md` verwies auf `repo_templates/` und `examples/` — beide Ordner existieren jetzt
+  wirklich (Vorlagen bzw. Beispielbilder/Offline-Galerie liegen dort, nicht mehr lose im Repo-Root).
+
+### Aufgeräumt / verschoben
+- `AGENTS_SNIPPET.md`, `PROMPT_FUER_CHAT.txt`, `PROMPT_REPO_SESSION.txt`, `gitignore_snippet.txt` → `repo_templates/`
+  (dort, wo README und Einbau-Anleitung sie immer schon versprochen haben).
+- `01_…jpg`, `02_…jpg`, `03_…jpg`, `beispiel_galerie_fuer_menschen.html` → `examples/`.
+- `LICENSE.txt` im Root war eine Fixture-Lizenz-Notiz am falschen Ort → `tests/fixtures/HERKUNFT.txt`.
+- Alter `test_results.txt` (v1.3.0, Pfade außerhalb des Repos) → `tests/test_results_historie_v1.3.0.txt`;
+  `tests/test_results.txt` ist jetzt ein frisches, ehrliches Protokoll (inkl. `[SKIP]`-Gründen).
+- `.gitignore`: `.ruff_cache/` ergänzt.
+
+### Hinzugefügt
+- `CHANGELOG.md` (diese Datei), `repo_templates/README.txt` (Reihenfolge/Anleitung der Vorlagen).
+- **30 neue Kern-Tests** (67 → 97): Bericht/JSON/Galerie ohne Engine, atomare Schreibvorgänge,
+  HTML-/Markdown-Escaping bei bösartigen Projektnamen, Plattform-Hinweise, Timeout-Kill der Prozessgruppe,
+  Projekt-/Web-Erkennung (Tiefenlimit, Skip-Ordner, `dist/`), Token-Redaktion im Logfile und `--guide`.
+
+### Geändert
+- `--frames`/`--click-frames` akzeptieren jetzt auch Leerzeichen als Trenner (`"8 40 60"`), nicht nur Komma/Semikolon.
+
+## [1.4.0] — 2026-12-27
+
+### Behoben (alle Rest-Risiken aus `TESTBERICHT_QA.md`, Abschnitt 4)
+- **N1 Supply-Chain**: Godot-Download wird gegen die offizielle `SHA512-SUMS.txt` der Release geprüft;
+  bei Abweichung wird die Datei gelöscht und der Lauf bricht ab. Status im Bericht („SHA-512 verifiziert“).
+- **N2 Token-Leak**: Das GitHub-Token für private `--repo`-Klone wandert nicht mehr in die Kommandozeile,
+  sondern nur in die Umgebung des `git`-Prozesses (`GIT_CONFIG_COUNT`/`KEY_0`/`VALUE_0`); `--no-token` bleibt.
+- **N3 ZIP**: Einträge mit Backslash-Pfaden (`..\..\x`) werden abgewiesen, bevor Pfade aufgelöst werden.
+- **N4 `project.godot`**: Mehrzeilige `config/features=PackedStringArray(...)` werden korrekt zusammengeführt.
+- **N5 Markdown**: Fehlertexte im Notfallbericht werden entschärft (Backticks/Zeilenumbrüche, Längenlimit).
+- **N6 Symlink-Schleifen**: Vorab-Check mit klarer Meldung statt hängendem Kopiervorgang.
+- **N7 Parameter**: Ungültige Werte (`--frames abc`, `--web-size quatsch`, negative Timeouts, `0x0` …) werden
+  korrigiert **und** als `Parameter-Hinweis` gemeldet (bei `--json-summary` auf stderr).
+- **N8 Auto-Suche**: neuer Schalter `--no-home-search`.
+- **N9 Dry-Run-Kosten**: `--dry-run` und `--list-projects` arbeiten ohne Projektkopie (`"copy_skipped": true`).
+- **Temp-Leichen**: `--dry-run` räumte im Fehlerpfad nicht auf (jetzt `finally`), leere `run_*`-Reste älterer
+  harter Abbrüche werden beim Start entfernt (älter als 24 h).
+
+### Hinzugefügt
+- `--check` prüft zusätzlich Schreibrechte im Arbeitsverzeichnis, warnt unter 3 GB frei und listet den Godot-Cache.
+- Testsuite: **23 neue Kern-Tests** (40 → 67), Umgebungs-Lücken werden als `[SKIP]` statt als Fehler gemeldet.
+
+## [1.3.0] — 2026-12-26
+
+### Hinzugefügt
+- `--dry-run` (Startbarkeit prüfen ohne Screenshots) und `--json-check` (Health-Check als JSON).
+- Exit-Code `3`, wenn ein Lauf regulär endet, aber **0 Screenshots** entstehen.
+
+## [1.2.0] — 2026-12-26
+
+### Hinzugefügt
+- `--check`, `--guide`, `--quick`, `--list-projects`, `--json-summary`, `--version`.
+- Standard-Ausgabeordner `/home/user/game_sight_out` (persistent statt `/tmp`).
+
+## [1.1.0] — 2026-12-25
+
+### Hinzugefügt
+- **C#/.NET-Projekte end-to-end**: Ersatz-`.csproj` auf der Kopie, `dotnet build`, Mono-Godot-Start,
+  automatischer Mono-Download und rootless .NET-SDK bei Bedarf.
+- 3D-Szenen ohne eigene `Camera3D` bekommen eine transparent ergänzte Übersichtskamera (im Bericht vermerkt).
+
+## [1.0.0] — 2026-12-24
+
+### Erste Fassung
+- Godot-4- und HTML5-Sichtung mit echten Screenshots (Xvfb + Mesa llvmpipe bzw. Chromium/SwiftShader).
+- Isolierte Projektkopie in `/var/tmp`, Original bleibt per SHA-256-Vergleich unangetastet.
+- Klick-Automatik (Maus, Touch, Leertaste/Enter), Szenen-Stichprobe, Kontaktblätter, deutscher Bericht,
+  `report.json` und offline-fähige `galerie.html`.

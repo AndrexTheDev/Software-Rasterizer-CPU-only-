@@ -1,0 +1,1342 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Schnelle Kern-Tests für Game Sight (stdlib `unittest`, ohne Engine/Browser).
+
+Deckt die reinen Python-Bausteine ab, die sich ohne GPU/Xvfb/Chromium prüfen lassen —
+inklusive der Fehlerfälle, die in der großen Suite (tests/run_tests.py) nicht vorkommen.
+
+    python3 -m unittest discover -s tests -v
+    python3 tests/test_core.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import zipfile
+import shutil
+from pathlib import Path
+from unittest import mock
+
+TESTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TESTS_DIR.parent
+SCRIPT = REPO_ROOT / "see_game.py"
+if not SCRIPT.is_file():
+    SCRIPT = TESTS_DIR / "see_game.py"
+sys.path.insert(0, str(SCRIPT.parent))
+sys.path.insert(0, str(TESTS_DIR))
+
+import see_game as sg  # noqa: E402
+import fetch_godot_demo as demo_fetch  # noqa: E402
+import fetch_export_templates as tpl_fetch  # noqa: E402
+
+
+# Plattform-Fähigkeiten: einzelne Tests brauchen POSIX-Features (bash, Symlinks).
+# Auf Windows/macOS werden sie mit klarer Begründung übersprungen statt rot zu werden.
+def _bash_works() -> bool:
+    """Nicht nur 'bash im PATH': Windows bringt einen WSL-Stub mit, der ohne Distro scheitert."""
+    exe = shutil.which("bash")
+    if not exe:
+        return False
+    try:
+        r = subprocess.run([exe, "-c", "echo gs_bash_ok"], capture_output=True, text=True, timeout=20)
+        return r.returncode == 0 and "gs_bash_ok" in r.stdout
+    except Exception:
+        return False
+
+
+_BASH = shutil.which("bash") if _bash_works() else None
+
+
+def _symlinks_usable() -> bool:
+    try:
+        with tempfile.TemporaryDirectory(prefix="gs_sym_") as d:
+            src = Path(d) / "ziel"
+            src.write_text("x", encoding="utf-8")
+            os.symlink(src, Path(d) / "link")
+            return True
+    except (OSError, NotImplementedError, AttributeError):
+        return False
+
+
+_CAN_SYMLINK = _symlinks_usable()
+_SKIP_NO_SYMLINK = unittest.skipUnless(_CAN_SYMLINK, "Symlinks nicht erlaubt (z. B. Windows ohne Developer Mode)")
+# POSIX-Semantik (killpg, bash-Logs) ist unter Windows nicht anwendbar: dort beendet Game Sight
+# Prozessgruppen per 'taskkill /T'. Dieser Windows-Zweig ist NICHT durch Tests abgedeckt.
+_SKIP_NO_POSIX = unittest.skipIf(
+    os.name == "nt" or not _BASH,
+    "POSIX-Prozessgruppen/bash-Logs — unter Windows nicht anwendbar (dort taskkill /T, ungetestet)",
+)
+
+
+def write_raw_named_zip(path: Path, raw_name: str, data: bytes = b"x") -> None:
+    """Schreibt ein minimales ZIP (Store-Verfahren) mit exaktem Dateinamen im Archiv.
+
+    Nötig, weil CPython in ZipInfo.__init__ os.sep zu '/' normalisiert: unter Windows käme
+    ein Backslash-Eintrag über zipfile.writestr() nie im Archiv an. Ein bösartiges ZIP kann
+    ihn aber enthalten — genau diesen Fall muss der Extraktor abfangen.
+    """
+    import struct
+    import zlib
+
+    name = raw_name.encode("utf-8")
+    crc = zlib.crc32(data) & 0xFFFFFFFF
+    local = struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, 0, 0, 0x0021, 0, crc, len(data), len(data),
+                        len(name), 0) + name + data
+    central = struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, 0, 0, 0x0021, 0, crc, len(data),
+                          len(data), len(name), 0, 0, 0, 0, 0, 0) + name
+    eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, 1, 1, len(central), len(local), 0)
+    path.write_bytes(local + central + eocd)
+
+
+class TmpMixin:
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="gs_core_")
+        # resolve(): unter Windows liefert %TEMP% oft einen 8.3-Kurznamen (RUNNER~1), der
+        # nicht identisch mit den von see_game.py aufgelösten Pfaden ist -> Vergleichstests
+        # schlugen nur deshalb fehl.
+        self.tmp = Path(self._tmp.name).resolve()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+
+class TestZipSafety(TmpMixin, unittest.TestCase):
+    def _extract(self, name: str, entries):
+        zp = self.tmp / f"{name}.zip"
+        with zipfile.ZipFile(zp, "w") as zf:
+            for fn, data in entries:
+                zf.writestr(fn, data)
+        dest = self.tmp / f"out_{name}"
+        sg.safe_extract_zip(zp, dest)
+        return dest
+
+    def test_rejects_parent_traversal(self):
+        with self.assertRaises(ValueError):
+            self._extract("dotdot", [("../../escape.txt", "x")])
+
+    def test_rejects_absolute_path(self):
+        with self.assertRaises(ValueError):
+            self._extract("abs", [("/tmp/game_sight_escape.txt", "x")])
+
+    def test_rejects_backslash_path(self):
+        """Regressionstest N3: Windows-Pfadtrenner dürfen den Tarversal-Schutz nicht umgehen.
+
+        Achtung: zipfile.writestr() normalisiert beim *Anlegen* os.sep zu '/', unter Windows
+        kommt also nie ein Backslash im ZIP an. Ein bösartiges ZIP kann ihn aber enthalten —
+        deshalb wird der Eintrag hier über ein ZipInfo-Objekt mit rohem Dateinamen erzeugt.
+        """
+        zp = self.tmp / "backslash.zip"
+        write_raw_named_zip(zp, "..\\..\\evil.txt")
+        with self.assertRaises(ValueError) as ctx:
+            sg.safe_extract_zip(zp, self.tmp / "out_backslash")
+        msg = str(ctx.exception)
+        self.assertIn("Unsicherer Pfad im ZIP", msg)
+        if os.sep == "/":
+            # POSIX: der Eintragsname bleibt roh -> gezielte Backslash-Meldung
+            self.assertIn("Backslash", msg)
+        else:
+            # Windows: zipfile normalisiert os.sep bereits beim Lesen zu '/', der
+            # Zip-Slip-Schutz greift — ebenfalls abgelehnt, nur mit anderer Meldung.
+            self.assertIn("Zip-Slip", msg)
+        self.assertFalse((self.tmp.parent / "evil.txt").exists())
+        self.assertFalse((self.tmp / "evil.txt").exists())
+
+    def test_accepts_nested_path(self):
+        dest = self._extract("nested", [("sub/ok.txt", "inhalt")])
+        self.assertEqual((dest / "sub" / "ok.txt").read_text(), "inhalt")
+
+    def test_does_not_write_outside_destination(self):
+        try:
+            self._extract("dotdot2", [("../../game_sight_escape_marker.txt", "x")])
+        except ValueError:
+            pass
+        self.assertFalse((self.tmp.parent / "game_sight_escape_marker.txt").exists())
+
+
+    def test_too_many_entries_is_rejected(self):
+        zp = self.tmp / "viele.zip"
+        with zipfile.ZipFile(zp, "w") as zf:
+            for i in range(20):
+                zf.writestr(f"f{i}.txt", "x")
+        old = sg.MAX_ZIP_ENTRIES
+        sg.MAX_ZIP_ENTRIES = 10
+        try:
+            with self.assertRaises(ValueError):
+                sg.safe_extract_zip(zp, self.tmp / "out_viele")
+        finally:
+            sg.MAX_ZIP_ENTRIES = old
+
+    def test_empty_archive_is_rejected_with_clear_message(self):
+        zp = self.tmp / "leer.zip"
+        zipfile.ZipFile(zp, "w").close()
+        with self.assertRaises(ValueError) as ctx:
+            sg.safe_extract_zip(zp, self.tmp / "out_leer")
+        self.assertIn("keine Dateien", str(ctx.exception))
+
+    def test_corrupt_archive_is_rejected_with_clear_message(self):
+        zp = self.tmp / "kaputt.zip"
+        zp.write_bytes(b"das ist ganz sicher kein zip")
+        with self.assertRaises(ValueError) as ctx:
+            sg.safe_extract_zip(zp, self.tmp / "out_kaputt")
+        self.assertIn("keine gültige ZIP-Datei", str(ctx.exception))
+
+    def test_oversized_archive_is_rejected(self):
+        zp = self.tmp / "gross.zip"
+        with zipfile.ZipFile(zp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("big.bin", b"\0" * (2 * 1024 * 1024))
+        old = sg.MAX_ZIP_TOTAL_BYTES
+        sg.MAX_ZIP_TOTAL_BYTES = 1024 * 1024
+        try:
+            with self.assertRaises(ValueError):
+                sg.safe_extract_zip(zp, self.tmp / "out_gross")
+        finally:
+            sg.MAX_ZIP_TOTAL_BYTES = old
+
+
+class TestResolution(unittest.TestCase):
+    def test_portrait_is_kept(self):
+        self.assertEqual(sg.compute_project_resolution({"vp_width": 480, "vp_height": 720}, "auto"), (480, 720))
+
+    def test_4k_is_downscaled_with_aspect(self):
+        w, h = sg.compute_project_resolution({"vp_width": 3840, "vp_height": 2160}, "auto")
+        self.assertLessEqual(w, 1280)
+        self.assertAlmostEqual(w / h, 16 / 9, places=2)
+
+    def test_extreme_aspect_never_collapses(self):
+        # Vor dem Fix ergab ein 10000x10-Projekt hier 1280x8 (unbrauchbar für Screenshots).
+        w, h = sg.compute_project_resolution({"vp_width": 10000, "vp_height": 10}, "auto")
+        self.assertGreaterEqual(min(w, h), 64, f"{w}x{h} ist zu klein zum Rendern")
+
+    def test_explicit_resolution_has_minimum(self):
+        self.assertEqual(sg.compute_project_resolution({"vp_width": 800, "vp_height": 450}, "0x0"), (160, 120))
+
+    def test_invalid_string_falls_back_to_project_size(self):
+        self.assertEqual(sg.compute_project_resolution({"vp_width": 800, "vp_height": 450}, "quatsch"), (800, 450))
+
+    def test_missing_metadata_uses_defaults(self):
+        self.assertEqual(sg.compute_project_resolution({}, "auto"), (1280, 720))
+
+
+class TestProjectGodotParsing(TmpMixin, unittest.TestCase):
+    def _parse(self, text: str):
+        d = self.tmp / "p"
+        d.mkdir(exist_ok=True)
+        (d / "project.godot").write_text(text, encoding="utf-8")
+        return sg.parse_project_godot(d / "project.godot")
+
+    def test_basic_fields(self):
+        info = self._parse(
+            'config_version=5\n\n[application]\nconfig/name="Mein Spiel"\nrun/main_scene="res://main.tscn"\n'
+            'config/features=PackedStringArray("4.7", "GL Compatibility")\n\n'
+            '[display]\nwindow/size/viewport_width=480\nwindow/size/viewport_height=720\n\n'
+            '[rendering]\nrenderer/rendering_method="gl_compatibility"\n'
+        )
+        self.assertEqual(info["name"], "Mein Spiel")
+        self.assertEqual(info["main_scene"], "res://main.tscn")
+        self.assertEqual(info["minor_version"], "4.7")
+        self.assertEqual((info["vp_width"], info["vp_height"]), (480, 720))
+        self.assertEqual(info["rendering_method"], "gl_compatibility")
+        self.assertFalse(info["has_csharp"])
+
+    def test_equal_sign_inside_value(self):
+        info = self._parse('[application]\nconfig/name="A=B"\n')
+        self.assertEqual(info["name"], "A=B")
+
+    def test_csharp_feature_is_detected(self):
+        info = self._parse('[application]\nconfig/features=PackedStringArray("4.7", "C#")\n')
+        self.assertTrue(info["has_csharp"])
+
+    def test_multiline_features_array(self):
+        """Regressionstest N4: von Hand umbrochene PackedStringArray-Werte."""
+        info = self._parse(
+            '[application]\nconfig/name="Multi"\n'
+            'config/features=PackedStringArray("4.6",\n\t"C#",\n\t"GL Compatibility")\n\n'
+            '[display]\nwindow/size/viewport_width=640\n'
+        )
+        self.assertEqual(info["minor_version"], "4.6")
+        self.assertIn("GL Compatibility", info["features"])
+        self.assertTrue(info["has_csharp"], "C# in umbrochener Liste nicht erkannt")
+        self.assertEqual(info["vp_width"], 640)
+
+    def test_empty_file_returns_defaults(self):
+        info = self._parse("")
+        self.assertEqual((info["vp_width"], info["vp_height"]), (1280, 720))
+
+    def test_missing_file_does_not_raise(self):
+        info = sg.parse_project_godot(self.tmp / "gibtsnicht" / "project.godot")
+        self.assertIsInstance(info, dict)
+
+
+class TestGodotLogParsing(unittest.TestCase):
+    def test_script_error_with_location_and_noise(self):
+        log = "\n".join([
+            "Godot Engine v4.7.2.stable",
+            "[GS-SCENE-MARK] res://kaputt.tscn",
+            "SCRIPT ERROR: Invalid call. Nonexistent function 'foo' in base 'Nil'.",
+            "   at: _ready (res://scripts/kaputt.gd:42)",
+            "ERROR: 2 resources still in use at exit (run with --verbose for details).",
+        ])
+        la = sg.parse_godot_log(log, "t")
+        errs = la["errors_by_segment"]["res://kaputt.tscn"]
+        self.assertTrue(any("Invalid call" in e["message"] for e in errs))
+        self.assertTrue(any("kaputt.gd:42" in (e.get("location") or "") for e in errs))
+        self.assertTrue(any("resources still in use" in h for h in la["hints"]))
+        self.assertFalse(any("resources still in use" in e["message"] for e in la["errors"]))
+
+    def test_crlf_log(self):
+        la = sg.parse_godot_log("SCRIPT ERROR: boom\r\n\tat: _ready (res://a.gd:1)\r\n", "t")
+        self.assertEqual(la["errors"][0]["kind"], "script_error")
+        self.assertIn("a.gd:1", la["errors"][0]["location"])
+
+    def test_parse_error_kind(self):
+        la = sg.parse_godot_log("Parse Error: Expected end of statement\n", "t")
+        self.assertEqual(la["errors"][0]["kind"], "parse_error")
+
+    def test_missing_resource_is_collected(self):
+        la = sg.parse_godot_log("ERROR: Failed loading resource: res://art/fehlt.png.\n", "t")
+        self.assertTrue(any("fehlt.png" in m for m in la["missing_resources"]))
+
+    def test_ansi_colors_are_stripped(self):
+        la = sg.parse_godot_log("\x1b[31mSCRIPT ERROR: colored\x1b[0m\n\t\x1b[36mat: _ready (res://a.gd:7)\x1b[0m\n", "t")
+        self.assertEqual(la["errors"][0]["kind"], "script_error")
+        self.assertNotIn("\x1b", la["errors"][0]["message"])
+        self.assertIn("a.gd:7", la["errors"][0]["location"])
+
+    def test_duplicate_errors_are_counted(self):
+        log = "SCRIPT ERROR: gleich\nSCRIPT ERROR: gleich\nSCRIPT ERROR: gleich\n"
+        la = sg.parse_godot_log(log, "t")
+        self.assertEqual(la["errors"][0]["count"], 3)
+
+
+class TestProjectCopy(TmpMixin, unittest.TestCase):
+    def test_readonly_source_copy_is_writable(self):
+        """Regression: read-only Quellen (chmod 444/555) machten die Arbeitskopie schreibgeschützt ->
+        Godot-Import und Probe-Autoload scheiterten (auf dem CI-Runner gefunden)."""
+        src = self._make("readonly_proj")
+        for f in src.rglob("*"):
+            if f.is_file():
+                f.chmod(0o444)
+        src.chmod(0o555)
+        try:
+            dst = self.tmp / "ro_copy"
+            sg.copy_project_to(src, dst)
+            (dst / "probe_neu.gd").write_text("extends Node\n")
+            self.assertTrue((dst / "probe_neu.gd").is_file())
+        finally:
+            src.chmod(0o755)
+            for f in src.rglob("*"):
+                if f.is_file():
+                    f.chmod(0o644)
+
+    def _make(self, name: str = "proj") -> Path:
+        p = self.tmp / name
+        (p / ".git").mkdir(parents=True)
+        (p / ".git" / "config").write_text("secret")
+        (p / ".godot").mkdir()
+        (p / "project.godot").write_text('[application]\nconfig/name="X"\n')
+        (p / "main.tscn").write_text("[gd_scene format=3]\n")
+        return p
+
+    def test_ignores_vcs_and_cache_dirs(self):
+        src = self._make()
+        dst = self.tmp / "copy"
+        sg.copy_project_to(src, dst)
+        self.assertTrue((dst / "project.godot").is_file())
+        self.assertFalse((dst / ".git").exists())
+        self.assertFalse((dst / ".godot").exists())
+
+    def test_output_dir_inside_project_is_not_copied(self):
+        src = self._make()
+        out = src / "game_sight_out"
+        (out / "shots").mkdir(parents=True)
+        (out / "shots" / "a.png").write_bytes(b"x")
+        dst = self.tmp / "copy2"
+        sg.copy_project_to(src, dst, out_dir=out)
+        self.assertFalse((dst / "game_sight_out").exists())
+
+    def test_original_is_untouched(self):
+        src = self._make()
+        dst = self.tmp / "copy3"
+        sg.copy_project_to(src, dst)
+        self.assertFalse((src / ".godot").exists() is False)  # .godot existiert im Original weiterhin
+        self.assertTrue((src / ".git" / "config").is_file())
+
+
+class TestAutoloadInjection(TmpMixin, unittest.TestCase):
+    def test_appends_to_existing_section_and_is_idempotent(self):
+        d = self.tmp / "p"
+        d.mkdir()
+        (d / "project.godot").write_text('[application]\nconfig/name="X"\n\n[autoload]\nMusicPlayer="*res://MusicPlayer.tscn"\n', encoding="utf-8")
+        sg.inject_autoload(d, "extends Node\n")
+        sg.inject_autoload(d, "extends Node\n")
+        txt = (d / "project.godot").read_text(encoding="utf-8")
+        self.assertEqual(txt.count("[autoload]"), 1)
+        self.assertIn("MusicPlayer=", txt)
+        self.assertEqual(txt.count("GameSightProbe="), 1)
+
+    def test_creates_section_when_missing(self):
+        d = self.tmp / "p2"
+        d.mkdir()
+        (d / "project.godot").write_text('[application]\nconfig/name="X"\n', encoding="utf-8")
+        sg.inject_autoload(d, "extends Node\n")
+        txt = (d / "project.godot").read_text(encoding="utf-8")
+        self.assertIn("[autoload]", txt)
+        self.assertIn('GameSightProbe="*res://game_sight_probe.gd"', txt)
+
+
+class TestScenePriority(TmpMixin, unittest.TestCase):
+    def test_levels_and_menus_before_prefabs(self):
+        d = self.tmp / "p"
+        (d / "player").mkdir(parents=True)
+        (d / "levels").mkdir(parents=True)
+        for rel in ("player/player.tscn", "bullet.tscn", "levels/level_01.tscn", "shop_menu.tscn"):
+            (d / rel).write_text("[gd_scene format=3]\n")
+        ranked = sg.find_scenes_in_proj(d)
+        self.assertIn("res://levels/level_01.tscn", ranked[:2])
+        self.assertNotIn("res://bullet.tscn", ranked[:2])
+
+
+class TestOriginalPathHint(unittest.TestCase):
+    def test_local_project_is_mapped_back(self):
+        hint = sg.original_path_hint("sub", {"source_type": "local_project", "original_path": "/work/spiel"})
+        # native Trennzeichen: auf Windows ist "\work\spiel\sub" korrekt
+        self.assertEqual(hint, str(Path("/work/spiel") / "sub"))
+
+    def test_zip_keeps_zip_reference(self):
+        hint = sg.original_path_hint(".", {"source_type": "zip", "zip": "https://x/y.zip", "used_subdir_in_zip": "paket"})
+        self.assertIn("y.zip", hint)
+        self.assertIn("paket", hint)
+
+
+class TestTempCleanup(TmpMixin, unittest.TestCase):
+    """Regression: --dry-run/--list-projects ließen jeweils eine komplette Projektkopie in /var/tmp liegen."""
+
+    def _proj(self) -> Path:
+        proj = self.tmp / "proj"
+        proj.mkdir()
+        (proj / "project.godot").write_text('[application]\nconfig/name="Cleanup"\nrun/main_scene="res://main.tscn"\n')
+        (proj / "main.tscn").write_text("[gd_scene format=3]\n\n[node name=\"Main\" type=\"Node2D\"]\n")
+        return proj
+
+    def test_no_run_dir_left_behind(self):
+        proj = self._proj()
+        work = self.tmp / "work"
+        for extra in (["--dry-run"], ["--list-projects"]):
+            subprocess.run([sys.executable, str(SCRIPT), "--project", str(proj), "--work-dir", str(work), *extra],
+                           capture_output=True, text=True, timeout=180, check=False)
+            leftovers = sorted(p.name for p in work.glob("run_*"))
+            self.assertEqual(leftovers, [], f"{extra} hinterlässt Lauf-Ordner: {leftovers}")
+
+    def test_failed_dry_run_leaves_no_run_dir(self):
+        """Regression: der Fehlerpfad in --dry-run kehrte vor dem Aufräumen zurück."""
+        work = self.tmp / "work3"
+        missing = self.tmp / "gibt_es_nicht"
+        r = subprocess.run([sys.executable, str(SCRIPT), "--project", str(missing), "--dry-run",
+                            "--work-dir", str(work)],
+                           capture_output=True, text=True, timeout=180, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(sorted(p.name for p in work.glob("run_*")), [],
+                         "Fehlgeschlagener --dry-run hinterlässt einen Lauf-Ordner")
+
+    def test_keep_work_keeps_run_dir(self):
+        proj = self._proj()
+        work = self.tmp / "work2"
+        subprocess.run([sys.executable, str(SCRIPT), "--project", str(proj), "--work-dir", str(work),
+                        "--dry-run", "--keep-work"], capture_output=True, text=True, timeout=180, check=False)
+        self.assertTrue(list(work.glob("run_*")), "--keep-work muss den Lauf-Ordner behalten")
+
+
+class TestCliContract(unittest.TestCase):
+    """CLI-Vertrag, der ohne Engine/Browser in Sekunden prüfbar ist."""
+
+    def _run(self, *args: str, cwd: Path | None = None, timeout: int = 120):
+        cmd = [sys.executable, str(SCRIPT), *args]
+        return subprocess.run(cmd, cwd=str(cwd or REPO_ROOT), capture_output=True, text=True, timeout=timeout)
+
+    def test_version(self):
+        r = self._run("--version")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn(sg.VERSION, r.stdout)
+
+    def test_check_json(self):
+        r = self._run("--check", "--json-check")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn('"components"', r.stdout)
+
+    def test_missing_project_path_fails_cleanly(self):
+        r = self._run("--project", str(Path(tempfile.gettempdir()) / "gibt_es_nicht_gs"), "--dry-run")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("FEHLER", r.stdout + r.stderr)
+
+    def test_help_lists_core_flags(self):
+        r = self._run("--help")
+        self.assertEqual(r.returncode, 0)
+        for flag in ("--project", "--repo", "--zip", "--engine", "--dry-run", "--list-projects", "--json-check"):
+            self.assertIn(flag, r.stdout)
+
+    def test_autodiscovery_finds_game_next_to_script(self):
+        """Regressionstest: Lag das Spiel im selben Ordner wie see_game.py, fand die Auto-Suche nichts."""
+        if not ((SCRIPT.parent / "project.godot").exists() or (SCRIPT.parent / "index.html").exists()):
+            self.skipTest("Kein Spiel/Projekt direkt neben see_game.py vorhanden")
+        r = self._run("--list-projects", cwd=SCRIPT.parent)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Gefundene Godot-Projekte", r.stdout)
+        self.assertNotIn("Kein Spiel im Workspace gefunden", r.stdout)
+
+    def test_list_projects_shows_original_paths_not_temp_copies(self):
+        r = self._run("--project", ".", "--list-projects")
+        self.assertEqual(r.returncode, 0)
+        self.assertNotIn("/var/tmp/game_sight_work/run_", r.stdout.split("(in der isolierten Arbeitskopie")[0])
+
+
+# ============================================================================
+# Regressionstests für die in v1.4.0 geschlossenen Rest-Risiken (N1–N9 aus TESTBERICHT_QA.md)
+# ============================================================================
+
+
+class TestChecksumVerification(TmpMixin, unittest.TestCase):
+    """N1: Godot-Download wird gegen die offizielle SHA-512-Liste geprüft."""
+
+    def _make_zip(self, name: str = "Godot_v4.7.2-stable_linux.x86_64.zip") -> Path:
+        zp = self.tmp / name
+        with zipfile.ZipFile(zp, "w") as zf:
+            zf.writestr("Godot_v4.7.2-stable_linux.x86_64", b"#!fake")
+        return zp
+
+    def test_matching_checksum_is_verified(self):
+        zp = self._make_zip()
+        digest = sg.sha512_of(zp)
+        self.assertEqual(len(digest), 128)
+        self.assertEqual(sg.verify_download_checksum(zp, {zp.name: digest}), f"verified:{digest}")
+        self.assertTrue(zp.is_file())
+
+    def test_checksum_is_case_insensitive_and_keeps_file(self):
+        zp = self._make_zip()
+        digest = sg.sha512_of(zp)
+        self.assertTrue(sg.verify_download_checksum(zp, {zp.name: digest.upper()}).startswith("verified:"))
+        self.assertTrue(zp.is_file())
+
+    def test_wrong_checksum_deletes_download(self):
+        zp = self._make_zip()
+        bogus = "0" * 128
+        with self.assertRaises(RuntimeError) as ctx:
+            sg.verify_download_checksum(zp, {zp.name: bogus})
+        self.assertIn("Prüfsummen-Fehler", str(ctx.exception))
+        self.assertFalse(zp.exists(), "Manipulierter/defekter Download muss gelöscht werden")
+
+    def test_missing_entry_is_unverified_but_kept(self):
+        zp = self._make_zip()
+        result = sg.verify_download_checksum(zp, {"anderes.zip": "a" * 128})
+        self.assertTrue(result.startswith("unverified:"), result)
+        self.assertTrue(zp.is_file())
+
+    def test_sums_file_parsing(self):
+        """SHA512-SUMS.txt der Godot-Releases: 128 Hex-Zeichen, Leerzeichen, Dateiname."""
+        zp = self._make_zip()
+        digest = sg.sha512_of(zp)
+        body = f"{digest}  {zp.name}\n{'b' * 128} *Godot_v4.7.2-stable_win64.exe.zip\nkaputte Zeile\n"
+
+        def fake_download(url: str, dest: Path, timeout_s: float = 180) -> None:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(body, encoding="utf-8")
+
+        with mock.patch.object(sg, "download_file", side_effect=fake_download):
+            sums = sg.fetch_release_sums("godot-4.7.2-stable", self.tmp / "cache")
+        self.assertEqual(sums.get(zp.name), digest)
+        self.assertEqual(sums.get("Godot_v4.7.2-stable_win64.exe.zip"), "b" * 128)
+        self.assertNotIn("kaputte", sums)
+        self.assertFalse((self.tmp / "cache").with_suffix(".sums.txt").exists())
+
+    def test_download_failure_yields_empty_list(self):
+        def boom(*a, **k):
+            raise RuntimeError("kein Netz")
+
+        with mock.patch.object(sg, "download_file", side_effect=boom):
+            self.assertEqual(sg.fetch_release_sums("godot-4.7.2-stable", self.tmp / "cache2"), {})
+
+
+class TestGitTokenNotInArgv(TmpMixin, unittest.TestCase):
+    """N2: Das GitHub-Token darf nicht in der Kommandozeile stehen (ps-Sichtbarkeit)."""
+
+    def test_token_only_in_environment(self):
+        captured = {}
+
+        def fake_run_proc(cmd, **kwargs):
+            captured["cmd"] = list(cmd)
+            captured["env"] = dict(kwargs.get("env") or {})
+            captured["kwargs"] = kwargs
+            return 1, "", "simulierter Fehler", False
+
+        args = sg.build_arg_parser().parse_args(["--repo", "owner/repo"])
+        token = "ghp_unit_test_token_1234567890"
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": token}), \
+             mock.patch.object(sg, "run_proc", side_effect=fake_run_proc):
+            with self.assertRaises(RuntimeError):
+                sg.prepare_source(args, self.tmp / "run", self.tmp / "out")
+        self.assertTrue(captured, "run_proc wurde nicht aufgerufen")
+        self.assertNotIn(token, " ".join(captured["cmd"]), "Token steht in argv!")
+        self.assertEqual(captured["env"].get("GIT_CONFIG_KEY_0"), "http.https://github.com/.extraheader")
+        self.assertIn(token, captured["env"].get("GIT_CONFIG_VALUE_0", ""))
+        self.assertEqual(captured["kwargs"].get("redact"), token, "Token muss in Logs redigiert werden")
+
+    def test_no_token_flag_keeps_env_clean(self):
+        captured = {}
+
+        def fake_run_proc(cmd, **kwargs):
+            captured["env"] = dict(kwargs.get("env") or {})
+            captured["kwargs"] = kwargs
+            return 1, "", "simulierter Fehler", False
+
+        args = sg.build_arg_parser().parse_args(["--repo", "owner/repo", "--no-token"])
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "ghp_should_not_be_used"}), \
+             mock.patch.object(sg, "run_proc", side_effect=fake_run_proc):
+            with self.assertRaises(RuntimeError):
+                sg.prepare_source(args, self.tmp / "run", self.tmp / "out")
+        self.assertNotIn("GIT_CONFIG_VALUE_0", captured["env"])
+        self.assertIsNone(captured["kwargs"].get("redact"))
+
+
+class TestMarkdownSafety(unittest.TestCase):
+    """N5: Fehlertexte dürfen den Markdown-Notfallbericht nicht zerlegen."""
+
+    def test_backticks_and_newlines_are_neutralised(self):
+        out = sg.md_inline_safe("Boom `code` hier\nZeile 2")
+        self.assertNotIn("`", out)
+        self.assertNotIn("\n", out)
+        self.assertIn("Zeile 2", out)
+
+    def test_length_is_capped(self):
+        self.assertLessEqual(len(sg.md_inline_safe("x" * 5000)), 600)
+
+
+class TestArgSanitization(TmpMixin, unittest.TestCase):
+    """N7: Ungültige CLI-Werte werden korrigiert UND gemeldet statt still ignoriert."""
+
+    def _sanitize(self, argv):
+        args = sg.build_arg_parser().parse_args(argv)
+        return args, sg.sanitize_args(args)
+
+    def test_valid_values_produce_no_warnings(self):
+        args, warns = self._sanitize(["--frames", "8,40", "--click-frames", "10,50",
+                                      "--main-timeout", "20", "--resolution", "1280x720",
+                                      "--web-size", "1100x850"])
+        self.assertEqual(warns, [])
+        self.assertEqual(args.frames, "8,40")
+        self.assertEqual(args.resolution, "1280x720")
+
+    def test_garbage_frames_fall_back_with_warning(self):
+        args, warns = self._sanitize(["--frames", "abc"])
+        self.assertEqual(args.frames, "8,40")
+        self.assertTrue(any("--frames" in w for w in warns), warns)
+
+    def test_partially_invalid_frames_keep_valid_ones(self):
+        args, warns = self._sanitize(["--frames", "abc,4"])
+        self.assertEqual(args.frames, "4")
+        self.assertTrue(any("--frames" in w for w in warns), warns)
+
+    def test_negative_timeouts_are_lifted_to_minimum(self):
+        args, warns = self._sanitize(["--main-timeout", "-5", "--web-boot-timeout", "0"])
+        self.assertEqual(args.main_timeout, 3)
+        self.assertEqual(args.web_boot_timeout, 1)
+        self.assertEqual(len([w for w in warns if "timeout" in w.lower()]), 2, warns)
+
+    def test_invalid_resolution_and_web_size_fall_back(self):
+        args, warns = self._sanitize(["--resolution", "riesig", "--web-size", "800*600"])
+        self.assertEqual(args.resolution, "auto")
+        self.assertEqual(args.web_size, "1100x850")
+        self.assertTrue(any("--resolution" in w for w in warns))
+        self.assertTrue(any("--web-size" in w for w in warns))
+
+    def test_zero_resolution_is_raised_to_minimum(self):
+        args, warns = self._sanitize(["--resolution", "0x0"])
+        self.assertEqual(args.resolution, "160x120")
+        self.assertTrue(any("zu klein" in w for w in warns))
+
+    def test_per_scene_ms_is_capped_by_scene_timeout(self):
+        args, warns = self._sanitize(["--scene-timeout", "10", "--per-scene-ms", "60000"])
+        self.assertLessEqual(args.per_scene_ms, 10 * 1000)
+        self.assertTrue(any("per-scene-ms" in w for w in warns))
+
+    def test_cli_reports_parameter_hints(self):
+        r = subprocess.run([sys.executable, str(SCRIPT), "--project", str(self.tmp), "--dry-run",
+                            "--frames", "abc", "--no-home-search"],
+                           capture_output=True, text=True, timeout=180)
+        self.assertIn("Parameter-Hinweis", r.stdout + r.stderr)
+        self.assertIn("--frames", r.stdout + r.stderr)
+
+
+@_SKIP_NO_SYMLINK
+class TestSymlinkLoops(TmpMixin, unittest.TestCase):
+    """N6: Symlink-Schleifen führen zu einer klaren Meldung statt zu einem Kopier-Hänger."""
+
+    def _project(self) -> Path:
+        p = self.tmp / "proj"
+        p.mkdir()
+        (p / "project.godot").write_text("[application]\nconfig/name=\"Loop\"\n", encoding="utf-8")
+        return p
+
+    def test_self_referencing_symlink_is_detected(self):
+        p = self._project()
+        os.symlink(p, p / "self")
+        loops = sg.find_symlink_loops(p)
+        self.assertTrue(loops, "Schleife nicht erkannt")
+        self.assertIn("self", loops[0])
+
+    def test_copy_refuses_instead_of_hanging(self):
+        p = self._project()
+        os.symlink(p, p / "self")
+        with self.assertRaises(RuntimeError) as ctx:
+            sg.copy_project_to(p, self.tmp / "copy")
+        self.assertIn("Symlink", str(ctx.exception))
+
+    def test_normal_project_has_no_loops_and_copies(self):
+        p = self._project()
+        (p / "assets").mkdir()
+        (p / "assets" / "note.txt").write_text("ok", encoding="utf-8")
+        self.assertEqual(sg.find_symlink_loops(p), [])
+        dest = self.tmp / "copy_ok"
+        sg.copy_project_to(p, dest)
+        self.assertTrue((dest / "project.godot").is_file())
+        self.assertTrue((dest / "assets" / "note.txt").is_file())
+
+
+class TestDryRunPreparation(TmpMixin, unittest.TestCase):
+    """N9: --dry-run prüft die Startbarkeit, ohne das Projekt teuer zu kopieren."""
+
+    def _project(self) -> Path:
+        p = self.tmp / "game"
+        p.mkdir()
+        (p / "project.godot").write_text("[application]\nconfig/name=\"Dry\"\n", encoding="utf-8")
+        return p
+
+    def test_copy_is_skipped_in_dry_run(self):
+        p = self._project()
+        args = sg.build_arg_parser().parse_args(["--project", str(p)])
+        iso, info = sg.prepare_source(args, self.tmp / "run", self.tmp / "out", copy_source=False)
+        self.assertEqual(Path(iso), p)
+        self.assertTrue(info.get("copy_skipped"))
+        self.assertFalse((self.tmp / "run" / "isolated_copy").exists())
+
+    def test_full_run_still_copies(self):
+        p = self._project()
+        args = sg.build_arg_parser().parse_args(["--project", str(p)])
+        iso, info = sg.prepare_source(args, self.tmp / "run2", self.tmp / "out")
+        self.assertNotEqual(Path(iso), p)
+        self.assertTrue((Path(iso) / "project.godot").is_file())
+        self.assertNotIn("copy_skipped", info)
+
+
+class TestStaleRunDirs(TmpMixin, unittest.TestCase):
+    """Rest-Ordner harter Abbrüche werden aufgeräumt, laufende/frische bleiben."""
+
+    def test_only_old_empty_run_dirs_are_removed(self):
+        work = self.tmp / "work"
+        work.mkdir()
+        old_empty = work / "run_old_empty"
+        fresh_empty = work / "run_fresh_empty"
+        old_full = work / "run_old_full"
+        other = work / "godot_cache"
+        for d in (old_empty, fresh_empty, old_full, other):
+            d.mkdir()
+        (old_full / "log.txt").write_text("x", encoding="utf-8")
+        two_days_ago = time.time() - 48 * 3600
+        for d in (old_empty, old_full):
+            os.utime(d, (two_days_ago, two_days_ago))
+        removed = sg.prune_stale_run_dirs(work)
+        self.assertEqual(removed, ["run_old_empty"])
+        self.assertFalse(old_empty.exists())
+        self.assertTrue(fresh_empty.exists())
+        self.assertTrue(old_full.exists())
+        self.assertTrue(other.exists())
+
+
+class TestAtomicWrites(TmpMixin, unittest.TestCase):
+    """Berichte/Galerie werden atomar geschrieben (nie halbe Dateien im --out-Ordner)."""
+
+    def test_writes_content_and_leaves_no_temp_files(self):
+        target = self.tmp / "unter" / "ordner" / "datei.txt"
+        sg.atomic_write_text(target, "Inhalt")
+        self.assertEqual(target.read_text(encoding="utf-8"), "Inhalt")
+        self.assertEqual([p.name for p in target.parent.iterdir()], ["datei.txt"])
+
+    def test_overwrite_replaces_completely(self):
+        target = self.tmp / "wechsel.txt"
+        sg.atomic_write_text(target, "sehr langer alter Inhalt")
+        sg.atomic_write_text(target, "neu")
+        self.assertEqual(target.read_text(encoding="utf-8"), "neu")
+
+    def test_umlauts_and_multiline_survive(self):
+        target = self.tmp / "umlaut.md"
+        text = "Zeile 1 — Ärger mit Größen\nZeile 2 ✅\n"
+        sg.atomic_write_text(target, text)
+        self.assertEqual(target.read_text(encoding="utf-8"), text)
+
+
+class TestReportGeneration(TmpMixin, unittest.TestCase):
+    """Bericht, report.json und Galerie ohne Engine prüfen (bisher ungetesteter Kernbereich)."""
+
+    def _run(self, name: str = "Testspiel", extra: dict | None = None):
+        out = self.tmp / "out"
+        args = sg.build_arg_parser().parse_args(["--project", str(self.tmp), "--out", str(out)])
+        res = {
+            "engine": "godot", "records": [], "work_base": str(self.tmp),
+            "project_meta": {"name": name}, "timed_out": False,
+            "source_hint_orig_path": str(self.tmp),
+        }
+        res.update(extra or {})
+        summary = sg.write_reports(out, args, {"source_type": "local_project", "original_path": str(self.tmp)}, res, 1.25)
+        return out, summary
+
+    def test_all_three_outputs_exist_and_are_clean(self):
+        out, _ = self._run()
+        for name in ("BERICHT_FUER_AGENTEN.md", "report.json", "galerie.html"):
+            self.assertTrue((out / name).is_file(), f"{name} fehlt")
+            self.assertGreater((out / name).stat().st_size, 200)
+        self.assertEqual([p.name for p in out.glob("*.part*")], [], "temporäre .part-Datei zurückgeblieben")
+
+    def test_json_contract_for_agents(self):
+        out, summary = self._run()
+        data = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        for key in ("version", "engine", "out_dir", "source_hint_orig_path", "screenshots_count",
+                    "contact_sheets", "problems", "warnings", "records", "scene_table", "details"):
+            self.assertIn(key, data, f"report.json: Schlüssel '{key}' fehlt (Agenten-Vertrag!)")
+        self.assertEqual(data["version"], sg.VERSION)
+        self.assertEqual(data["screenshots_count"], 0)
+        self.assertIsInstance(data["problems"], list)
+        self.assertEqual(data, json.loads(json.dumps(summary, ensure_ascii=False)),
+                         "write_reports muss genau das schreiben, was es zurückgibt")
+
+    def test_markdown_has_expected_sections(self):
+        out, _ = self._run()
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertTrue(md.startswith("# Game Sight — Sichtungsbericht"))
+        for section in ("## 1. JETZT SEHEN", "## 3.", "## 4. Fehler aus Logs", "## 5.", "## 6."):
+            self.assertIn(section, md, f"Abschnitt '{section}' fehlt im Bericht")
+        self.assertIn("--project", md.replace("\n", " "), "Rerun-Befehl fehlt")
+        self.assertIn("Kontaktblatt", md)
+
+    def test_gallery_is_self_contained(self):
+        out, _ = self._run()
+        html = (out / "galerie.html").read_text(encoding="utf-8")
+        self.assertTrue(html.lstrip().startswith("<!DOCTYPE html>"))
+        for forbidden in ('<link', '<script src', 'src="http', "src='http", "@import"):
+            self.assertNotIn(forbidden, html, f"Galerie darf nichts Externes laden ({forbidden})")
+
+    def test_tool_problems_reach_markdown_and_json(self):
+        out, summary = self._run(extra={"tool_problems": ["Xvfb fehlt im System"],
+                                        "warnings_report": ["Hinweis: Fallback aktiv"]})
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertIn("Xvfb fehlt im System", md)
+        self.assertIn("Fallback aktiv", md)
+        cats = [p.get("category", "") for p in summary["problems"]]
+        self.assertTrue(any("Umgebung" in c for c in cats), cats)
+        self.assertTrue(any("Fallback aktiv" in w for w in summary["warnings"]), summary["warnings"])
+
+    def test_tricky_project_name_is_escaped(self):
+        name = "</script><b>boese`x\nZweite Zeile"
+        out, _ = self._run(name=name)
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        html = (out / "galerie.html").read_text(encoding="utf-8")
+        self.assertEqual(len(md.splitlines()[0]) > 0, True)
+        self.assertNotIn("\nZweite Zeile", md.splitlines()[0], "Überschrift darf nicht umbrechen")
+        self.assertNotIn("</script><b>", html, "HTML-Injection in die Galerie")
+        self.assertIn("&lt;/script&gt;", html)
+
+    def test_missing_project_name_falls_back_to_path(self):
+        out, summary = self._run(name="")
+        self.assertTrue((out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8").startswith("# Game Sight — Sichtungsbericht"))
+        self.assertEqual(summary["screenshots_count"], 0)
+
+
+class TestPlatformSupport(unittest.TestCase):
+    """Nicht-Linux-Plattformen bekommen eine ehrliche Ansage statt eines Rätsels."""
+
+    def test_linux_is_supported_without_note(self):
+        self.assertEqual(sg.platform_support_note("linux", "posix"), "")
+
+    def test_windows_note_mentions_wsl(self):
+        note = sg.platform_support_note("win32", "nt")
+        self.assertIn("Windows", note)
+        self.assertIn("WSL2", note)
+
+    def test_macos_note_mentions_missing_xvfb(self):
+        note = sg.platform_support_note("darwin", "posix")
+        self.assertIn("macOS", note)
+        self.assertIn("Xvfb", note)
+
+    def test_check_output_reports_platform_row(self):
+        r = subprocess.run([sys.executable, str(SCRIPT), "--check"],
+                           capture_output=True, text=True, timeout=180)
+        self.assertIn("Plattform", r.stdout)
+
+
+class TestPlatformDefaults(TmpMixin, unittest.TestCase):
+    """v1.4.5: Default-Ordner sind plattformbewusst (kein hart kodiertes /home/user auf Windows/macOS)."""
+
+    def test_out_default_linux(self):
+        with mock.patch.dict(os.environ, {"GAME_SIGHT_OUT": "", "LOCALAPPDATA": ""}), \
+                mock.patch.object(sg, "_IS_WINDOWS", False), mock.patch("sys.platform", "linux"):
+            self.assertEqual(sg.default_out_dir(), Path("/home/user/game_sight_out"))
+
+    def test_out_default_macos_is_home(self):
+        with mock.patch.dict(os.environ, {"GAME_SIGHT_OUT": ""}), \
+                mock.patch.object(sg, "_IS_WINDOWS", False), mock.patch("sys.platform", "darwin"):
+            self.assertEqual(sg.default_out_dir(), Path.home() / "game_sight_out")
+
+    def test_out_default_windows_uses_localappdata(self):
+        with mock.patch.dict(os.environ, {"GAME_SIGHT_OUT": "", "LOCALAPPDATA": str(self.tmp)}), \
+                mock.patch.object(sg, "_IS_WINDOWS", True):
+            self.assertEqual(sg.default_out_dir(), self.tmp / "game_sight_out")
+
+    def test_out_env_override_wins(self):
+        with mock.patch.dict(os.environ, {"GAME_SIGHT_OUT": str(self.tmp / "wunsch")}):
+            self.assertEqual(sg.default_out_dir(), self.tmp / "wunsch")
+
+    def test_work_candidates_linux_starts_with_var_tmp(self):
+        with mock.patch.dict(os.environ, {"GAME_SIGHT_WORK_DIR": ""}), \
+                mock.patch.object(sg, "_IS_WINDOWS", False), mock.patch("sys.platform", "linux"):
+            self.assertEqual(sg.default_work_candidates()[0], Path("/var/tmp/game_sight_work"))
+
+    def test_work_candidates_macos_uses_cache_dir(self):
+        with mock.patch.dict(os.environ, {"GAME_SIGHT_WORK_DIR": ""}), \
+                mock.patch.object(sg, "_IS_WINDOWS", False), mock.patch("sys.platform", "darwin"):
+            first = str(sg.default_work_candidates()[0])
+            self.assertIn("Library", first)
+            self.assertIn("game_sight", first)
+
+    def test_work_candidates_windows_uses_localappdata(self):
+        with mock.patch.dict(os.environ, {"GAME_SIGHT_WORK_DIR": "", "LOCALAPPDATA": str(self.tmp)}), \
+                mock.patch.object(sg, "_IS_WINDOWS", True):
+            first = sg.default_work_candidates()[0]
+            self.assertEqual(first.parent, self.tmp / "game_sight")
+            self.assertEqual(first.name, "work")
+
+    def test_work_env_override_is_only_candidate(self):
+        with mock.patch.dict(os.environ, {"GAME_SIGHT_WORK_DIR": str(self.tmp / "arbeit")}):
+            self.assertEqual(sg.default_work_candidates(), [self.tmp / "arbeit"])
+
+    def test_safe_work_root_honours_explicit_dir(self):
+        target = self.tmp / "explizit"
+        self.assertEqual(sg.safe_work_root(str(target)), target.resolve())
+        self.assertTrue(target.is_dir())
+
+    def test_work_root_is_always_writable_and_absolute(self):
+        root = sg.safe_work_root(None)
+        self.assertTrue(root.is_absolute(), root)
+        probe = root / f".gs_probe_{os.getpid()}"
+        probe.write_text("ok", encoding="utf-8")
+        self.assertEqual(probe.read_text(encoding="utf-8"), "ok")
+        probe.unlink()
+
+
+@_SKIP_NO_POSIX
+class TestProcessGroupKill(TmpMixin, unittest.TestCase):
+    """Timeout beendet die komplette Prozessgruppe (keine Waisen) — auch nach dem Refactoring."""
+
+    def test_timeout_kills_child_group_quickly(self):
+        t0 = time.time()
+        rc, out, err, timed_out = sg.run_proc([_BASH, "-c", "sleep 20"], timeout_s=0.5)
+        dt = time.time() - t0
+        self.assertTrue(timed_out, "Timeout wurde nicht erkannt")
+        self.assertLess(dt, 8.0, f"Lauf hat {dt:.1f}s gebraucht — Prozessgruppe wurde nicht beendet")
+        self.assertIsInstance(out, str)  # Rückgabe bleibt ein sauberes Text-Tupel
+
+    def test_short_command_is_not_marked_as_timeout(self):
+        rc, out, err, timed_out = sg.run_proc([_BASH, "-c", "echo hallo"], timeout_s=10)
+        self.assertFalse(timed_out)
+        self.assertEqual(rc, 0)
+        self.assertIn("hallo", out)
+
+
+class TestDiscoveryHelpers(TmpMixin, unittest.TestCase):
+    """Projekt-/Web-Erkennung: Tiefenlimits, Skip-Ordner und typische Build-Verzeichnisse."""
+
+    def _godot(self, rel: str) -> None:
+        d = self.tmp / rel
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "project.godot").write_text("[application]\nconfig/name=\"X\"\n", encoding="utf-8")
+
+    def test_finds_godot_projects_up_to_depth(self):
+        self._godot("a/b/spiel")
+        found = [p.parent.relative_to(self.tmp).as_posix() for p in sg.find_project_godots(self.tmp, max_depth=5)]
+        self.assertEqual(found, ["a/b/spiel"])
+
+    def test_depth_limit_is_respected(self):
+        self._godot("eins/zwei/drei/vier/spiel")
+        self.assertEqual(sg.find_project_godots(self.tmp, max_depth=2), [])
+
+    def test_skips_node_modules_and_godot_cache_dirs(self):
+        self._godot("echt/spiel")
+        self._godot("node_modules/paket/demo")
+        self._godot(".godot/imported/demo")
+        found = [p.parent.relative_to(self.tmp).as_posix() for p in sg.find_project_godots(self.tmp, max_depth=6)]
+        self.assertEqual(found, ["echt/spiel"])
+
+    def test_extra_skip_excludes_output_dir(self):
+        self._godot("spiel")
+        self._godot("out/spiel")
+        found = [p.parent.relative_to(self.tmp).as_posix() for p in sg.find_project_godots(self.tmp, max_depth=6, extra_skip=[self.tmp / "out"])]
+        self.assertEqual(found, ["spiel"])
+
+    def test_web_entry_prefers_root_then_build_dirs(self):
+        (self.tmp / "index.html").write_text("<html></html>", encoding="utf-8")
+        (self.tmp / "dist").mkdir()
+        (self.tmp / "dist" / "index.html").write_text("<html></html>", encoding="utf-8")
+        entry, sub = sg.find_web_entry_in_copy(self.tmp)
+        self.assertEqual(Path(entry), self.tmp)
+        self.assertEqual(sub, ".")
+
+    def test_web_entry_found_in_dist_when_root_has_none(self):
+        (self.tmp / "dist").mkdir()
+        (self.tmp / "dist" / "index.html").write_text("<html></html>", encoding="utf-8")
+        entry, sub = sg.find_web_entry_in_copy(self.tmp)
+        self.assertEqual(Path(entry), self.tmp / "dist")
+        self.assertEqual(sub, "dist")
+
+    def test_web_entry_missing_returns_none(self):
+        self.assertEqual(sg.find_web_entry_in_copy(self.tmp), (None, ""))
+
+
+class TestAgentGuide(TmpMixin, unittest.TestCase):
+    """--guide ist die Brücke zum Modell: die Anweisung muss read_file/present_file nennen."""
+
+    def test_guide_mentions_report_sheets_and_gallery(self):
+        sheets = [str(self.tmp / "01_kontaktblatt.jpg")]
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            sg.print_agent_guide(self.tmp / "out", {"contact_sheets": sheets})
+        out = buf.getvalue()
+        for needle in ("BERICHT_FUER_AGENTEN.md", "read_file", "present_file", "galerie.html", sheets[0]):
+            self.assertIn(needle, out, f"--guide erwähnt '{needle}' nicht")
+        self.assertIn("VOR Merge/Close", out)
+
+    def test_guide_works_without_sheets(self):
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            sg.print_agent_guide(self.tmp / "out", {})
+        self.assertIn("ANWEISUNG FÜR DEN KI-AGENTEN", buf.getvalue())
+
+
+@_SKIP_NO_POSIX
+class TestRedaction(TmpMixin, unittest.TestCase):
+    """Tokens dürfen weder in der Konsole noch im Logfile auftauchen."""
+
+    def test_token_is_redacted_in_log_file(self):
+        token = "ghp_secret_token_4711"
+        log_file = self.tmp / "logs" / "clone.log"
+        rc, out, err, _ = sg.run_proc([_BASH, "-c", f"echo 'nutze {token}'"],
+                                      timeout_s=20, log_file=log_file, redact=token)
+        self.assertEqual(rc, 0)
+        self.assertNotIn(token, log_file.read_text(encoding="utf-8"))
+        self.assertIn("***REDACTED***", log_file.read_text(encoding="utf-8"))
+
+    def test_log_file_contains_command_and_exit_code(self):
+        log_file = self.tmp / "logs" / "x.log"
+        sg.run_proc([_BASH, "-c", "exit 3"], timeout_s=20, log_file=log_file)
+        text = log_file.read_text(encoding="utf-8")
+        self.assertIn("exit 3", text)
+        self.assertIn("exit_code=3", text)
+
+
+class TestFrameAndSizeParsing(unittest.TestCase):
+    """Kleine Parser, die über die CLI-Validierung entscheiden."""
+
+    def test_frame_list_accepts_commas_spaces_and_semicolons(self):
+        self.assertEqual(sg._parse_frame_list("8, 40;60 12"), ([8, 40, 60, 12], []))
+
+    def test_frame_list_reports_garbage(self):
+        frames, bad = sg._parse_frame_list("8,abc,-")
+        self.assertEqual(frames, [8])
+        self.assertEqual(bad, ["abc", "-"])
+
+    def test_wxh_variants(self):
+        self.assertEqual(sg._parse_wxh("1280x720"), (1280, 720))
+        self.assertEqual(sg._parse_wxh(" 800 X 600 "), (800, 600))
+        self.assertIsNone(sg._parse_wxh("800*600"))
+        self.assertIsNone(sg._parse_wxh("auto"))
+
+
+class _FakeGitHubAPI:
+    """Minimal-Attrappe der GitHub-API (kein Netz) für den Demo-Fetcher."""
+
+    def __init__(self, demo: str, files: dict):
+        # files: relpfad (ohne Demo-Präfix) -> bytes
+        self.demo = demo.strip("/")
+        self.files = dict(files)
+        self.requests = 0
+        self.blobs = {}
+
+    def get_json(self, url: str):
+        self.requests += 1
+        if "/git/blobs/" in url:
+            import base64
+            sha = url.rsplit("/", 1)[-1]
+            return {"content": base64.b64encode(self.blobs[sha]).decode(), "encoding": "base64"}
+        query = url.split("/contents/", 1)[1].split("?")[0].strip("/")
+        out, seen = [], set()
+        for rel, data in self.files.items():
+            full = f"{self.demo}/{rel}"
+            if not full.startswith(query + "/"):
+                continue
+            rest = full[len(query) + 1:]
+            if "/" in rest:
+                sub = rest.split("/")[0]
+                entry = {"name": sub, "type": "dir", "path": f"{query}/{sub}"}
+            else:
+                sha = f"sha_{abs(hash(full))}"
+                self.blobs[sha] = data
+                entry = {"name": rest, "type": "file", "path": full, "size": len(data),
+                         "sha": sha, "download_url": ""}
+            if entry["path"] in seen:
+                continue
+            seen.add(entry["path"])
+            out.append(entry)
+        return out
+
+    def get_blob(self, repo: str, sha: str) -> bytes:
+        self.requests += 1
+        return self.blobs[sha]
+
+
+class TestDemoFetcher(TmpMixin, unittest.TestCase):
+    """Sparsamer Download offizieller Godot-Demos (Gruppe 12) — Logik ohne Netz geprüft."""
+
+    def _api(self):
+        return _FakeGitHubAPI("2d/demo", {
+            "project.godot": b'config_version=5\n[application]\nconfig/name="Demo"\n',
+            "main.tscn": b"[gd_scene format=3]\n",
+            "art/sprite.png": b"\x89PNG\x00fake",
+            "main.gd.uid": b"uid://abc",
+            ".godot/imported/x.ctex": b"cache",
+        })
+
+    def test_plan_skips_uid_and_godot_cache(self):
+        plan = demo_fetch.collect_plan(self._api(), "godotengine/godot-demo-projects", "2d/demo", "master")
+        paths = [p["path"] for p in plan]
+        self.assertIn("2d/demo/project.godot", paths)
+        self.assertIn("2d/demo/art/sprite.png", paths)
+        self.assertFalse([p for p in paths if p.endswith(".uid")], paths)
+        self.assertFalse([p for p in paths if "/.godot/" in p], paths)
+
+    def test_rel_target_keeps_subfolders(self):
+        self.assertEqual(demo_fetch.rel_target("2d/demo", "2d/demo/art/sprite.png"), "art/sprite.png")
+        self.assertEqual(demo_fetch.rel_target("2d/demo", "2d/demo/project.godot"), "project.godot")
+        self.assertEqual(demo_fetch.rel_target("2d/demo", "fremd/pfad/x.gd"), "x.gd")
+
+    def test_fetch_writes_files_and_info(self):
+        dest = self.tmp / "demo"
+        report = demo_fetch.fetch_demo(self._api(), "2d/demo", dest)
+        self.assertEqual(report["files"], 3)
+        self.assertTrue((dest / "project.godot").is_file())
+        self.assertTrue((dest / "art" / "sprite.png").is_file())
+        info = (dest / "FETCH_INFO.txt").read_text(encoding="utf-8")
+        self.assertIn("godot-demo-projects", info)
+        self.assertIn("NICHT ins Game-Sight-Repo", info)
+        self.assertTrue(demo_fetch.has_godot_project(dest))
+
+    def test_dry_run_writes_nothing(self):
+        dest = self.tmp / "trocken"
+        report = demo_fetch.fetch_demo(self._api(), "2d/demo", dest, dry_run=True)
+        self.assertTrue(report["dry_run"])
+        self.assertFalse(dest.exists())
+
+    def test_size_limit_is_enforced(self):
+        with self.assertRaises(demo_fetch.FetchError):
+            demo_fetch.fetch_demo(self._api(), "2d/demo", self.tmp / "zu_gross", max_bytes=10)
+
+    def test_empty_demo_raises(self):
+        with self.assertRaises(demo_fetch.FetchError):
+            demo_fetch.fetch_demo(self._api(), "3d/gibtsnicht", self.tmp / "leer")
+
+    def test_cli_fails_cleanly_without_project(self):
+        # Demo ohne project.godot -> Exit-Code 2 und Warnung
+        api_files = {"readme.txt": b"nur text"}
+        with mock.patch.object(demo_fetch, "GitHubAPI", lambda *a, **k: _FakeGitHubAPI("2d/leer", api_files)):
+            rc = demo_fetch.main(["--demo", "2d/leer", "--dest", str(self.tmp / "leer_demo")])
+        self.assertEqual(rc, 2)
+
+
+class TestSmallPureHelpers(unittest.TestCase):
+    """Kleine Helfer, die direkt im Bericht/Log landen (fehleranfällig, aber billig zu prüfen)."""
+
+    def test_html_escape_covers_all_four_entities(self):
+        self.assertEqual(sg._html_esc('<a href="x">&</a>'), "&lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;")
+        self.assertEqual(sg._html_esc(None), "")
+
+    def test_sig_diff_pct_identical_is_zero(self):
+        sig = [10, 200, 30, 40]
+        self.assertEqual(sg.sig_diff_pct({"_sig": sig}, {"_sig": sig}), 0.0)
+
+    def test_sig_diff_pct_maximal_contrast_is_100(self):
+        self.assertEqual(sg.sig_diff_pct({"_sig": [0, 0]}, {"_sig": [255, 255]}), 100.0)
+
+    def test_sig_diff_pct_missing_or_mismatched_returns_none(self):
+        self.assertIsNone(sg.sig_diff_pct(None, {"_sig": [1, 2]}))
+        self.assertIsNone(sg.sig_diff_pct({"_sig": [1, 2]}, {"_sig": [1, 2, 3]}))
+
+    def test_short_scene_label_strips_res_and_extension(self):
+        self.assertEqual(sg.short_scene_label("res://levels/level_one.tscn"), "level_one")
+        self.assertEqual(sg.short_scene_label(""), "")
+        self.assertEqual(sg.short_scene_label("res://a/b/sehr_langer_name_hier.tscn", 8), "sehr_lan")
+
+    def test_resolve_godot_tag_without_network(self):
+        self.assertEqual(sg.resolve_godot_tag(None, "4.7.2-stable"), "4.7.2-stable")
+        self.assertEqual(sg.resolve_godot_tag(None, "4.7.2"), "4.7.2-stable")
+        # Unbekanntes Format wird unverändert durchgereicht (kein Netzaufruf):
+        self.assertEqual(sg.resolve_godot_tag(None, "custom-build"), "custom-build")
+
+    def test_make_isolated_env_redirects_home_and_keeps_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = sg.make_isolated_env(Path(tmp))
+            self.assertEqual(Path(env["HOME"]).parent, Path(tmp))
+            self.assertTrue(Path(env["HOME"]).is_dir())
+            self.assertIn("PATH", env)
+
+    def test_md_inline_safe_keeps_umlauts(self):
+        self.assertIn("Größe", sg.md_inline_safe("Größe `x`"))
+
+
+class TestExportTemplateFetcher(TmpMixin, unittest.TestCase):
+    """Web-Export-Templates: aus dem 1,3-GB-Paket wird nur der Web-Teil entpackt (ohne Netz geprüft)."""
+
+    def _tpz(self, members: dict) -> Path:
+        tpz = self.tmp / "Godot_v4.7.2-stable_export_templates.tpz"
+        with zipfile.ZipFile(tpz, "w") as zf:
+            for name, data in members.items():
+                zf.writestr(name, data)
+        return tpz
+
+    def _standard_tpz(self) -> Path:
+        return self._tpz({
+            "templates/web_nothreads_release.zip": b"PK\x03\x04-web-nothreads",
+            "templates/web_release.zip": b"PK\x03\x04-web",
+            "templates/linux_release.x86_64": b"\x7fELF-binary",
+            "templates/version.txt": b"4.7.2.stable",
+        })
+
+    def test_only_web_members_are_listed(self):
+        members = tpl_fetch.list_web_members(self._standard_tpz())
+        self.assertEqual(sorted(Path(m).name for m in members), ["web_nothreads_release.zip", "web_release.zip"])
+
+    def test_extraction_is_flat_and_complete(self):
+        dest = self.tmp / "templates"
+        written = tpl_fetch.extract_web_templates(self._standard_tpz(), dest)
+        self.assertEqual(sorted(written), ["web_nothreads_release.zip", "web_release.zip"])
+        self.assertTrue((dest / "web_release.zip").read_bytes().startswith(b"PK"))
+        self.assertFalse((dest / "linux_release.x86_64").exists(), "Nicht-Web-Templates dürfen nicht entpackt werden")
+        self.assertTrue(tpl_fetch.have_web_templates(dest))
+
+    def test_backslash_paths_inside_tpz_are_handled(self):
+        tpz = self._tpz({"templates\\web_release.zip": b"PK-backslash"})
+        self.assertEqual(len(tpl_fetch.list_web_members(tpz)), 1)
+        written = tpl_fetch.extract_web_templates(tpz, self.tmp / "bs")
+        self.assertIn("web_release.zip", written)
+
+    def test_missing_templates_detected(self):
+        dest = self.tmp / "leer"
+        dest.mkdir()
+        self.assertFalse(tpl_fetch.have_web_templates(dest))
+
+    def test_package_without_web_templates_exits_2(self):
+        tpz = self._tpz({"templates/linux_release.x86_64": b"x"})
+        with mock.patch.object(tpl_fetch, "download_tpz", lambda url, dest: tpz):
+            rc = tpl_fetch.main(["--dest", str(self.tmp / "out"), "--cache-dir", str(self.tmp), "--force"])
+        self.assertEqual(rc, 2)
+
+    def test_broken_cache_file_exits_1(self):
+        bad = self.tmp / "Godot_v4.7.2-stable_export_templates.tpz"
+        bad.write_bytes(b"kein zip")
+        rc = tpl_fetch.main(["--dest", str(self.tmp / "out2"), "--cache-dir", str(self.tmp), "--force"])
+        self.assertEqual(rc, 1)
+
+    def test_dry_run_does_not_download(self):
+        rc = tpl_fetch.main(["--dest", str(self.tmp / "dry"), "--cache-dir", str(self.tmp), "--dry-run"])
+        self.assertEqual(rc, 0)
+        self.assertFalse((self.tmp / "dry").exists())
+
+    def test_url_and_cache_path_follow_tag(self):
+        self.assertIn("4.7.2-stable", tpl_fetch.tpz_url("4.7.2-stable"))
+        self.assertEqual(tpl_fetch.tpz_cache_path("4.7.2-stable", Path("/x")).name,
+                         "Godot_v4.7.2-stable_export_templates.tpz")
+
+
+class TestReportConcurrency(TmpMixin, unittest.TestCase):
+    """Zwei gleichzeitige Schreiber dürfen nie eine halbe Datei hinterlassen (atomare Writes)."""
+
+    def test_parallel_writers_never_produce_partial_json(self):
+        import threading
+
+        target = self.tmp / "report.json"
+        payload_a = json.dumps({"writer": "A", "data": "x" * 20000})
+        payload_b = json.dumps({"writer": "B", "data": "y" * 20000})
+        valid = {payload_a, payload_b}
+        stop = threading.Event()
+        problems: list = []
+
+        def writer(payload: str) -> None:
+            for _ in range(120):
+                sg.atomic_write_text(target, payload)
+
+        def reader() -> None:
+            while not stop.is_set():
+                try:
+                    text = target.read_text(encoding="utf-8")
+                except FileNotFoundError:
+                    continue
+                if text not in valid:
+                    problems.append(text[:80])
+                    return
+                json.loads(text)  # muss immer valides JSON sein
+
+        th_r = threading.Thread(target=reader)
+        th_a = threading.Thread(target=writer, args=(payload_a,))
+        th_b = threading.Thread(target=writer, args=(payload_b,))
+        th_r.start(); th_a.start(); th_b.start()
+        th_a.join(); th_b.join()
+        stop.set(); th_r.join()
+
+        self.assertEqual(problems, [], f"Teilweise geschriebene Datei beobachtet: {problems[:2]}")
+        self.assertIn(target.read_text(encoding="utf-8"), valid)
+
+
+class TestLogParsingPerformance(TmpMixin, unittest.TestCase):
+    """Riesige Godot-Logs dürfen den Parser nicht ausbremsen (kein quadratisches Verhalten)."""
+
+    def test_three_megabyte_log_parses_quickly(self):
+        noise = [f"INFO rauschen {i}" for i in range(160000)]
+        errs = [f"SCRIPT ERROR: Invalid call 'f{i % 40}' in base 'Nil'.\n          at: _ready (res://s/x{i % 40}.gd:{i})"
+                for i in range(240)]
+        log = "\n".join(["Godot Engine v4.7.2.stable"] + noise + errs)
+        self.assertGreater(len(log), 3_000_000)
+        t0 = time.time()
+        res = sg.parse_godot_log(log, "perf")
+        dt = time.time() - t0
+        self.assertLess(dt, 5.0, f"Parser brauchte {dt:.2f}s für {len(log) / 1e6:.1f} MB")
+        self.assertTrue(res["errors"], "Fehler wurden nicht erkannt")
+        self.assertLessEqual(len([e for e in res["errors"] if "Invalid call" in e["message"]]), 240)
+
+
+class TestHealthCheckCoverage(unittest.TestCase):
+    """--check muss Agenten sagen, was für Zusatz-Features fehlt (Templates, Demo-Cache)."""
+
+    def test_check_lists_templates_and_demo_cache(self):
+        r = subprocess.run([sys.executable, str(SCRIPT), "--check"],
+                           capture_output=True, text=True, timeout=180)
+        self.assertEqual(r.returncode, 0, r.stdout[-300:] + r.stderr[-300:])
+        self.assertIn("Web-Export-Templates", r.stdout)
+        self.assertIn("Godot-Demos (Cache)", r.stdout)
+        self.assertIn("fetch_export_templates.py", r.stdout)
+        self.assertIn("fetch_godot_demo.py", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

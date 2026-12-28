@@ -41,10 +41,11 @@ from __future__ import annotations
 
 import argparse
 import base64
-import http.server
+import hashlib
 import json
 import math
 import os
+import platform
 import re
 import shutil
 import signal
@@ -58,7 +59,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.3.0"
+VERSION = "1.4.5"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 20.12.2026:
 VERIFIED_FALLBACK_TAGS = {
@@ -89,6 +90,50 @@ def log(msg: str) -> None:
     print(f"[GameSight] {msg}", flush=True)
 
 
+_ACTIVE_PGIDS: "set[int]" = set()
+_IS_WINDOWS = os.name == "nt"
+
+
+def _group_popen_kwargs() -> Dict[str, Any]:
+    """Startet Kindprozesse in einer eigenen Gruppe — auf POSIX als eigene Session, auf Windows genähert."""
+    if _IS_WINDOWS:
+        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+    return {"start_new_session": True}
+
+
+def _kill_process_group(pid: int, hard: bool = True) -> None:
+    """Beendet eine Prozessgruppe (POSIX: killpg, Windows: taskkill /T)."""
+    if _IS_WINDOWS:
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
+        return
+    sig = signal.SIGKILL if hard else signal.SIGTERM
+    os.killpg(pid, sig)
+
+
+def kill_active_children() -> None:
+    """Beendet alle noch laufenden Kind-Prozessgruppen (z. B. bei Strg-C)."""
+    for pid in list(_ACTIVE_PGIDS):
+        try:
+            _kill_process_group(pid, hard=True)
+        except Exception:
+            continue
+        _ACTIVE_PGIDS.discard(pid)
+
+
+def platform_support_note(platform: Optional[str] = None, os_name: Optional[str] = None) -> str:
+    """Ehrlicher Hinweis auf nicht unterstützte Plattformen (oder leerer String auf Linux)."""
+    plat = (platform or sys.platform).lower()
+    name = (os_name or os.name).lower()
+    if name == "nt" or plat.startswith("win"):
+        return ("Windows ist NICHT getestet/unterstützt: Godot-Rendering braucht Xvfb + Mesa (Linux). "
+                "Der Web-Modus kann funktionieren; Prozessgruppen werden über 'taskkill /T' beendet. "
+                "Empfehlung: WSL2 oder Linux-Container.")
+    if plat.startswith("darwin"):
+        return ("macOS ist NICHT getestet: für Godot fehlt der virtuelle Bildschirm (Xvfb/Mesa llvmpipe). "
+                "Der Web-Modus kann funktionieren. Empfehlung: Linux-Container für volle Funktion.")
+    return ""
+
+
 def run_proc(
     cmd: List[str],
     cwd: Optional[Path] = None,
@@ -106,17 +151,18 @@ def run_proc(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-        start_new_session=True,
+        **_group_popen_kwargs(),
     )
+    _ACTIVE_PGIDS.add(p.pid)
     timed_out = False
     try:
         out, err = p.communicate(timeout=timeout_s)
     except subprocess.TimeoutExpired:
         timed_out = True
         try:
-            os.killpg(p.pid, signal.SIGTERM)
+            _kill_process_group(p.pid, hard=False)
             time.sleep(0.6)
-            os.killpg(p.pid, signal.SIGKILL)
+            _kill_process_group(p.pid, hard=True)
         except Exception:
             try:
                 p.kill()
@@ -126,6 +172,7 @@ def run_proc(
             out, err = p.communicate(timeout=10)
         except Exception:
             out, err = "", "(Prozess wurde beendet)"
+    _ACTIVE_PGIDS.discard(p.pid)
     out = out or ""
     err = err or ""
     cmd_str = " ".join(cmd)
@@ -144,17 +191,113 @@ def run_proc(
     return p.returncode, out, err, timed_out
 
 
+def prune_stale_run_dirs(work_base: Path, min_age_hours: float = 24.0) -> List[str]:
+    """Entfernt leere run_*-Ordner, die ältere Läufe nach harten Abbrüchen hinterlassen haben."""
+    removed: List[str] = []
+    cutoff = time.time() - min_age_hours * 3600
+    try:
+        for child in work_base.iterdir():
+            if not child.is_dir() or not child.name.startswith("run_"):
+                continue
+            try:
+                if child.stat().st_mtime > cutoff:
+                    continue
+                if not any(child.iterdir()):
+                    child.rmdir()
+                    removed.append(child.name)
+            except OSError:
+                continue
+    except OSError:
+        return removed
+    return removed
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """Schreibt Text atomar (temporäre Datei + os.replace).
+
+    Damit sieht niemand eine halb geschriebene BERICHT_FUER_AGENTEN.md / report.json /
+    galerie.html — auch nicht, wenn ein zweiter Lauf parallel in denselben --out-Ordner
+    schreibt oder der Datenträger mitten im Schreiben voll läuft.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Eindeutiger Temp-Name pro Aufruf (mkstemp): mit einem pid-basierten Namen konnten zwei
+    # Threads/Drittprozesse dieselbe .part-Datei benutzen und eine noch leere Datei
+    # per os.replace an ihren Platz schieben -> Leser sahen kurz 0 Byte (v1.4.5 behoben).
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".part")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.chmod(tmp, 0o644)  # mkstemp legt 0600 an; Bericht/Galerie sollen lesbar bleiben
+        except OSError:
+            pass
+        os.replace(tmp, path)
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+
+
+def workspace_search_root() -> Optional[Path]:
+    """Wurzel der automatischen Spielsuche: /home/user im Arena-Sandbox, sonst das Home-Verzeichnis.
+
+    Vorher war "/home/user" hart kodiert — unter Windows/macOS läuft diese Suche damit ins Leere
+    (bzw. auf ein nicht existierendes Laufwerks-relatives Verzeichnis).
+    """
+    if _IS_WINDOWS or sys.platform == "darwin":
+        return Path.home()
+    arena_home = Path("/home/user")
+    return arena_home if arena_home.exists() else Path.home()
+
+
+def default_out_dir() -> Path:
+    """Plattformbewusster Default-Ausgabeordner (persistent, nicht im flüchtigen /tmp).
+
+    Linux/Arena: /home/user/game_sight_out (so dokumentiert), macOS: ~/game_sight_out,
+    Windows: %LOCALAPPDATA%/game_sight_out. Mit GAME_SIGHT_OUT überschreibbar.
+    """
+    env = os.environ.get("GAME_SIGHT_OUT", "").strip()
+    if env:
+        return Path(env).expanduser()
+    if _IS_WINDOWS:
+        base = os.environ.get("LOCALAPPDATA") or os.environ.get("USERPROFILE") or str(Path.home())
+        return Path(base) / "game_sight_out"
+    if sys.platform == "darwin":
+        return Path.home() / "game_sight_out"
+    return Path("/home/user/game_sight_out")
+
+
+def default_work_candidates() -> List[Path]:
+    """Kandidaten für den Arbeitsordner, plattformbewusst (Linux bevorzugt /var/tmp = echte Festplatte)."""
+    env = os.environ.get("GAME_SIGHT_WORK_DIR", "").strip()
+    if env:
+        return [Path(env).expanduser()]
+    tmp = Path(tempfile.gettempdir())
+    if _IS_WINDOWS:
+        base = os.environ.get("LOCALAPPDATA") or os.environ.get("USERPROFILE") or str(Path.home())
+        return [Path(base) / "game_sight" / "work", tmp / "game_sight_work"]
+    if sys.platform == "darwin":
+        return [Path.home() / "Library" / "Caches" / "game_sight" / "work", tmp / "game_sight_work"]
+    return [
+        Path("/var/tmp/game_sight_work"),
+        Path.home() / ".cache" / "game_sight" / "work",
+        tmp / "game_sight_work",
+    ]
+
+
 def safe_work_root(user_work_dir: Optional[str]) -> Path:
     """Bevorzugt Festplatte (/var/tmp, ~20 GB), NICHT das kleine RAM-tmpfs /tmp (~992 MB auf manchen Sandboxes)."""
     cands: List[Path] = []
     if user_work_dir:
         cands.append(Path(user_work_dir).expanduser().resolve())
     else:
-        cands += [
-            Path("/var/tmp/game_sight_work"),
-            Path.home() / ".cache" / "game_sight" / "work",
-            Path(tempfile.gettempdir()) / "game_sight_work",
-        ]
+        cands += default_work_candidates()
     fallback: Optional[Path] = None
     for c in cands:
         try:
@@ -172,6 +315,20 @@ def safe_work_root(user_work_dir: Optional[str]) -> Path:
     if fallback is not None:
         return fallback
     return Path(tempfile.mkdtemp(prefix="game_sight_fb_"))
+
+
+def cleanup_run_dir(run_dir: Path, keep: bool = False) -> None:
+    """Räumt den Lauf-Ordner (isolierte Kopie) auf — außer --keep-work ist gesetzt.
+
+    Wird auch von --dry-run/--list-projects genutzt; diese Zweige kehrten vorher aus main()
+    zurück, ohne aufzuräumen -> pro Aufruf blieb eine komplette Projektkopie in /var/tmp liegen.
+    """
+    if keep:
+        return
+    try:
+        shutil.rmtree(run_dir, ignore_errors=True)
+    except Exception:
+        pass
 
 
 def make_isolated_env(work_base: Path, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
@@ -194,9 +351,39 @@ def make_isolated_env(work_base: Path, extra: Optional[Dict[str, str]] = None) -
     return env
 
 
+def find_symlink_loops(root: Path, max_report: int = 3) -> List[str]:
+    """Findet Symlinks, die auf sich selbst/einen übergeordneten Ordner zeigen.
+
+    shutil.copytree(symlinks=False) folgt solchen Links und läuft in eine tiefe Rekursion
+    (bricht irgendwann mit einer riesigen Fehlermeldung ab). Besser vorher klar melden.
+    """
+    loops: List[str] = []
+    root_res = root.resolve()
+    for p in root_res.rglob("*"):
+        try:
+            if not p.is_symlink():
+                continue
+            target = p.resolve()
+        except Exception:
+            # Kaputter Link (Ziel existiert nicht) — copytree scheitert daran nicht zwingend.
+            continue
+        if target == root_res or root_res in target.parents or target == p.parent.resolve():
+            loops.append(f"{p.relative_to(root_res)} -> {target}")
+            if len(loops) >= max_report:
+                break
+    return loops
+
+
 def copy_project_to(src_dir: Path, dst_dir: Path, out_dir: Optional[Path] = None) -> None:
     if dst_dir.exists():
         shutil.rmtree(dst_dir)
+    loops = find_symlink_loops(src_dir)
+    if loops:
+        raise RuntimeError(
+            "Das Projekt enthält Symlink-Schleifen (zeigen auf sich selbst oder einen übergeordneten Ordner): "
+            + "; ".join(loops)
+            + ". Bitte diese Links vor dem Sichtungslauf entfernen (Game Sight kopiert das Projekt, um es zu isolieren)."
+        )
     src_real = src_dir.resolve()
     dst_real = dst_dir.resolve()
     out_real = out_dir.resolve() if out_dir else None
@@ -219,6 +406,31 @@ def copy_project_to(src_dir: Path, dst_dir: Path, out_dir: Optional[Path] = None
         return skip
 
     shutil.copytree(src_dir, dst_dir, ignore=_ignore, symlinks=False)
+    # Wichtig: copytree/copy2 übernimmt auch Dateirechte. Ein schreibgeschütztes Quellprojekt
+    # (z. B. read-only gemountetes Checkout oder chmod 444) machte damit auch die KOPIE
+    # schreibgeschützt -> Godot-Import und Probe-Autoload scheiterten mit rc=2.
+    _make_writable(dst_dir)
+
+
+def _make_writable(root: Path) -> None:
+    """Gibt der isolierten Kopie Schreibrechte für den aktuellen Nutzer (Original bleibt unberührt)."""
+    for dirpath, dirnames, filenames in os.walk(root):
+        d = Path(dirpath)
+        try:
+            d.chmod(d.stat().st_mode | 0o700)
+        except Exception:
+            pass
+        for fn in filenames:
+            f = d / fn
+            try:
+                if not f.is_symlink():
+                    f.chmod(f.stat().st_mode | 0o200)
+            except Exception:
+                continue
+
+
+MAX_ZIP_ENTRIES = 200_000
+MAX_ZIP_TOTAL_BYTES = 8 * 1024 ** 3  # 8 GB entpackt
 
 
 def safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
@@ -226,12 +438,28 @@ def safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
         shutil.rmtree(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest_res = dest_dir.resolve()
-    with zipfile.ZipFile(zip_path) as zf:
-        for info in zf.infolist():
+    try:
+        zf_handle = zipfile.ZipFile(zip_path)
+    except zipfile.BadZipFile as e:
+        raise ValueError(f"Das ist keine gültige ZIP-Datei: {zip_path} ({e})") from e
+    with zf_handle as zf:
+        infos = zf.infolist()
+        if len(infos) > MAX_ZIP_ENTRIES:
+            raise ValueError(f"ZIP enthält zu viele Einträge ({len(infos)} > {MAX_ZIP_ENTRIES}) — Abbruch (Schutz vor Zip-Bomben).")
+        total = sum(max(0, i.file_size) for i in infos)
+        if total > MAX_ZIP_TOTAL_BYTES:
+            raise ValueError(f"ZIP ist entpackt zu groß ({total / 1024 ** 3:.1f} GB > {MAX_ZIP_TOTAL_BYTES / 1024 ** 3:.0f} GB) — Abbruch.")
+        for info in infos:
+            if "\\" in info.filename:
+                # Unter Windows würde "..\..\x" ausbrechen; unter Linux entstehen nur kaputte Dateinamen.
+                raise ValueError(f"Unsicherer Pfad im ZIP (Backslash-Pfad verhindert): {info.filename}")
             mp = (dest_dir / info.filename).resolve()
             if mp != dest_res and dest_res not in mp.parents:
                 raise ValueError(f"Unsicherer Pfad im ZIP (Zip-Slip verhindert): {info.filename}")
         zf.extractall(dest_dir)
+    files_written = [p for p in dest_dir.rglob("*") if p.is_file()]
+    if not files_written:
+        raise ValueError(f"ZIP enthält keine Dateien (nur Ordner/leer): {zip_path}")
 
 
 def find_project_godots(root: Path, max_depth: int = 5, extra_skip: Optional[List[Path]] = None) -> List[Path]:
@@ -285,7 +513,14 @@ def find_web_roots(root: Path, max_depth: int = 4, extra_skip: Optional[List[Pat
 # Quelle auflösen (immer auf Kopie arbeiten!)
 # ============================================================================
 
-def prepare_source(args: argparse.Namespace, run_dir: Path, out_dir: Path) -> Tuple[Path, Dict[str, Any]]:
+def prepare_source(args: argparse.Namespace, run_dir: Path, out_dir: Path,
+                   copy_source: bool = True) -> Tuple[Path, Dict[str, Any]]:
+    """Löst die Quelle auf und liefert den Pfad, auf dem gearbeitet wird.
+
+    copy_source=False (nur --dry-run): lokale Projekte werden NICHT kopiert, sondern nur gelesen —
+    das spart bei großen Repos Zeit/Platz und ist für eine reine Startbarkeitsprüfung ausreichend.
+    Für --repo/--zip wird weiterhin geklont/entpackt (dort gibt es kein Original im Workspace).
+    """
     src_info: Dict[str, Any] = {}
     # WICHTIG: Nur out_dir ausschließen — run_dir ist unser eigener Arbeits-Elternordner, in dem 'repo_clone'/'unpacked' liegen!
     skip_list = [out_dir]
@@ -297,16 +532,21 @@ def prepare_source(args: argparse.Namespace, run_dir: Path, out_dir: Path) -> Tu
         clone_dir.mkdir(parents=True, exist_ok=True)
         redact = None
         token = os.environ.get(args.token_env or "GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
-        cmd = ["git"]
-        if token and "github.com" in url and not args.no_token:
-            cmd += ["-c", f"http.https://github.com/.extraheader=AUTHORIZATION: bearer {token}"]
-            redact = token
-        cmd += ["clone", "--depth", "1"]
+        cmd = ["git", "clone", "--depth", "1"]
         if args.ref:
             cmd += ["--branch", args.ref]
         cmd += ["--", url, str(clone_dir)]
+        # Das Token wird NICHT als Kommandozeilen-Argument übergeben (waere via `ps` fuer andere
+        # Nutzer sichtbar), sondern ueber GIT_CONFIG_*-Umgebungsvariablen an genau diesen git-Prozess.
+        git_env = dict(os.environ)
+        if token and "github.com" in url and not args.no_token:
+            redact = token
+            git_env["GIT_CONFIG_COUNT"] = "1"
+            git_env["GIT_CONFIG_KEY_0"] = "http.https://github.com/.extraheader"
+            git_env["GIT_CONFIG_VALUE_0"] = f"AUTHORIZATION: bearer {token}"
         log(f"Klone Repository {url} (ref={args.ref or 'Default'}) ...")
-        rc, out, err, to = run_proc(cmd, cwd=run_dir, timeout_s=240, log_file=out_dir / "logs" / "git_clone.log", redact=redact)
+        rc, out, err, to = run_proc(cmd, cwd=run_dir, env=git_env, timeout_s=240,
+                                    log_file=out_dir / "logs" / "git_clone.log", redact=redact)
         if rc != 0:
             raise RuntimeError(f"git clone fehlgeschlagen (rc={rc}, timeout={to}): {err[-400:]}\nLog: {out_dir/'logs'/'git_clone.log'}")
         godots = find_project_godots(clone_dir, max_depth=6, extra_skip=skip_list)
@@ -415,6 +655,10 @@ def prepare_source(args: argparse.Namespace, run_dir: Path, out_dir: Path) -> Tu
                 if wsubs and not (p / "project.godot").exists():
                     log(f"Nutze Web-Projekt im Unterordner {wsubs[0]}")
                     p = wsubs[0]
+        if not copy_source:
+            src_info.update({"source_type": "local_project", "original_path": str(p),
+                             "original_untouched": True, "copy_skipped": True})
+            return p, src_info
         iso = run_dir / "isolated_copy"
         copy_project_to(p, iso, out_dir=out_dir)
         src_info.update({"source_type": "local_project", "original_path": str(p), "original_untouched": True})
@@ -422,22 +666,24 @@ def prepare_source(args: argparse.Namespace, run_dir: Path, out_dir: Path) -> Tu
 
     # Automatische Suche in cwd und Workspace (/home/user)
     search_roots = [Path.cwd().resolve()]
-    ws = Path("/home/user")
-    if ws.exists() and ws.resolve() not in search_roots:
+    ws = workspace_search_root()
+    if ws is not None and ws.exists() and ws.resolve() not in search_roots \
+            and not getattr(args, "no_home_search", False):
         search_roots.append(ws.resolve())
     script_dir = Path(__file__).resolve().parent
-    skip_auto = skip_list + [script_dir]
+    # WICHTIG: Liegt das Spiel im selben Ordner wie see_game.py (häufig: Tool liegt im Spiel-Repo-Root),
+    # darf dieser Ordner NICHT pauschal von der Auto-Suche ausgeschlossen werden.
+    script_dir_is_project = any((script_dir / n).exists() for n in ("project.godot", "index.html", "package.json"))
+    skip_auto = skip_list + ([] if script_dir_is_project else [script_dir])
     godots: List[Path] = []
     webs: List[Path] = []
     for sr in search_roots:
         for g in find_project_godots(sr, max_depth=5, extra_skip=skip_auto):
-            if str(script_dir) not in str(g):
-                godots.append(g)
+            godots.append(g)
         if args.engine in ("auto", "web"):
             for w in find_web_roots(sr, max_depth=4, extra_skip=skip_auto):
-                if script_dir not in w.parents and script_dir != w:
-                    # Unsere eigenen galerie.html Beispiele usw. ignorieren: Suche geht nur nach index.html/package.json
-                    webs.append(w)
+                # Unsere eigenen galerie.html-Beispiele fallen hier nicht an (Suche nur nach index.html/package.json).
+                webs.append(w)
     godots = sorted(set(godots), key=lambda p: (0 if str(p.parent).startswith(str(Path.cwd().resolve())) else 1, len(p.parts), str(p)))
     webs = sorted(set(webs), key=lambda p: (0 if str(p).startswith(str(Path.cwd().resolve())) else 1, len(p.parts), str(p)))
 
@@ -457,6 +703,10 @@ def prepare_source(args: argparse.Namespace, run_dir: Path, out_dir: Path) -> Tu
             "oder --zip <datei.zip> (oder starte den Befehl im Ordner des Spiels). "
             f"Gesucht in: {', '.join(str(s) for s in search_roots)}"
         )
+    if not copy_source:
+        src_info.update({"source_type": "auto_discovered", "found_at": str(chosen),
+                         "original_untouched": True, "copy_skipped": True})
+        return chosen, src_info
     iso = run_dir / "isolated_copy"
     copy_project_to(chosen, iso, out_dir=out_dir)
     src_info.update({
@@ -490,7 +740,26 @@ def parse_project_godot(pg_path: Path) -> Dict[str, Any]:
     except Exception:
         return info
     section = ""
-    for raw in text.splitlines():
+    raw_lines = text.splitlines()
+    # project.godot erlaubt mehrzeilige Arrays, z. B.
+    #   config/features=PackedStringArray("4.7",
+    #       "GL Compatibility")
+    # -> offene Klammern zusammenziehen, bevor zeilenweise geparst wird.
+    merged_lines: List[str] = []
+    pending = ""
+    for raw in raw_lines:
+        cand = (pending + " " + raw.strip()) if pending else raw
+        if pending or ("(" in cand and cand.count("(") > cand.count(")")):
+            if cand.count("(") > cand.count(")"):
+                pending = cand + " "
+                continue
+            pending = ""
+            merged_lines.append(cand)
+            continue
+        merged_lines.append(cand)
+    if pending:
+        merged_lines.append(pending)
+    for raw in merged_lines:
         line = raw.strip()
         if not line or line.startswith(";") or line.startswith("#"):
             continue
@@ -568,6 +837,60 @@ def resolve_godot_tag(minor: Optional[str], explicit_ver: Optional[str]) -> str:
     return fallback or DEFAULT_GODOT_TAG
 
 
+def fetch_release_sums(tag: str, dest: Path) -> Dict[str, str]:
+    """Lädt die offizielle SHA512-SUMS.txt einer Godot-Release (klein) und parst sie.
+
+    Rückgabe: {"dateiname.zip": "<sha512-hex>"}. Leer, wenn die Release keine Prüfsummen hat
+    oder der Download scheitert (dann wird nur gewarnt, nicht abgebrochen).
+    """
+    url = f"https://github.com/godotengine/godot/releases/download/{tag}/SHA512-SUMS.txt"
+    tmp = dest.with_suffix(".sums.txt")
+    sums: Dict[str, str] = {}
+    try:
+        download_file(url, tmp, timeout_s=60)
+        for line in tmp.read_text(encoding="utf-8", errors="replace").splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and len(parts[0]) == 128:
+                sums[parts[-1].lstrip("*")] = parts[0].lower()
+    except Exception:
+        sums = {}
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except Exception:
+            pass
+    return sums
+
+
+def sha512_of(path: Path) -> str:
+    h = hashlib.sha512()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def verify_download_checksum(zip_path: Path, sums: Dict[str, str]) -> str:
+    """Prüft die SHA-512 des Downloads gegen die offizielle Release-Prüfsummenliste.
+
+    Rückgabe: "verified:<sha512>" | "unverified:<grund>". Bei Abweichung: Datei löschen + RuntimeError.
+    """
+    expected = (sums.get(zip_path.name) or "").strip().lower()
+    if not expected:
+        return "unverified:keine Prüfsumme in SHA512-SUMS.txt"
+    actual = sha512_of(zip_path)
+    if actual.lower() != expected:
+        try:
+            zip_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        raise RuntimeError(
+            f"Prüfsummen-Fehler für {zip_path.name}: erwartet {expected[:16]}…, erhalten {actual[:16]}… — "
+            "Download verworfen (möglicher Manipulations-/Übertragungsfehler)."
+        )
+    return f"verified:{actual}"
+
+
 def download_file(url: str, dest: Path, timeout_s: float = 180) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     curl = shutil.which("curl")
@@ -583,6 +906,13 @@ def download_file(url: str, dest: Path, timeout_s: float = 180) -> None:
 
 def ensure_godot_binary(args: argparse.Namespace, minor: Optional[str], work_base: Path, mono: bool = False) -> Tuple[str, str]:
     tag = resolve_godot_tag(minor, args.godot_version)
+    if getattr(args, "godot_bin", None) and not Path(args.godot_bin).expanduser().exists():
+        # Vorher wurde ein falscher --godot-bin stillschweigend ignoriert und stattdessen
+        # eine (ggf. inkompatible) Binary aus PATH/Cache/Download benutzt -> verwirrende Ergebnisse.
+        raise RuntimeError(
+            f"--godot-bin zeigt auf eine nicht vorhandene Datei: {args.godot_bin} "
+            "(Tipp: Pfad prüfen oder --godot-bin weglassen, dann lädt Game Sight die passende Version selbst)."
+        )
     explicit = args.godot_bin or os.environ.get("GODOT_BIN")
     if explicit and Path(explicit).expanduser().exists():
         if not mono:
@@ -648,6 +978,15 @@ def ensure_godot_binary(args: argparse.Namespace, minor: Optional[str], work_bas
     zip_url = f"https://github.com/godotengine/godot/releases/download/{tag}/{zip_base}.zip"
     zf_path = cache_dir / f"{zip_base}.zip"
     download_file(zip_url, zf_path, timeout_s=300)
+    # Supply-Chain-Schutz: Download gegen die offizielle SHA512-SUMS.txt der Release prüfen.
+    # (Die Prüfsummenliste selbst wird ebenfalls über HTTPS geladen — Restrisiko bleibt, ist aber
+    # deutlich kleiner als ein ungeprüftes Binary, und erkennt CDN-/Proxy-Manipulationen.)
+    sums = fetch_release_sums(tag, zf_path)
+    checksum_state = verify_download_checksum(zf_path, sums)
+    if checksum_state.startswith("verified"):
+        log(f"Godot-Download per SHA-512 verifiziert ({zf_path.name}).")
+    else:
+        log(f"HINWEIS: Godot-Download NICHT verifizierbar ({checksum_state.split(':', 1)[1]}).")
     if bin_dir.exists():
         shutil.rmtree(bin_dir)
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -675,7 +1014,16 @@ def ensure_godot_binary(args: argparse.Namespace, minor: Optional[str], work_bas
     if exe_path is None:
         raise RuntimeError(f"Keine Godot-Binary ({inner_bin_name}) nach dem Entpacken in {bin_dir} gefunden.")
     exe_path.chmod(0o755)
-    return str(exe_path), f"heruntergeladen von GitHub Releases ({tag}{' Mono/.NET' if mono else ''})"
+    try:
+        (bin_dir / ".verified_sha512.json").write_text(
+            json.dumps({"file": zf_path.name, "checksum": checksum_state, "tag": tag,
+                        "sums_source": "SHA512-SUMS.txt der GitHub-Release"}, indent=2),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+    suffix = " (SHA-512 verifiziert)" if checksum_state.startswith("verified") else " (ohne Prüfsumme!)"
+    return str(exe_path), f"heruntergeladen von GitHub Releases ({tag}{' Mono/.NET' if mono else ''}){suffix}"
 
 
 def ensure_dotnet_sdk(args: argparse.Namespace, work_base: Path) -> Tuple[str, Dict[str, str], str]:
@@ -1482,6 +1830,9 @@ def parse_godot_log(text: str, tag: str) -> Dict[str, Any]:
     - Trennt harmloses Rauschen beim Beenden ('2 resources still in use at exit') in 'hinweise' statt 'fehler'.
     - Zerlegt das Log an [GS-SCENE-MARK]-Markern -> Fehler werden der richtigen Szene zugeordnet.
     """
+    # Godot/CI können ANSI-Farbcodes ausgeben; ohne Entfernung wird "SCRIPT ERROR:" nicht erkannt
+    # und die Meldung landet voller Steuerzeichen im Bericht.
+    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text)
     lines = text.splitlines()
     segment = "__start_oder_hauptszene__"
     errors_by_seg: Dict[str, List[Dict[str, Any]]] = {}
@@ -1614,7 +1965,11 @@ def compute_project_resolution(pg: Dict[str, Any], res_arg: str) -> Tuple[int, i
     h = max(64, int(pg.get("vp_height") or 720))
     # Nur verkleinern, wenn größer als sinnvoller Software-Render-Rahmen — Seitenverhältnis IMMER behalten!
     scale = min(1.0, 1280.0 / w, 960.0 / h, math.sqrt((1280 * 720) / float(w * h)))
-    return int(round(w * scale / 2) * 2), int(round(h * scale / 2) * 2)
+    # Auch nach dem Verkleinern nie unter eine sinnvoll renderbare Mindestgröße fallen
+    # (extrem breite/flache Projekte ergaben sonst z. B. 1280x8):
+    rw = max(64, int(round(w * scale / 2) * 2))
+    rh = max(64, int(round(h * scale / 2) * 2))
+    return rw, rh
 
 
 def run_godot_session(
@@ -2488,6 +2843,7 @@ def inspect_web(
 
     notes: List[str] = []
     warnings_report: List[str] = []
+    tool_problems: List[str] = []
     build_info: Dict[str, Any] = {}
 
     # Prüfen, ob Vite/Build nötig ist, obwohl index.html im Root liegt:
@@ -2541,6 +2897,7 @@ def inspect_web(
             "js_errors": [], "console_errors": [], "http_errors": [], "request_failures": [],
             "browser_backend": "kein Start möglich (keine index.html)",
             "logs": {}, "all_html_found": [str(p.relative_to(iso)) for p in iso.rglob("*.html")][:20],
+            "tool_problems": ["Kein Web-Einstiegspunkt gefunden (index.html/build) — es konnte nichts aufgenommen werden."],
         }
 
     enable_coi = args.web_coop_coep
@@ -2884,6 +3241,10 @@ def inspect_web(
             chrome_use = chrome_bin or find_chromium_binary(None)
             if not chrome_use:
                 notes.append("Für Chromium-CLI-Fallback wurde kein Chrome/Chromium-Binary gefunden. Installiere 'playwright' und/oder Chromium (siehe README).")
+                tool_problems.append(
+                    "Kein Browser verfügbar (weder Playwright-Chromium noch Chrome/Chromium-Binary) — es wurden KEINE Web-Screenshots aufgenommen. "
+                    "Das ist ein Umgebungsfehler von Game Sight, kein Befund über das Spiel."
+                )
             else:
                 for i, budget in enumerate((2000, 6000), start=1):
                     prof = work_base / f"chrome_prof_{i}_{int(time.time())}"
@@ -2950,6 +3311,7 @@ def inspect_web(
             "web_boot_s": locals().get("web_boot_s", 0.0),
             "chrome_binary_used": chrome_bin, "url_local": url,
             "resolution_used": [w, h], "all_html_found": all_html,
+            "tool_problems": tool_problems,
         }
     finally:
         try:
@@ -3065,7 +3427,6 @@ def write_reports(
 
     # Haupt- und Klicklauf-Fehler deduplizieren:
     run_errs: Dict[str, Dict[str, Any]] = {}
-    scene_segment_notes: List[str] = []
     if engine == "godot":
         for run in res.get("runs", []):
             tname = run.get("tag", "")
@@ -3112,6 +3473,9 @@ def write_reports(
     else:
         for w in res.get("warnings_report", []):
             add_prob("Vorbereitung / Quelle", w)
+
+    for tp in (res.get("tool_problems") or []):
+        add_prob("Game Sight konnte nicht aufnehmen (Umgebung/Werkzeug)", tp)
 
     # Per-Szene Stichproben-Zusammenfassung (auch für scene_errors aus Batch):
     scene_table: List[Dict[str, Any]] = []
@@ -3160,7 +3524,8 @@ def write_reports(
 
     # ---- Markdown-Bericht (primär für die KI, auch für Menschen lesbar) ----
     md: List[str] = []
-    md.append(f"# Game Sight — Sichtungsbericht ({res.get('project_meta', {}).get('name') or Path(proj_summary['source_hint_orig_path']).name})")
+    _proj_name_md = md_plain(res.get("project_meta", {}).get("name") or Path(proj_summary["source_hint_orig_path"]).name, 120)
+    md.append(f"# Game Sight — Sichtungsbericht ({_proj_name_md})")
     md.append("")
     md.append(f"- **Engine:** {('Godot ' + res.get('godot_version_str', '') if engine == 'godot' else ('Web/HTML5 (' + res.get('browser_backend', '') + ')'))}")
     md.append(f"- **Quelle:** `{proj_summary['source_hint_orig_path']}`")
@@ -3244,7 +3609,6 @@ def write_reports(
     else:
         md.append("- Keine besonderen Vorbehalte von Game Sight (im Zweifel siehst du Details in den Logs).")
     if engine == "godot":
-        imp = res.get("import_info", {})
         ci = res.get("csharp_info") or {}
         if ci.get("detected"):
             md.append(f"- **C#-Projekt:** Godot-Binary `{Path(res.get('godot_bin', '')).name}` mit .NET-Unterstützung. {ci.get('dotnet_note', '')} · C#-Build-Exit-Code `{ci.get('build_rc', 'n/a')}` (DLL erwartet unter `.godot/mono/temp/bin/Debug/{ci.get('assembly_name', '?')}.dll`, vorhanden: `{ci.get('assembly_dll_exists', False)}`). Für die Assembly-Zuordnung wurde auf der Kopie `project.godot` um `[dotnet] project/assembly_name` ergänzt (Original unverändert).")
@@ -3325,7 +3689,7 @@ def write_reports(
     md.append("## 6. Was du dem Menschen zeigen / sagen kannst")
     md.append("")
     md.append(f"- **Galerie für den Menschen (zeigt alle Bilder hübsch an, Offline-HTML):** `{str((out_dir / 'galerie.html').resolve())}` — kannst du dem Menschen mit `present_file` öffnen.")
-    md.append(f"- **Kontaktblatt-Dateien (zum Herunterladen oder erneuten Hochladen in einen anderen Chat — JPG/PNG sind offizielle Arena-Upload-Formate, Limit 25 MB/Datei):**")
+    md.append("- **Kontaktblatt-Dateien (zum Herunterladen oder erneuten Hochladen in einen anderen Chat — JPG/PNG sind offizielle Arena-Upload-Formate, Limit 25 MB/Datei):**")
     for sp in sheet_paths:
         md.append(f"  - `{sp}`")
     md.append(f"- **Alle Einzelbilder in Originalgröße:** `{str((out_dir / 'shots').resolve())}`")
@@ -3333,10 +3697,10 @@ def write_reports(
     md.append("")
 
     md_path = out_dir / "BERICHT_FUER_AGENTEN.md"
-    md_path.write_text("\n".join(md) + "\n", encoding="utf-8")
+    atomic_write_text(md_path, "\n".join(md) + "\n")
 
     # ---- report.json ----
-    (out_dir / "report.json").write_text(json.dumps(proj_summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_text(out_dir / "report.json", json.dumps(proj_summary, ensure_ascii=False, indent=2))
 
     # ---- galerie.html (selbst-enthalten, ohne externes CSS/JS/Bilder -> funktioniert im Offline-Vorschau-iframe!) ----
     html: List[str] = []
@@ -3425,7 +3789,7 @@ Untersucht wurde eine isolierte Kopie — dein Originalprojekt wurde nicht verä
     html.append("</details>")
     html.append(f'<div class="meta">Maschinenlesbar: <code>{_html_esc(str((out_dir / "report.json").resolve()))}</code> · Bericht für Agenten: <code>{_html_esc(str(md_path.resolve()))}</code></div>')
     html.append("</div></body></html>")
-    (out_dir / "galerie.html").write_text("\n".join(html), encoding="utf-8")
+    atomic_write_text(out_dir / "galerie.html", "\n".join(html))
 
     return proj_summary
 
@@ -3437,6 +3801,93 @@ def url_or_local(res: Dict[str, Any]) -> str:
 # ============================================================================
 # CLI
 # ============================================================================
+
+def _parse_frame_list(raw: str) -> Tuple[List[int], List[str]]:
+    """Parst "--frames 8,40" robust; liefert (gültige Frames, verworfene Tokens)."""
+    frames: List[int] = []
+    bad: List[str] = []
+    for token in re.split(r"[;,\s]+", str(raw or "").strip()):
+        tok = token.strip()
+        if not tok:
+            continue
+        if re.fullmatch(r"-?\d+", tok):
+            frames.append(int(tok))
+        else:
+            bad.append(tok)
+    return frames, bad
+
+
+def _parse_wxh(raw: str) -> Optional[Tuple[int, int]]:
+    m = re.fullmatch(r"\s*(\d+)\s*[xX]\s*(\d+)\s*", str(raw or ""))
+    if not m:
+        return None
+    return int(m.group(1)), int(m.group(2))
+
+
+def sanitize_args(args: argparse.Namespace) -> List[str]:
+    """Prüft/entschärft grenzwertige CLI-Werte und meldet jede Korrektur als Warnung.
+
+    Vorher wurden z. B. "--frames abc" oder "--main-timeout -5" stillschweigend akzeptiert und
+    führten später zu einem Lauf ohne Bilder — ohne Hinweis, warum.
+    """
+    warnings: List[str] = []
+
+    frames, bad = _parse_frame_list(args.frames)
+    if bad:
+        warnings.append(f"--frames: ungültige Einträge {bad} ignoriert (erwartet z. B. '8,40').")
+    if not frames:
+        frames = [8, 40]
+        warnings.append(f"--frames ohne gültigen Wert -> Standard {frames} benutzt.")
+    frames = [f for f in frames if f >= 0] or [8, 40]
+    args.frames = ",".join(str(f) for f in frames)
+
+    cframes, cbad = _parse_frame_list(args.click_frames)
+    if cbad:
+        warnings.append(f"--click-frames: ungültige Einträge {cbad} ignoriert.")
+    if not cframes:
+        cframes = [10, 50]
+        warnings.append(f"--click-frames ohne gültigen Wert -> Standard {cframes} benutzt.")
+    args.click_frames = ",".join(str(max(0, f)) for f in cframes)
+
+    if args.click_frame < 0:
+        warnings.append("--click-frame war negativ -> auf 0 gesetzt.")
+        args.click_frame = 0
+
+    for attr, minimum, label in (("main_timeout", 3, "--main-timeout"),
+                                 ("scene_timeout", 3, "--scene-timeout"),
+                                 ("import_timeout", 10, "--import-timeout"),
+                                 ("csharp_timeout", 10, "--csharp-timeout"),
+                                 ("web_nav_timeout", 3, "--web-nav-timeout"),
+                                 ("web_boot_timeout", 1, "--web-boot-timeout"),
+                                 ("per_scene_frames", 3, "--per-scene-frames"),
+                                 ("per_scene_ms", 100, "--per-scene-ms"),
+                                 ("scene_limit", 0, "--scene-limit")):
+        val = getattr(args, attr, None)
+        if isinstance(val, int) and val < minimum:
+            warnings.append(f"{label} war {val} (< {minimum}) -> auf {minimum} gesetzt.")
+            setattr(args, attr, minimum)
+
+    res = str(args.resolution or "auto")
+    if res.lower() != "auto" and _parse_wxh(res) is None:
+        warnings.append(f"--resolution '{res}' ist kein 'BREITExHOCH' -> 'auto' benutzt.")
+        args.resolution = "auto"
+    elif res.lower() != "auto":
+        w, h = _parse_wxh(res) or (1280, 720)
+        if w < 64 or h < 64:
+            warnings.append(f"--resolution {res} ist zu klein -> auf 160x120 gesetzt.")
+            args.resolution = "160x120"
+
+    wsize = str(args.web_size or "1100x850")
+    if _parse_wxh(wsize) is None:
+        warnings.append(f"--web-size '{wsize}' ist kein 'BREITExHOCH' -> '1100x850' benutzt.")
+        args.web_size = "1100x850"
+
+    if args.per_scene_ms > args.scene_timeout * 1000:
+        warnings.append(f"--per-scene-ms ({args.per_scene_ms}) liegt über --scene-timeout ({args.scene_timeout}s) -> auf {args.scene_timeout * 800} ms reduziert.")
+        args.per_scene_ms = args.scene_timeout * 800
+
+    return warnings
+
 
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
@@ -3455,7 +3906,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     opt = p.add_argument_group("Modus & Ausgabe")
     opt.add_argument("--engine", choices=["auto", "godot", "web"], default="auto", help="Engine erzwingen oder automatisch erkennen.")
-    opt.add_argument("--out", default="/home/user/game_sight_out", help="Ausgabeordner für Kontaktblätter, Bericht und Galerie (Default: /home/user/game_sight_out — persistent im Workspace, NICHT im flüchtigen /tmp!).")
+    opt.add_argument("--out", default=str(default_out_dir()),
+                     help="Ausgabeordner für Kontaktblätter, Bericht und Galerie (Default: /home/user/game_sight_out auf Linux, ~/game_sight_out auf macOS, %%LOCALAPPDATA%%/game_sight_out auf Windows — persistent, NICHT im flüchtigen /tmp!).")
     opt.add_argument("--work-dir", default=None, help="Temporärer Ordner für Arbeitskopien (Default: /var/tmp/game_sight_work auf Festplatte, nicht RAM-tmpfs).")
     opt.add_argument("--keep-work", action="store_true", help="Isolierte Arbeitskopien nach dem Lauf behalten (zum Debuggen).")
 
@@ -3510,6 +3962,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     misc.add_argument("--dry-run", action="store_true",
                       help="QUELLE PRÜFEN OHNE AUFNAHME: Quellen-Vorbereitung, Engine-Erkennung und Start-Check — aber KEINE Screenshots. "
                            "Ideal, um vor dem eigentlichen Lauf zu prüfen, ob das Projekt startklar ist (schnell, preiswert).")
+    misc.add_argument("--no-home-search", action="store_true",
+                      help="Auto-Suche ohne den zusätzlichen Blick nach /home/user (nur aktuelles Arbeitsverzeichnis) — "
+                           "schneller in großen Workspaces.")
     misc.add_argument("--json-check", action="store_true",
                       help="Health-Check als Machine-Readable JSON ausgeben (statt Tabelle) — für Agenten, die den Umgebungsstatus programmatisch verarbeiten.")
     return p
@@ -3520,7 +3975,6 @@ _JSON_CHECK_ACTIVE = False
 
 def run_check() -> int:
     """Environment health-check: tells the agent what is ready and what is missing."""
-    import importlib.util as _ilu
     global _JSON_CHECK_ACTIVE
     _JSON_CHECK_ACTIVE = getattr(_GS_ARGS, "json_check", False) if "_GS_ARGS" in globals() else False
     if _JSON_CHECK_ACTIVE:
@@ -3532,6 +3986,12 @@ def run_check() -> int:
     # Python version
     pyv = sys.version_info
     results.append(("Python", True, f"{pyv.major}.{pyv.minor}.{pyv.micro}"))
+
+    _pn = platform_support_note()
+    if _pn:
+        results.append(("Plattform", False, _pn))
+    else:
+        results.append(("Plattform", True, f"Linux ({platform.machine()}), voll unterstützt"))
 
     # Pillow
     try:
@@ -3581,13 +4041,80 @@ def run_check() -> int:
     git = shutil.which("git")
     results.append(("git", bool(git), git or "nicht installiert -> --repo/--zip-Download nicht möglich"))
 
-    # Disk space for work dir
+    # Disk space + echter Schreibtest im work-dir
     try:
         work = safe_work_root(None)
         free_gb = shutil.disk_usage(work).free / (1024 ** 3)
-        results.append(("Festplatte (work-dir)", True, f"{work} ({free_gb:.1f} GB frei)"))
+        if free_gb < 3.0:
+            results.append(("Festplatte (work-dir)", False,
+                            f"{work} ({free_gb:.1f} GB frei) -> unter 3 GB: Godot-Download (~90 MB) + Kopie + C#-Build können scheitern"))
+        else:
+            results.append(("Festplatte (work-dir)", True, f"{work} ({free_gb:.1f} GB frei)"))
     except Exception as e:
         results.append(("Festplatte (work-dir)", False, str(e)))
+
+    try:
+        work = safe_work_root(None)
+        probe = work / f".gs_write_probe_{os.getpid()}"
+        probe.write_bytes(b"x" * 65536)
+        probe.unlink()
+        results.append(("work-dir beschreibbar", True, str(work)))
+    except Exception as e:
+        results.append(("work-dir beschreibbar", False, f"{e} -> --work-dir auf ein beschreibbares Verzeichnis setzen"))
+
+    # Web-Export-Templates (nötig für eigene HTML5-Exporte / Suite-Gruppe 10)
+    try:
+        cands: List[Path] = []
+        env_t = os.environ.get("GODOT_EXPORT_TEMPLATES_DIR", "")
+        if env_t:
+            cands.append(Path(env_t).expanduser())
+        cands += [Path("/var/tmp/gs_web_templates"), Path("/var/tmp/game_sight_work/export_templates")]
+        share = Path.home() / ".local" / "share" / "godot" / "export_templates"
+        if share.is_dir():
+            cands += sorted(share.glob("*"))
+        hit = ""
+        for c in cands:
+            try:
+                if c.is_dir() and (any((c / n).is_file() for n in ("web_nothreads_release.zip", "web_release.zip"))
+                                   or any(c.glob("web*_release.zip"))):
+                    hit = str(c)
+                    break
+            except OSError:
+                continue
+        if hit:
+            results.append(("Web-Export-Templates", True, hit))
+        else:
+            results.append(("Web-Export-Templates", False,
+                            "keine gefunden -> nur für eigene HTML5-Exporte/Test-Gruppe 10 nötig (holen mit: python3 tests/fetch_export_templates.py)"))
+    except Exception as e:
+        results.append(("Web-Export-Templates", False, str(e)))
+
+    # Offizielle Godot-Demos im Test-Cache (Suite-Gruppe 12)
+    try:
+        demos = safe_work_root(None).parent / "godot_demos"
+        if not demos.is_dir():
+            demos = Path("/var/tmp/godot_demos")
+        found = sorted(p.name for p in demos.iterdir() if p.is_dir() and (p / "project.godot").is_file()) if demos.is_dir() else []
+        if found:
+            results.append(("Godot-Demos (Cache)", True, ", ".join(found[:6])))
+        else:
+            results.append(("Godot-Demos (Cache)", False,
+                            "keine -> optional für Test-Gruppe 12 (holen mit: python3 tests/fetch_godot_demo.py --demo 2d/dodge_the_creeps)"))
+    except Exception as e:
+        results.append(("Godot-Demos (Cache)", False, str(e)))
+
+    # Bereits geladene Godot-Binaries (Cache) inkl. Prüfsummen-Status
+    try:
+        cached = [p for p in (safe_work_root(None) / "godot_cache").glob("*/**/Godot_v*") if p.is_file()]
+        if cached:
+            notes = []
+            for c in cached[:3]:
+                notes.append(Path(c).name + (" (SHA-512 verifiziert)" if (Path(c).parent / ".verified_sha512.json").is_file() else ""))
+            results.append(("Godot im Cache", True, ", ".join(notes)))
+        else:
+            results.append(("Godot im Cache", False, "noch kein Binary geladen -> wird beim ersten Godot-Lauf geholt"))
+    except Exception as e:
+        results.append(("Godot im Cache", False, str(e)))
 
     print(f"{'Komponente':<28} {'Status':<8} Info")
     print("-" * 90)
@@ -3616,37 +4143,92 @@ def run_check() -> int:
     return 0
 
 
+def md_plain(text: Any, max_len: int = 200) -> str:
+    """Einzeiliger Klartext für Markdown-Überschriften (Zeilenumbrüche/Tabs zusammengefasst)."""
+    return re.sub(r"\s+", " ", str(text)).strip()[:max_len]
+
+
+def md_inline_safe(text: Any, max_len: int = 600) -> str:
+    """Macht beliebigen Text sicher für eine Markdown-Inline-Code-Spanne."""
+    s = str(text).replace("`", "'").replace("\r", " ").replace("\n", " ⏎ ")
+    return s[:max_len]
+
+
+def original_path_hint(rel: str, src_info: Dict[str, Any]) -> str:
+    """Übersetzt einen Pfad INNERHALB der isolierten Kopie zurück in die Originalquelle.
+
+    Wichtig für --list-projects/--dry-run: die Kopie liegt unter /var/tmp und wird am Ende
+    des Laufs gelöscht — Pfade daraus sind für den Nutzer wertlos.
+    """
+    rel = "" if rel in (".", "./") else rel
+    st = str(src_info.get("source_type") or "")
+    if st in ("local_project", "auto_discovered"):
+        base = str(src_info.get("original_path") or src_info.get("found_at") or "")
+        if not base:
+            return rel or "."
+        return str(Path(base) / rel) if rel else base
+    if st == "zip":
+        sub = src_info.get("used_subdir_in_zip") or ""
+        inner = "/".join([x for x in (sub, rel) if x and x != "."])
+        return f"{src_info.get('zip', 'ZIP')}" + (f"  (im ZIP: {inner or '.'})" if inner else "")
+    if st == "repo":
+        sub = src_info.get("used_subdir_in_repo") or ""
+        inner = "/".join([x for x in (sub, rel) if x and x != "."])
+        return f"{src_info.get('repo_url', 'Repo')} @ {src_info.get('ref', 'default')}" + (f"  (im Repo: {inner})" if inner else "")
+    return rel or "."
+
+
 def run_list_projects(args: argparse.Namespace, work_base: Path) -> int:
-    """List all discovered projects in workspace / repo / zip and exit."""
+    """Alle gefundenen Projekte auflisten und beenden.
+
+    Arbeitet bewusst OHNE Projektkopie (nur Lesen) — bei großen Repos kostet das sonst
+    unnötig Zeit und Plattenplatz, und es wird hier nichts verändert.
+    """
     print(f"[GameSight] Suche alle Projekte (v{VERSION}) ...\n")
     run_dir = work_base / f"run_{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
     run_dir.mkdir(parents=True, exist_ok=True)
     out_dir = Path(args.out).expanduser().resolve()
     try:
-        iso, src_info = prepare_source(args, run_dir, out_dir)
-    except Exception as e:
-        log(f"Fehler beim Quellen-Vorbereiten: {e}")
-        return 2
+        try:
+            iso, src_info = prepare_source(args, run_dir, out_dir, copy_source=False)
+        except Exception as e:
+            log(f"FEHLER beim Quellen-Vorbereiten: {e}")
+            return 2
 
-    godots = find_project_godots(iso, max_depth=7, extra_skip=[out_dir])
-    webs = find_web_roots(iso, max_depth=5, extra_skip=[out_dir])
+        copied = not src_info.get("copy_skipped")
+        godots = find_project_godots(iso, max_depth=7, extra_skip=[out_dir])
+        webs = find_web_roots(iso, max_depth=5, extra_skip=[out_dir])
 
-    print("Gefundene Godot-Projekte (project.godot):")
-    if godots:
-        for g in godots:
-            print(f"  - {g.parent}")
-    else:
-        print("  (keine)")
-    print()
-    print("Gefundene Web-Projekte (index.html / package.json):")
-    if webs:
-        for w in webs:
-            print(f"  - {w}")
-    else:
-        print("  (keine)")
-    print()
-    print("Nutze --project <pfad> um ein spezifisches Projekt zu sichten, oder --engine godot/web.")
-    return 0
+        def show(p: Path) -> None:
+            try:
+                rel = str(p.relative_to(iso)) if p != iso else "."
+            except Exception:
+                rel = str(p)
+            hint = original_path_hint(rel, src_info) if copied else str(p)
+            print(f"  - {hint}")
+            if copied and hint != rel:
+                print(f"      (in der isolierten Arbeitskopie: {p})")
+
+        print("Gefundene Godot-Projekte (project.godot):")
+        if godots:
+            for g in godots:
+                show(g.parent)
+        else:
+            print("  (keine)")
+        print()
+        print("Gefundene Web-Projekte (index.html / package.json):")
+        if webs:
+            for w in webs:
+                show(w)
+        else:
+            print("  (keine)")
+        print()
+        print("Nutze --project <oben genannter Originalpfad> um ein spezifisches Projekt zu sichten, oder --engine godot/web.")
+        if copied:
+            print("Hinweis: Pfade in der isolierten Arbeitskopie werden nach dem Lauf gelöscht — nutze immer die Originalpfade.")
+        return 0
+    finally:
+        cleanup_run_dir(run_dir, getattr(args, "keep_work", False))
 
 
 def run_dry_run(args: argparse.Namespace, work_base: Path, out_dir: Path) -> int:
@@ -3656,75 +4238,128 @@ def run_dry_run(args: argparse.Namespace, work_base: Path, out_dir: Path) -> int
     run_dir.mkdir(parents=True, exist_ok=True)
     problems: List[str] = []
     try:
-        iso, src_info = prepare_source(args, run_dir, out_dir)
-        log(f"Quelle vorbereitet: {src_info.get('desc', 'unbekannt')} -> {iso}")
+        iso, src_info = prepare_source(args, run_dir, out_dir, copy_source=False)
+        if src_info.get("copy_skipped"):
+            log(f"Dry-Run arbeitet direkt auf der Quelle (keine Kopie nötig): {iso}")
+        else:
+            log(f"Quelle vorbereitet: {src_info.get('desc', 'unbekannt')} -> {iso}")
     except Exception as e:
         log(f"FEHLER beim Quellen-Vorbereiten: {e}")
         print(f"[GameSight] DRY-RUN FEHLGESCHLAGEN: {e}")
+        cleanup_run_dir(run_dir, getattr(args, "keep_work", False))
         return 2
 
-    # Engine-Erkennung (wie im Hauptlauf, aber ohne Inspektions-Lauf)
-    chosen_engine = args.engine
-    if chosen_engine == "auto":
-        if (iso / "project.godot").exists():
-            chosen_engine = "godot"
-        else:
-            subs_g = find_project_godots(iso, max_depth=3, extra_skip=[out_dir])
-            idx_p, _ = find_web_entry_in_copy(iso)
-            if subs_g and not idx_p:
+    try:
+        # Engine-Erkennung (wie im Hauptlauf, aber ohne Inspektions-Lauf)
+        chosen_engine = args.engine
+        if chosen_engine == "auto":
+            if (iso / "project.godot").exists():
                 chosen_engine = "godot"
-            elif subs_g and (iso / "project.godot").exists():
-                chosen_engine = "godot"
-            elif idx_p:
-                chosen_engine = "web"
-            elif (iso / "package.json").exists():
-                chosen_engine = "web"
             else:
-                deep_g = find_project_godots(iso, max_depth=7, extra_skip=[out_dir])
-                chosen_engine = "godot" if deep_g else "web"
-    args.engine = chosen_engine
-    log(f"Erkannter Modus: {chosen_engine}.")
+                subs_g = find_project_godots(iso, max_depth=3, extra_skip=[out_dir])
+                idx_p, _ = find_web_entry_in_copy(iso)
+                if subs_g and not idx_p:
+                    chosen_engine = "godot"
+                elif subs_g and (iso / "project.godot").exists():
+                    chosen_engine = "godot"
+                elif idx_p:
+                    chosen_engine = "web"
+                elif (iso / "package.json").exists():
+                    chosen_engine = "web"
+                else:
+                    deep_g = find_project_godots(iso, max_depth=7, extra_skip=[out_dir])
+                    chosen_engine = "godot" if deep_g else "web"
+        args.engine = chosen_engine
+        log(f"Erkannter Modus: {chosen_engine}.")
 
-    # Start-Check (ohne Screenshots)
-    if chosen_engine == "godot":
-        godot_iso = iso
-        if not (godot_iso / "project.godot").exists():
-            gs = find_project_godots(iso, max_depth=6, extra_skip=[out_dir])
-            if not gs:
-                problems.append("project.godot nicht gefunden")
-                print("[GameSight] DRY-RUN: KEIN Godot-Projekt gefunden.")
+        # Start-Check (ohne Screenshots)
+        if chosen_engine == "godot":
+            godot_iso = iso
+            if not (godot_iso / "project.godot").exists():
+                gs = find_project_godots(iso, max_depth=6, extra_skip=[out_dir])
+                if not gs:
+                    problems.append("project.godot nicht gefunden")
+                    print("[GameSight] DRY-RUN: KEIN Godot-Projekt gefunden.")
+                else:
+                    godot_iso = gs[0].parent
+                    log(f"Godot-Projektordner in Kopie: {godot_iso}")
+                    print("[GameSight] DRY-RUN: Godot-Projekt erkannt.")
             else:
-                godot_iso = gs[0].parent
-                log(f"Godot-Projektordner in Kopie: {godot_iso}")
                 print("[GameSight] DRY-RUN: Godot-Projekt erkannt.")
         else:
-            print("[GameSight] DRY-RUN: Godot-Projekt erkannt.")
-    else:
-        idx_p, _ = find_web_entry_in_copy(iso)
-        if idx_p:
-            print("[GameSight] DRY-RUN: Web-Projekt erkannt (Einstiegspunkt gefunden).")
-        else:
-            problems.append("Web-Einstiegspunkt (index.html / package.json) nicht gefunden")
-            print("[GameSight] DRY-RUN: Web-Modus, aber Einstiegspunkt nicht sicher gefunden.")
+            idx_p, _ = find_web_entry_in_copy(iso)
+            if idx_p:
+                print("[GameSight] DRY-RUN: Web-Projekt erkannt (Einstiegspunkt gefunden).")
+            else:
+                problems.append("Web-Einstiegspunkt (index.html / package.json) nicht gefunden")
+                print("[GameSight] DRY-RUN: Web-Modus, aber Einstiegspunkt nicht sicher gefunden.")
 
-    if args.json_summary:
-        payload = {
-            "version": VERSION,
-            "mode": "dry-run",
-            "engine": args.engine,
-            "out_dir": str(out_dir),
-            "problems_count": len(problems),
-            "problems": problems,
-        }
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
-    else:
-        print("-" * 78)
-        if problems:
-            print("[GameSight] DRY-RUN: Probleme gefunden — siehe oben.")
+        # Render-Voraussetzungen der Umgebung prüfen — sonst ist "Start ist möglich" eine falsche Zusage:
+        hints: List[str] = []
+        if chosen_engine == "godot":
+            if not shutil.which("xvfb-run") and not os.environ.get("DISPLAY"):
+                problems.append(
+                    "Kein 'xvfb-run'/Xvfb und kein DISPLAY gefunden — Godot kann ohne virtuellen Bildschirm keine echten Pixel rendern "
+                    "(Installation: apt-get install xvfb)."
+                )
+            if getattr(args, "godot_bin", None) and not Path(args.godot_bin).expanduser().exists():
+                problems.append(f"--godot-bin zeigt auf eine nicht vorhandene Datei: {args.godot_bin}")
+            has_godot = bool(getattr(args, "godot_bin", None) and Path(args.godot_bin).expanduser().exists()) \
+                or bool(os.environ.get("GODOT_BIN")) or bool(shutil.which("godot")) or bool(shutil.which("godot4"))
+            if not has_godot:
+                try:
+                    cached = [p for p in (work_base / "godot_cache").glob("*/**/Godot_v*") if p.is_file()]
+                except Exception:
+                    cached = []
+                if cached:
+                    hints.append(f"Godot-Binary im Cache gefunden: {cached[0]}")
+                else:
+                    hints.append("Godot-Binary ist lokal nicht vorhanden — beim echten Lauf lädt Game Sight sie automatisch von GitHub (Netz nötig).")
         else:
-            print("[GameSight] DRY-RUN: Projektstart ist möglich. Starte den vollen Lauf ohne --dry-run.")
-        print("-" * 78)
-    return 0 if not problems else 1
+            chrome_bin = ""
+            try:
+                chrome_bin = find_chromium_binary(getattr(args, "chrome", "") or None)
+            except Exception:
+                chrome_bin = ""
+            pw_found = False
+            try:
+                import importlib.util as _ilu
+                pw_found = _ilu.find_spec("playwright") is not None
+            except Exception:
+                pw_found = False
+            if not chrome_bin and not pw_found:
+                problems.append(
+                    "Kein Browser verfügbar (Python-Paket 'playwright' fehlt UND kein Chromium/Chrome-Binary) — "
+                    "der Web-Modus kann so keine Screenshots erzeugen."
+                )
+            elif chrome_bin:
+                hints.append(f"Browser für Web-Modus: {chrome_bin}")
+
+        for h in hints:
+            log(f"Hinweis: {h}")
+
+        if args.json_summary:
+            payload = {
+                "version": VERSION,
+                "mode": "dry-run",
+                "engine": args.engine,
+                "out_dir": str(out_dir),
+                "problems_count": len(problems),
+                "problems": problems,
+                "hints": hints,
+                "source_info": src_info,
+            }
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print("-" * 78)
+            if problems:
+                print("[GameSight] DRY-RUN: Probleme gefunden — siehe oben.")
+            else:
+                print("[GameSight] DRY-RUN: Projektstart ist möglich. Starte den vollen Lauf ohne --dry-run.")
+            print("-" * 78)
+        return 0 if not problems else 1
+    finally:
+        cleanup_run_dir(run_dir, getattr(args, "keep_work", False))
 
 
 def print_agent_guide(out_dir: Path, summary: Dict[str, Any]) -> None:
@@ -3738,7 +4373,7 @@ def print_agent_guide(out_dir: Path, summary: Dict[str, Any]) -> None:
     print(f"2. Lies den Bericht: {(out_dir / 'BERICHT_FUER_AGENTEN.md').resolve()}")
     sheets = summary.get("contact_sheets", [])
     if sheets:
-        print(f"3. Lade JEDES Kontaktblatt mit deinem Werkzeug `read_file` in den Kontext:")
+        print("3. Lade JEDES Kontaktblatt mit deinem Werkzeug `read_file` in den Kontext:")
         for s in sheets:
             print(f"   - {s}")
     print("4. `present_file` zeigt Bilder nur dem MENSCHEN — nicht dir!")
@@ -3762,6 +4397,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         _GS_ARGS = args
         return run_check()
 
+    _plat_note = platform_support_note()
+    if _plat_note:
+        log(f"Plattform-Hinweis: {_plat_note}")
+
+    for w in sanitize_args(args):
+        if getattr(args, "json_summary", False):
+            print(f"[GameSight] Parameter-Hinweis: {w}", file=sys.stderr, flush=True)
+        else:
+            log(f"Parameter-Hinweis: {w}")
+
     t_start = time.time()
     out_dir = Path(args.out).expanduser().resolve()
     try:
@@ -3773,6 +4418,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "logs").mkdir(parents=True, exist_ok=True)
     work_base = safe_work_root(args.work_dir)
+    for stale in prune_stale_run_dirs(work_base):
+        log(f"Aufgeräumt: leerer Rest-Ordner {stale} aus einem früheren, hart abgebrochenen Lauf.")
     run_dir = work_base / f"run_{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
     run_dir.mkdir(parents=True, exist_ok=True)
 
@@ -3852,12 +4499,25 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.guide:
             print_agent_guide(out_dir, summary)
 
+        if int(summary.get("screenshots_count") or 0) == 0:
+            log("ACHTUNG: Es wurde KEIN einziger Screenshot erzeugt — der Lauf gilt als fehlgeschlagen (Exit-Code 3). "
+                "Ursachen stehen im Bericht unter 'Auffälligkeiten' bzw. 'Fehler aus Logs'.")
         log(f"FERTIG in {round(elapsed,1)}s! {summary['screenshots_count']} Screenshots, {len(summary['contact_sheets'])} Kontaktblatt/Blätter.")
         for sp in summary["contact_sheets"]:
             log(f"Kontaktblatt (bitte mit read_file ansehen!): {sp}")
         log(f"Bericht für den Agenten: {(out_dir / 'BERICHT_FUER_AGENTEN.md').resolve()}")
         log(f"Galerie für den Menschen (mit present_file zeigbar): {(out_dir / 'galerie.html').resolve()}")
-        return 0
+        return 3 if int(summary.get("screenshots_count") or 0) == 0 else 0
+    except KeyboardInterrupt:
+        kill_active_children()
+        elapsed = time.time() - t_start
+        atomic_write_text(
+            out_dir / "BERICHT_FUER_AGENTEN.md",
+            f"# Game Sight — abgebrochen (Strg-C)\n\nDer Lauf wurde nach {round(elapsed, 1)} s manuell abgebrochen. "
+            "Bereits erzeugte Screenshots liegen in `shots/`; Godot/Xvfb-Prozesse wurden beendet.\n",
+        )
+        log("Abgebrochen (Strg-C) — Kindprozesse beendet.")
+        return 130
     except Exception as e:
         import traceback
         tb = traceback.format_exc()
@@ -3865,7 +4525,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         err_md = (
             "# Game Sight — Bericht (Abbruch vor/bei der Sichtung)\n\n"
             f"Game Sight ist nach {round(elapsed,1)} s mit einem Fehler abgebrochen (es ist noch kein Screenshot entstanden oder kein voller Lauf möglich).\n\n"
-            f"**Fehlermeldung:** `{str(e).replace(chr(96), chr(39))}`\n\n"
+            f"**Fehlermeldung:** `{md_inline_safe(e)}`\n\n"
             "## Hinweise für den KI-Agenten\n"
             "- Sage dem Menschen ehrlich, dass dieser Lauf **kein fertiges Bildset** erzeugt hat (behalte dir keine erfundenen Szenen aus!).\n"
             f"- Schau im Ordner `{str(out_dir)}` bzw. `{str(out_dir / 'logs')}` nach vorhandenen Teil-Ergebnissen oder Logs.\n"
@@ -3873,17 +4533,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             "- Falls Python-Pakete fehlen (z. B. Pillow für schöne JPG-Kontaktblätter, playwright für Web): Game Sight hat eingebaute Fallbacks, aber meldet exakt, was fehlte.\n\n"
             "## Technische Fehlerdetails (Traceback)\n```\n" + tb[-3000:] + "\n```\n"
         )
-        (out_dir / "BERICHT_FUER_AGENTEN.md").write_text(err_md, encoding="utf-8")
-        (out_dir / "report.json").write_text(json.dumps({"fatal_error": str(e), "out_dir": str(out_dir)}, ensure_ascii=False, indent=2), encoding="utf-8")
+        atomic_write_text(out_dir / "BERICHT_FUER_AGENTEN.md", err_md)
+        atomic_write_text(out_dir / "report.json",
+                          json.dumps({"fatal_error": str(e), "out_dir": str(out_dir)}, ensure_ascii=False, indent=2))
         log(f"FEHLER (Abbruch): {e}")
         log(f"Notfall-Bericht geschrieben: {out_dir / 'BERICHT_FUER_AGENTEN.md'}")
         return 2
     finally:
-        if not args.keep_work and run_dir.exists():
-            try:
-                shutil.rmtree(run_dir, ignore_errors=True)
-            except Exception:
-                pass
+        cleanup_run_dir(run_dir, args.keep_work)
 
 
 if __name__ == "__main__":
