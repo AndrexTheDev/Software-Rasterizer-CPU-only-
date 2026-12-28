@@ -60,7 +60,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.4.12"
+VERSION = "1.4.13"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 20.12.2026:
 VERIFIED_FALLBACK_TAGS = {
@@ -3816,6 +3816,45 @@ def _html_esc(s: Any) -> str:
     return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
+SHEET_SUFFIXES = ("_kontaktblatt.jpg", "_kontaktblatt.jpeg", "_kontaktblatt.png")
+
+
+def remove_stale_outputs(out_dir: Path, keep_shots: "set[Path]", keep_sheets: "set[Path]",
+                         remove_sheets: bool) -> Dict[str, int]:
+    """Entfernt Bilder eines **früheren** Laufs im selben Ausgabeordner (Standard-ordner wird wiederverwendet!).
+
+    Ohne das blieb z. B. `02_kontaktblatt.jpg` eines Laufs mit 12 Bildern liegen, wenn der nächste Lauf nur
+    ein Blatt erzeugt — ein Agent, der den Ordner zeigt, präsentierte dann **alte** Bilder als aktuell.
+    Es werden ausschließlich eigene Bilddateien angefasst (nie `report.json`, `logs/`, die Sperre o. Ä.),
+    und nur, wenn der aktuelle Lauf mindestens ein Bild/Blatt hat (sonst bleibt der alte Stand erhalten).
+    """
+    removed = {"shots": 0, "sheets": 0}
+    shots_dir = out_dir / "shots"
+    if keep_shots and shots_dir.is_dir():
+        for p in list(shots_dir.iterdir()):
+            try:
+                if not p.is_file() or p.suffix.lower() not in (".png", ".jpg", ".jpeg"):
+                    continue
+                if p.resolve() in keep_shots:
+                    continue
+                p.unlink()
+                removed["shots"] += 1
+            except OSError:
+                continue
+    if remove_sheets and keep_sheets:
+        for p in list(out_dir.iterdir()):
+            try:
+                if not p.is_file() or not p.name.lower().endswith(SHEET_SUFFIXES):
+                    continue
+                if p.resolve() in keep_sheets:
+                    continue
+                p.unlink()
+                removed["sheets"] += 1
+            except OSError:
+                continue
+    return removed
+
+
 def write_reports(
     out_dir: Path,
     args: argparse.Namespace,
@@ -3828,6 +3867,13 @@ def write_reports(
     records_all: List[Dict[str, Any]] = res.get("records", [])
     with_img = [r for r in records_all if r.get("has_image") and r.get("png_path") and Path(r["png_path"]).exists()]
     without_img = [r for r in records_all if r not in with_img]
+    # Alte Einzelbilder aus früheren Läufen im selben Ordner entfernen (nur wenn dieser Lauf Bilder hat).
+    stale = remove_stale_outputs(
+        out_dir,
+        keep_shots={Path(str(r.get("png_path"))).resolve() for r in with_img if r.get("png_path")},
+        keep_sheets=set(),
+        remove_sheets=False,
+    )
 
     items_for_sheet: List[Dict[str, Any]] = []
     rec_to_num: Dict[int, int] = {}
@@ -3854,6 +3900,12 @@ def write_reports(
     legend: Dict[int, Dict[str, Any]] = {i: it for i, it in enumerate(items_for_sheet, 1)}
     if items_for_sheet:
         sheet_paths, legend = make_contact_sheets(items_for_sheet, out_dir, godot_bin_for_fb, env_fb, wb)
+        # Alte Kontaktblätter früherer Läufe wegräumen — nur wenn dieser Lauf selbst welche erzeugt hat.
+        stale_sheets = remove_stale_outputs(out_dir, keep_shots=set(),
+                                            keep_sheets={Path(p).resolve() for p in sheet_paths},
+                                            remove_sheets=True)
+        stale["shots"] += stale_sheets["shots"]
+        stale["sheets"] += stale_sheets["sheets"]
     legend_map: List[Dict[str, Any]] = []
     for r in with_img:
         rr = dict(r)
@@ -3966,6 +4018,7 @@ def write_reports(
         "resolution": res.get("resolution_used"),
         "screenshots_count": len(with_img),
         "contact_sheets": [str(Path(p).resolve()) for p in sheet_paths],
+        "stale_removed": stale,
         "warnings": warnings_list,
         "problems": all_problems,
         "problem_counts_by_cat": {},
@@ -3999,6 +4052,11 @@ def write_reports(
     md.append(f"- **Wie untersucht:** Ausschließlich auf einer **isolierten Kopie** (`{src_info.get('original_path') and 'Kopie aus --project' or 'Arbeitskopie in /var/tmp'}`)! Dein Originalprojekt im Workspace wurde **nicht** mit `.godot`, Builds oder Eingriffen verändert.")
     md.append(f"- **Ergebnis in Zahlen:** **{len(with_img)} echte Screenshots** auf **{len(sheet_paths)} Kontaktblatt/Blättern**, {len(all_problems)} gemeldete Fehlermeldung(en) aus Logs (gruppiert siehe unten), Laufzeit **{round(elapsed_s, 1)} s**.")
     md.append(f"- **Render-Weg:** `{proj_summary['render_method']}` bei Auflösung `{res.get('resolution_used')}` (2D/3D-Echtzeil-Pixel aus dem laufenden Viewport, nicht simulierte Mockups!).")
+    if stale.get("shots") or stale.get("sheets"):
+        md.append(f"- **Aufgeräumt:** {stale.get('shots', 0)} veraltete(s) Einzelbild(er) und "
+                  f"{stale.get('sheets', 0)} Kontaktblatt/Kontaktblätter aus **früheren Läufen** im selben "
+                  f"Ausgabeordner entfernt — sonst hielte man alte Bilder für aktuelle. "
+                  f"(Der Ordner `shots/` enthält jetzt ausschließlich Bilder **dieses** Laufs.)")
     md.append("")
 
     md.append("## 1. JETZT SEHEN — Anleitung für den KI-Agenten (unbedingt lesen!)")
