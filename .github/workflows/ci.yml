@@ -239,9 +239,10 @@ jobs:
     # >25 Minuten in der Warteschlange (GitHub bricht Wartende nach ~15 min ab) und blockierten
     # damit den Gesamtstatus. Ein Job-level 'if' kann nicht auf matrix.os zugreifen (das ist
     # ein Workflow-Fehler), deshalb bewusst zwei getrennte Jobs.
+    # Bewusst macos-13 (Intel): der arm64-Pool (macos-latest) ist regelmäßig ausgelastet.
     name: "Plattform-Matrix: macOS (Kern-Suite ohne Engine, nur auf Abruf)"
     if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
+    runs-on: macos-13
     timeout-minutes: 30
     defaults:
       run:

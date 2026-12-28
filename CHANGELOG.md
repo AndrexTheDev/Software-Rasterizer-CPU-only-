@@ -18,6 +18,10 @@ bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https:
 - Prozess-/Redaktions-Tests laufen jetzt **plattformneutral** (Python statt bash) — damit prüft der
   Windows-CI-Lauf den echten `taskkill /T`-Zweig von `_kill_process_group`.
 
+- **Gruppe 12 ohne fest verdrahtete Demo-Liste**: jede Demo mit `project.godot` im `--godot-demos-dir`
+  wird geprüft. Die CI lädt jetzt fünf offizielle Demos (zusätzlich `gui/rich_text_bbcode`, `2d/custom_drawing`) —
+  Godot-Job **39/39** statt 35/35.
+
 ### Behoben
 - **`--check` ignorierte `--work-dir`** (prüfte immer den Default-Ordner und damit die falsche Platte) —
   betraf genau die Warnung, die vor zu wenig Platz warnen soll.
