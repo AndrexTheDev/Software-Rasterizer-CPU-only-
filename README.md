@@ -301,6 +301,15 @@ Der Standard-Ausgabeordner ist persistent (nicht im flüchtigen `/tmp`): auf Lin
 auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `--out` oder `GAME_SIGHT_OUT`
 übersteuerbar.
 
+## Neu in v1.4.10 — parallele Läufe vermischen keine Berichte mehr
+
+| Bereich | Was v1.4.10 bringt |
+|---|---|
+| **Ausgabeordner ist gesperrt** | Zwei Läufe in denselben `--out`-Ordner schrieben bisher beide `shots/f0001.png` und `BERICHT_FUER_AGENTEN.md` — der Bericht zeigte dann Bilder des *anderen* Laufs. Jetzt hält ein Lauf eine Sperre (`.game_sight.lock`: PID, Host, Startzeit); der zweite endet **sofort mit Exit-Code 4** und einer Meldung, die PID, Host und den Ausweg nennt. |
+| **Karteileichen blockieren nicht** | Ist der Sperr-Inhaber tot, wird die Sperre übernommen und protokolliert; unlesbare Sperren gelten nach 10 s als Karteileiche. |
+| **`--allow-parallel`** | Für bewusst parallele Läufe — Sperre wird ignoriert, der Hilfetext sagt ehrlich, dass sich Berichte dann vermischen können. |
+| **Mehr Tests** | **213 Kern-Tests** (+9), Coverage **46 %**: Sperrlogik inkl. toter/frischer/kaputter Sperren, `_pid_alive`-Randfälle und zwei echte CLI-Läufe (rc 4 bei fremder Sperre, Freigabe am Laufende). |
+
 ## Neu in v1.4.9 — ZIP-Entpacken fragt vorher, wie viel Platz da ist
 
 | Bereich | Was v1.4.9 bringt |
@@ -471,11 +480,11 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 204 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 40 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
+| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 213 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 40 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (fünf offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + **10 (echter Godot-HTML5-Export im Browser)** + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
 | `csharp-e2e` | Suite-Gruppe 8 (Mono-Godot + `dotnet build` auf der Kopie) |
-| `platform-matrix` | **Windows** bei jedem Push (204 Kern-Tests ohne Engine, **2 Skips**: Signal-/Ausführbar-Tests sind POSIX-gebunden — inkl. echtem `taskkill /T`-Timeout-Pfad) und **macOS auf Abruf** (`workflow_dispatch`, `macos-13`): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |
+| `platform-matrix` | **Windows** bei jedem Push (213 Kern-Tests ohne Engine, **2 Skips**: Signal-/Ausführbar-Tests sind POSIX-gebunden — inkl. echtem `taskkill /T`-Timeout-Pfad) und **macOS auf Abruf** (`workflow_dispatch`, `macos-13`): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |
 
 Die Ergebnisse werden über `tests/ci_annotate.py` als **Check-Run-Annotation** veröffentlicht. Das ist Absicht: CI-Rohlogs und Artifacts liegen bei GitHub auf Azure-Blob-Storage, das eine Agenten-Sandbox mit Netzwerk-Allowlist (nur `github.com`/`api.github.com`) nicht erreicht. Annotationen sind dagegen per API lesbar:
 
@@ -491,6 +500,8 @@ gh api /repos/OWNER/REPO/check-runs/<job-id>/annotations --jq '.[].message'
 | `1` | `--dry-run`: Projekt erkannt, aber Start nicht möglich (z. B. fehlendes Xvfb/Browser) |
 | `2` | Abbruch mit Notfall-Bericht (`BERICHT_FUER_AGENTEN.md` wird trotzdem geschrieben) |
 | `3` | Lauf beendet sich regulär, aber **0 Screenshots** — z. B. kein Browser installiert oder Spiel liefert keine Frames. Gilt bewusst als Fehler, damit Agenten/CI nicht fälschlich „alles ok“ annehmen |
+| `4` | **Es läuft bereits ein Lauf für diesen Ausgabeordner** (Sperre `.game_sight.lock`); mit `--allow-parallel` übergehbar |
+| `130` / `129` / `143` | Abbruch durch Strg-C / SIGHUP / SIGTERM — Bericht und Aufräumen laufen trotzdem |
 
 ## Maschinenlesbare Ausgaben — der JSON-Vertrag für Agenten
 

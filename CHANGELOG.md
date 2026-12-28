@@ -3,6 +3,26 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.10] — 2026-12-28
+
+### Behoben
+- **Zwei gleichzeitige Läufe in denselben Ausgabeordner vermischten ihre Ergebnisse.** Beide schreiben
+  `shots/f0001.png`, `BERICHT_FUER_AGENTEN.md` und `report.json` — der Bericht des einen Laufs zeigte dann
+  Bilder des anderen. Jetzt sperrt ein Lauf seinen Ausgabeordner (`.game_sight.lock` mit PID/Host/Startzeit):
+  ein zweiter Lauf endet **sofort** mit **Exit-Code 4** und einer Meldung, die PID, Host und den Weg aus der
+  Sperre nennt — statt stillschweigend fremde Bilder in den Bericht zu mischen.
+- **Karteileichen blockieren nicht:** Ist der Sperr-Inhaber nachweislich tot (`os.kill(pid, 0)` bzw.
+  `tasklist`), wird die Sperre übernommen und protokolliert. Unlesbare/leere Sperren gelten erst nach
+  10 s als Karteileiche (ein anderer Lauf könnte sie gerade schreiben).
+
+### Hinzugefügt
+- Schalter **`--allow-parallel`** für bewusst parallele Läufe in denselben Ordner (Sperre wird ignoriert,
+  Hinweis im Hilfetext, dass sich Berichte dann vermischen können).
+- **9 neue Kern-Tests** (204 → 213): Sperre blockiert den zweiten Lauf (Meldung nennt PID/Pfad), tote PID
+  wird übernommen, alte kaputte Sperre übernommen, frische kaputte Sperre blockiert, Freigabe/Doppel-Freigabe,
+  `--allow-parallel`, `_pid_alive`-Randfälle, CLI endet mit **rc 4** ohne fremde Dateien anzufassen,
+  CLI gibt die Sperre am Laufende wieder frei.
+
 ## [1.4.9] — 2026-12-28
 
 ### Behoben

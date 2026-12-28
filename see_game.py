@@ -59,7 +59,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.4.9"
+VERSION = "1.4.10"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 20.12.2026:
 VERIFIED_FALLBACK_TAGS = {
@@ -390,6 +390,128 @@ def cleanup_run_dir(run_dir: Path, keep: bool = False) -> None:
         shutil.rmtree(run_dir, ignore_errors=True)
     except Exception:
         pass
+
+
+LOCK_FILE_NAME = ".game_sight.lock"
+EXIT_ALREADY_RUNNING = 4
+LOCK_STALE_SECONDS = 10.0  # unlesbare Sperre gilt erst nach 10 s als Karteileiche (Schreib-Rennen)
+
+
+class RunAlreadyActive(RuntimeError):
+    """Ein anderer Game-Sight-Lauf schreibt gerade in denselben Ausgabeordner."""
+
+    def __init__(self, lock_path: Path, info: Dict[str, Any]):
+        self.lock_path = lock_path
+        self.info = info
+        super().__init__(self._message())
+
+    def _message(self) -> str:
+        pid = self.info.get("pid", "?")
+        host = self.info.get("host", "?")
+        started = self.info.get("started", "?")
+        out = self.info.get("out_dir", "?")
+        hint = ("Läuft der andere Lauf nicht mehr, kann die Sperre gelöscht werden: "
+                f"rm '{self.lock_path}'. Oder bewusst parallel starten: --allow-parallel.")
+        return (f"Es läuft bereits ein Game-Sight-Lauf für den Ausgabeordner {out} "
+                f"(PID {pid} auf {host}, gestartet {started}) — Abbruch, damit sich die Berichte und "
+                f"Screenshots zweier Läufe nicht vermischen. {hint}")
+
+
+def _pid_alive(pid: Any) -> bool:
+    """Lebt der Prozess mit dieser PID noch? (defensiv: Unbekanntes gilt als „lebt")."""
+    try:
+        pid_i = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid_i <= 0:
+        return False
+    if _IS_WINDOWS:
+        try:
+            r = subprocess.run(["tasklist", "/FI", f"PID eq {pid_i}"], capture_output=True,
+                               text=True, encoding="utf-8", errors="replace", timeout=15)
+            return str(pid_i) in (r.stdout or "")
+        except Exception:
+            return True
+    try:
+        os.kill(pid_i, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # fremder Prozess -> er existiert
+    except OSError:
+        return True
+    return True
+
+
+def read_run_lock(lock_path: Path) -> Optional[Dict[str, Any]]:
+    """Liest die Sperrdatei; `None`, wenn sie fehlt oder unlesbar/kaputt ist."""
+    try:
+        data = json.loads(lock_path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _lock_is_old(lock_path: Path, min_age_s: float = LOCK_STALE_SECONDS) -> bool:
+    try:
+        return (time.time() - lock_path.stat().st_mtime) >= min_age_s
+    except OSError:
+        return False
+
+
+def acquire_run_lock(out_dir: Path, allow_parallel: bool = False) -> Optional[Path]:
+    """Sperrt den Ausgabeordner für diesen Lauf. Gibt den Sperrpfad zurück (oder None bei --allow-parallel).
+
+    Warum: zwei gleichzeitige Läufe in denselben Ordner schreiben beide `shots/f0001.png`,
+    `BERICHT_FUER_AGENTEN.md` und `report.json` — die Berichte zeigen dann Bilder des *anderen* Laufs.
+    Eine vorhandene Sperre eines **toten** Prozesses (Absturz/SIGKILL) blockiert nicht: sie wird übernommen.
+    """
+    if allow_parallel:
+        return None
+    lock_path = out_dir / LOCK_FILE_NAME
+    payload = {
+        "pid": os.getpid(),
+        "host": platform.node() or "?",
+        "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "out_dir": str(out_dir),
+        "version": VERSION,
+    }
+    for attempt in (1, 2):
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            info = read_run_lock(lock_path) or {}
+            if attempt == 1:
+                if info and not _pid_alive(info.get("pid")):
+                    log(f"Alte Sperre von PID {info.get('pid')} (Prozess läuft nicht mehr) wird übernommen.")
+                elif not info and _lock_is_old(lock_path):
+                    # Leere/kaputte Sperre (Absturz beim Schreiben, fremdes Werkzeug): erst nach
+                    # LOCK_STALE_SECONDS übernehmen — ein anderer Lauf schreibt sie evtl. gerade.
+                    log(f"Unlesbare Sperre {lock_path.name} ist älter als {LOCK_STALE_SECONDS:.0f} s "
+                        f"und wird als Karteileiche übernommen.")
+                else:
+                    raise RunAlreadyActive(lock_path, info) from None
+                try:
+                    lock_path.unlink()
+                except OSError:
+                    pass
+                continue
+            raise RunAlreadyActive(lock_path, info) from None
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        return lock_path
+    raise RunAlreadyActive(lock_path, read_run_lock(lock_path) or {})
+
+
+def release_run_lock(lock_path: Optional[Path]) -> None:
+    if not lock_path:
+        return
+    try:
+        lock_path.unlink()
+    except FileNotFoundError:
+        return
+    except OSError:
+        return
 
 
 def make_isolated_env(work_base: Path, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
@@ -4089,6 +4211,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
                      help="Ausgabeordner für Kontaktblätter, Bericht und Galerie (Default: /home/user/game_sight_out auf Linux, ~/game_sight_out auf macOS, %%LOCALAPPDATA%%/game_sight_out auf Windows — persistent, NICHT im flüchtigen /tmp!).")
     opt.add_argument("--work-dir", default=None, help="Temporärer Ordner für Arbeitskopien (Default: /var/tmp/game_sight_work auf Festplatte, nicht RAM-tmpfs).")
     opt.add_argument("--keep-work", action="store_true", help="Isolierte Arbeitskopien nach dem Lauf behalten (zum Debuggen).")
+    opt.add_argument("--allow-parallel", action="store_true",
+                     help="Sperre des Ausgabeordners ignorieren (zwei Läufe parallel in denselben Ordner — "
+                          "Berichte/Screenshots können sich dann vermischen).")
 
     g = p.add_argument_group("Godot 4 Einstellungen")
     g.add_argument("--godot-bin", default=None, help="Pfad zu einer vorhandenen Godot-Binary (sonst passende Version automatisch von GitHub laden / Cache nutzen).")
@@ -4633,6 +4758,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         args.scene_timeout = 30
         log("Schnellmodus aktiviert: reduzierte Frames, keine Szenen-Stichprobe, kürzere Timeouts.")
 
+    try:
+        lock_path = acquire_run_lock(out_dir, allow_parallel=bool(getattr(args, "allow_parallel", False)))
+    except RunAlreadyActive as e:
+        log(str(e))
+        cleanup_run_dir(run_dir, False)
+        return EXIT_ALREADY_RUNNING
+
     log(f"Starte Game Sight v{VERSION} — Arbeitsbasis: {work_base}, Ausgabe: {out_dir}")
     try:
         iso, src_info = prepare_source(args, run_dir, out_dir)
@@ -4747,6 +4879,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         log(f"Notfall-Bericht geschrieben: {out_dir / 'BERICHT_FUER_AGENTEN.md'}")
         return 2
     finally:
+        release_run_lock(lock_path)
         if _ACTIVE_PGIDS:
             log(f"Räume {len(_ACTIVE_PGIDS)} noch laufende Kindprozessgruppe(n) auf.")
             kill_active_children()
