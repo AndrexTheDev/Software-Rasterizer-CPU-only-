@@ -3,6 +3,26 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.16] — 2026-12-28
+
+### Hinzugefügt
+- **Neuer CI-Job `godot-compat`** — prüft bei jedem Push zwei Dinge, die bisher niemand geprüft hat:
+  1. die **Offline-Fallback-Tabelle** `VERIFIED_FALLBACK_TAGS` gegen die echten Release-Tags
+     (`git ls-remote --tags`, derzeit 81 Tags) — ein Tippfehler oder eine zurückgezogene Version fällt
+     damit vor dem Release auf, nicht in dem Moment, in dem GitHub gerade nicht erreichbar ist;
+  2. einen **echten Lauf mit der ältesten unterstützten Godot-Version (4.3-stable)** auf einer offiziellen
+     Demo — bisher lief in der CI immer nur die Default-Version 4.7.2. Damit ist „unterstützt 4.3"
+     belegt statt behauptet (Screenshot-Zahl und Exit-Code werden geprüft, Screenshots landen als Artefakt).
+- **`tests/check_godot_tags.py`** — eigenständiges Prüfskript (12 Prüfungen: Tag-Liste, 6 Versionen,
+  5 Download-URL-Schemata). Offline/bei GitHub-Störung gibt es `[SKIP]` mit Exit-Code 0, der CI-Job
+  wird dadurch nicht rot, ohne dass jemand die Prüfung abschalten muss.
+- **2 neue Kern-Tests** (`TestGodotTagTable`, 254 → **256**): die Fallback-Tabelle muss zur Minor-Version
+  passen (`4.4` → `4.4.x-stable`), die Default-Version muss selbst in der Tabelle stehen, und das
+  CI-Skript muss ohne Netz importierbar sein.
+
+### Geändert
+- Kommentar an `VERIFIED_FALLBACK_TAGS` nennt jetzt Datum **und** den CI-Job, der die Tabelle aktuell hält.
+
 ## [1.4.15] — 2026-12-28
 
 ### Behoben

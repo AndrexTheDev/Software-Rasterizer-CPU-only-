@@ -60,9 +60,11 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.4.15"
+VERSION = "1.4.16"
 
-# Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 20.12.2026:
+# Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
+# Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
+# Release-Tags (tests/check_godot_tags.py) — ein Tippfehler fällt so vor dem Release auf.
 VERIFIED_FALLBACK_TAGS = {
     "4.3": "4.3-stable",
     "4.4": "4.4.1-stable",

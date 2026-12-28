@@ -129,6 +129,73 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  godot-compat:
+    name: "Godot-Versionen: Tag-Tabelle stimmt + echter Lauf mit der ältesten unterstützten (4.3)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CI_LOG: /tmp/ci-godot-compat.log
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Systempakete für Xvfb + Mesa llvmpipe
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libgl1-mesa-dri libglu1-mesa libxcursor1 libxinerama1 libxrandr2 libxi6 \
+            libasound2t64 libpulse0 libfontconfig1 fonts-dejavu-core fonts-liberation unzip
+      - name: Python-Abhängigkeiten
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pillow
+      - name: "Fallback-Versionen gegen die echten Godot-Release-Tags prüfen"
+        run: |
+          set -o pipefail
+          python tests/check_godot_tags.py 2>&1 | tee -a "$CI_LOG"
+      - name: Godot 4.3 cachen
+        uses: actions/cache@v4
+        with:
+          path: /var/tmp/gs_compat_work/godot_cache
+          key: godot-${{ runner.os }}-4.3-stable
+      - name: Offizielle Demo laden (dodge_the_creeps)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -o pipefail
+          python tests/fetch_godot_demo.py --demo 2d/dodge_the_creeps --dest /var/tmp/demo43/dodge_the_creeps 2>&1 | tee -a "$CI_LOG"
+      - name: "Echter Lauf mit Godot 4.3-stable (nicht nur die Standardversion 4.7.2)"
+        run: |
+          set -o pipefail
+          rm -rf /var/tmp/compat_out
+          xvfb-run -a --server-args="-screen 0 1280x720x24" \
+            python3 see_game.py --project /var/tmp/demo43/dodge_the_creeps \
+              --godot-version 4.3-stable --frames 1,90 \
+              --import-timeout 240 --main-timeout 120 \
+              --out /var/tmp/compat_out --work-dir /var/tmp/gs_compat_work 2>&1 | tee -a "$CI_LOG"
+          rc=${PIPESTATUS[0]}
+          shots=$(ls /var/tmp/compat_out/shots/*.png 2>/dev/null | wc -l)
+          echo "[INFO] Game-Sight rc=$rc, Screenshots=$shots"
+          if [ "$rc" = "0" ] && [ "$shots" -ge 1 ]; then
+            echo "ERGEBNIS: 1/1 Prüfungen OK (echter Lauf mit Godot 4.3-stable, $shots Screenshot(s))" | tee -a "$CI_LOG"
+          else
+            echo "[FAIL] Lauf mit Godot 4.3-stable (rc=$rc, $shots Screenshots)" | tee -a "$CI_LOG"
+            echo "ERGEBNIS: 0/1 Prüfungen OK (Godot 4.3-Kompatibilität)" | tee -a "$CI_LOG"
+            exit 1
+          fi
+      - name: Ergebnis in Annotation + Step-Summary
+        if: always()
+        run: python tests/ci_annotate.py
+      - name: Screenshots/Logs als Artefakt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: godot-compat-ergebnisse
+          path: /var/tmp/compat_out
+          if-no-files-found: warn
+          retention-days: 7
+
   web-e2e:
     name: "E2E Web/HTML5: Playwright + Chromium, 404/JS-Fehler, --repo 2048, Godot-Web-Export"
     runs-on: ubuntu-latest

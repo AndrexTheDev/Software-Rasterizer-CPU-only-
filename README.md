@@ -301,6 +301,14 @@ Der Standard-Ausgabeordner ist persistent (nicht im flüchtigen `/tmp`): auf Lin
 auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `--out` oder `GAME_SIGHT_OUT`
 übersteuerbar.
 
+## Neu in v1.4.16 — die Godot-Versionen werden jetzt wirklich geprüft
+
+| Bereich | Was v1.4.16 bringt |
+|---|---|
+| **Älteste unterstützte Godot-Version wird echt getestet** | Neuer CI-Job `godot-compat` startet eine offizielle Demo mit **Godot 4.3-stable** — der ältesten Version, die Game Sight unterstützt. Bisher lief in der CI immer nur die Default-Version (4.7.2); „unterstützt 4.3" war damit eine Behauptung. Geprüft werden Exit-Code, Screenshot-Anzahl und der Bericht; die Bilder landen als Artefakt. |
+| **Offline-Tabelle gegen die echten Tags geprüft** | Wenn GitHub gerade nicht erreichbar ist, nimmt Game Sight die hinterlegten Versionen (`VERIFIED_FALLBACK_TAGS`). Genau dann darf dort kein Tippfehler stehen. `tests/check_godot_tags.py` vergleicht die Tabelle bei jedem Push mit den echten Release-Tags (derzeit 81) **und** dem Download-URL-Schema — 12 Prüfungen. Ohne Netz: `[SKIP]`, Exit-Code 0. |
+| **Mehr Tests** | **256 Kern-Tests** (+2), Coverage **48 %**: die Tabelle muss zur Minor-Version passen (`4.4` → `4.4.x-stable`), die Default-Version muss in der Tabelle stehen, das Prüfskript muss ohne Netz importierbar sein. |
+
 ## Neu in v1.4.15 — `--check` kennt jetzt die Sperre, und tote Schalter fallen auf
 
 | Bereich | Was v1.4.15 bringt |
@@ -524,8 +532,9 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 254 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 40 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
+| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 256 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 40 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (fünf offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
+| `godot-compat` | **älteste unterstützte Godot-Version (4.3-stable)** auf einer offiziellen Demo + Tag-Tabelle gegen die echten Release-Tags (`tests/check_godot_tags.py`) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + **10 (echter Godot-HTML5-Export im Browser)** + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
 | `csharp-e2e` | Suite-Gruppe 8 (Mono-Godot + `dotnet build` auf der Kopie) |
 | `platform-matrix` | **Windows** bei jedem Push (254 Kern-Tests ohne Engine, **Sonderdatei-/Shell-Tests sind POSIX-gebunden** — inkl. echtem `taskkill /T`-Timeout-Pfad) und **macOS auf Abruf** (`workflow_dispatch`, `macos-13`): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |

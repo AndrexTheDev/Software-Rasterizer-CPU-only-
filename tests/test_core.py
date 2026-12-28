@@ -2869,5 +2869,32 @@ class TestHealthCheckCoverage(TmpMixin, unittest.TestCase):
         self.assertIn("fetch_godot_demo.py", r.stdout)
 
 
+class TestGodotTagTable(unittest.TestCase):
+    """v1.4.16: Die Offline-Fallback-Tabelle ist die Notlösung, wenn `git ls-remote` scheitert —
+    dann darf sie keinen Tippfehler enthalten, sonst bricht der Download im schlechtesten Moment."""
+
+    def test_fallback_tags_are_plausible(self):
+        table = sg.VERIFIED_FALLBACK_TAGS
+        self.assertGreaterEqual(len(table), 3, table)
+        for minor, tag in table.items():
+            with self.subTest(minor=minor):
+                self.assertRegex(minor, r"^\d+\.\d+$")
+                self.assertRegex(tag, r"^\d+\.\d+(\.\d+)?-stable$")
+                # Der Tag muss zur Minor-Version passen (4.4 -> 4.4.x-stable), sonst lädt der Fallback
+                # stillschweigend eine andere Godot-Version als angefordert.
+                passt = tag == f"{minor}-stable" or tag.startswith(minor + ".")
+                self.assertTrue(passt, f"{tag} passt nicht zu {minor}")
+        self.assertIn(sg.DEFAULT_GODOT_TAG, table.values(),
+                      "Default-Version muss selbst in der verifizierten Tabelle stehen")
+
+    def test_tag_check_script_is_importable_and_counts(self):
+        """Der CI-Prüfer muss ohne Netz importierbar sein (Import darf keine Requests auslösen)."""
+        import check_godot_tags
+
+        self.assertTrue(callable(check_godot_tags.main))
+        self.assertTrue(callable(check_godot_tags.check))
+        self.assertTrue(str(check_godot_tags.REPO_ROOT) == str(REPO_ROOT))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
