@@ -33,6 +33,7 @@ sys.path.insert(0, str(TESTS_DIR))
 
 import see_game as sg  # noqa: E402
 import fetch_godot_demo as demo_fetch  # noqa: E402
+import fetch_export_templates as tpl_fetch  # noqa: E402
 
 
 class TmpMixin:
@@ -1046,6 +1047,70 @@ class TestSmallPureHelpers(unittest.TestCase):
 
     def test_md_inline_safe_keeps_umlauts(self):
         self.assertIn("Größe", sg.md_inline_safe("Größe `x`"))
+
+
+class TestExportTemplateFetcher(TmpMixin, unittest.TestCase):
+    """Web-Export-Templates: aus dem 1,3-GB-Paket wird nur der Web-Teil entpackt (ohne Netz geprüft)."""
+
+    def _tpz(self, members: dict) -> Path:
+        tpz = self.tmp / "Godot_v4.7.2-stable_export_templates.tpz"
+        with zipfile.ZipFile(tpz, "w") as zf:
+            for name, data in members.items():
+                zf.writestr(name, data)
+        return tpz
+
+    def _standard_tpz(self) -> Path:
+        return self._tpz({
+            "templates/web_nothreads_release.zip": b"PK\x03\x04-web-nothreads",
+            "templates/web_release.zip": b"PK\x03\x04-web",
+            "templates/linux_release.x86_64": b"\x7fELF-binary",
+            "templates/version.txt": b"4.7.2.stable",
+        })
+
+    def test_only_web_members_are_listed(self):
+        members = tpl_fetch.list_web_members(self._standard_tpz())
+        self.assertEqual(sorted(Path(m).name for m in members), ["web_nothreads_release.zip", "web_release.zip"])
+
+    def test_extraction_is_flat_and_complete(self):
+        dest = self.tmp / "templates"
+        written = tpl_fetch.extract_web_templates(self._standard_tpz(), dest)
+        self.assertEqual(sorted(written), ["web_nothreads_release.zip", "web_release.zip"])
+        self.assertTrue((dest / "web_release.zip").read_bytes().startswith(b"PK"))
+        self.assertFalse((dest / "linux_release.x86_64").exists(), "Nicht-Web-Templates dürfen nicht entpackt werden")
+        self.assertTrue(tpl_fetch.have_web_templates(dest))
+
+    def test_backslash_paths_inside_tpz_are_handled(self):
+        tpz = self._tpz({"templates\\web_release.zip": b"PK-backslash"})
+        self.assertEqual(len(tpl_fetch.list_web_members(tpz)), 1)
+        written = tpl_fetch.extract_web_templates(tpz, self.tmp / "bs")
+        self.assertIn("web_release.zip", written)
+
+    def test_missing_templates_detected(self):
+        dest = self.tmp / "leer"
+        dest.mkdir()
+        self.assertFalse(tpl_fetch.have_web_templates(dest))
+
+    def test_package_without_web_templates_exits_2(self):
+        tpz = self._tpz({"templates/linux_release.x86_64": b"x"})
+        with mock.patch.object(tpl_fetch, "download_tpz", lambda url, dest: tpz):
+            rc = tpl_fetch.main(["--dest", str(self.tmp / "out"), "--cache-dir", str(self.tmp), "--force"])
+        self.assertEqual(rc, 2)
+
+    def test_broken_cache_file_exits_1(self):
+        bad = self.tmp / "Godot_v4.7.2-stable_export_templates.tpz"
+        bad.write_bytes(b"kein zip")
+        rc = tpl_fetch.main(["--dest", str(self.tmp / "out2"), "--cache-dir", str(self.tmp), "--force"])
+        self.assertEqual(rc, 1)
+
+    def test_dry_run_does_not_download(self):
+        rc = tpl_fetch.main(["--dest", str(self.tmp / "dry"), "--cache-dir", str(self.tmp), "--dry-run"])
+        self.assertEqual(rc, 0)
+        self.assertFalse((self.tmp / "dry").exists())
+
+    def test_url_and_cache_path_follow_tag(self):
+        self.assertIn("4.7.2-stable", tpl_fetch.tpz_url("4.7.2-stable"))
+        self.assertEqual(tpl_fetch.tpz_cache_path("4.7.2-stable", Path("/x")).name,
+                         "Godot_v4.7.2-stable_export_templates.tpz")
 
 
 if __name__ == "__main__":

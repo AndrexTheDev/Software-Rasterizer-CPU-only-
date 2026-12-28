@@ -820,9 +820,9 @@ def test_godot_web_export(gbin: str, templates_dir: str) -> None:
     print("\n=== GRUPPE 10: Godot-HTML5-Web-Export live aus Text-Fixture bauen und im Browser starten ===", flush=True)
     tdir = _find_web_template_dir(templates_dir)
     if not tdir:
-        print("  [SKIP] Keine offiziellen Godot Web-Export-Templates gefunden (web_nothreads_release.zip / web_release.zip).", flush=True)
-        print("         Hinweis: Diese ~20 MB Templates liegen bewusst NICHT im Repo (komplettes offizielles Template-Paket ist >1,2 GB).", flush=True)
-        print("         Mit --web-templates-dir <ordner> oder Env GODOT_EXPORT_TEMPLATES_DIR kann dieser Live-Test jederzeit mitlaufen.", flush=True)
+        skip_check("Gruppe 10: Godot-Web-Export",
+                   "keine Web-Export-Templates gefunden — holen mit: python3 tests/fetch_export_templates.py "
+                   "(~1,3 GB einmalig, danach Cache) oder --web-templates-dir <ordner> / GODOT_EXPORT_TEMPLATES_DIR setzen")
         return
     check(Path(tdir).is_dir(), f"Offizielle Web-Export-Templates gefunden für Live-Export-Test: {tdir}")
 
@@ -837,9 +837,20 @@ def test_godot_web_export(gbin: str, templates_dir: str) -> None:
         tpl_dest_base = xdg_data / "godot" / "export_templates"
         tpl_dest_base.mkdir(parents=True, exist_ok=True)
 
-        gb_path = Path(gbin) if gbin else Path(find_local_godot())
+        gb_path = Path(gbin) if gbin else Path(find_local_godot() or ".")
         if not gb_path.is_file():
-            check(False, "Für den Web-Export-Test wird ein lokales Godot-Binary benötigt (GODOT_BIN oder --godot-bin der Suite)", "")
+            # Kein lokales Binary: Game Sight kann es selbst holen (Cache in /var/tmp, wie im Hauptlauf).
+            print("  [INFO] Kein lokales Godot-Binary — Game Sight lädt die passende Version (einmalig).", flush=True)
+            try:
+                fetched_bin, src = sg.ensure_godot_binary(sg.build_arg_parser().parse_args([]), None,
+                                                          Path("/var/tmp/game_sight_work"))
+                gb_path = Path(fetched_bin)
+                print(f"  [INFO] Godot bereitgestellt: {gb_path} ({src})", flush=True)
+            except Exception as e:
+                skip_check("Gruppe 10: Godot-Web-Export", f"kein Godot-Binary verfügbar ({str(e)[:160]})")
+                return
+        if not gb_path.is_file():
+            skip_check("Gruppe 10: Godot-Web-Export", "kein Godot-Binary verfügbar")
             return
         out_ver = subprocess.run([str(gb_path), "--version"], capture_output=True, text=True, timeout=30, env={**os.environ, "HOME": str(work_home)}).stdout.strip()
         parts_v = out_ver.split(".")

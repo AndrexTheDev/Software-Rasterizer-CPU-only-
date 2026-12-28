@@ -3,6 +3,23 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.3] — 2026-12-27
+
+### Hinzugefügt
+- **`tests/fetch_export_templates.py`**: holt die offiziellen Godot-Export-Templates (`*.tpz`, ~1,3 GB) einmalig in
+  einen Cache und entpackt daraus nur die Web-Templates — damit läuft **Suite-Gruppe 10** (echter HTML5-Export +
+  Klick im Browser) in der CI. Nur der Web-Teil landet auf der Platte, nichts davon im Repo.
+- **Selbstheilende Gruppe 10**: holt fehlende Godot-Binaries selbst (`ensure_godot_binary`) und meldet fehlende
+  Templates als `[SKIP]` mit dem exakten Nachhol-Befehl.
+
+### Behoben
+- **Windows-ZIPs im Template-Paket**: Der Extraktor öffnete Einträge mit normalisierten Pfaden und scheiterte an
+  `templates\web_release.zip` (Backslash) — jetzt werden Original- und Zielname getrennt geführt (Test deckt es ab).
+
+### Tests
+- **8 neue Kern-Tests** (112 → 120) für den Template-Fetcher (flaches Entpacken, Backslash-Pfade, defekter Cache,
+  Paket ohne Web-Templates, Dry-Run).
+
 ## [1.4.2] — 2026-12-27
 
 ### Hinzugefügt

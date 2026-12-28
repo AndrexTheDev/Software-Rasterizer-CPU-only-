@@ -299,6 +299,14 @@ Game Sight v1.2.0 brachte sechs neue Befehle; v1.3.0 ergänzt zwei weitere (--dr
 
 Der Standard-Ausgabeordner ist jetzt `/home/user/game_sight_out` (persistent im Workspace, nicht im flüchtigen `/tmp`).
 
+## Neu in v1.4.3 — echter Godot-Web-Export in der CI
+
+| Bereich | Was v1.4.3 bringt |
+|---|---|
+| **Gruppe 10 läuft jetzt wirklich** | Der letzte komplett ungetestete Pfad ist zu: `tests/fetch_export_templates.py` holt die offiziellen Export-Templates (`Godot_v<tag>_export_templates.tpz`, ~1,3 GB) **einmalig in einen Cache** außerhalb des Repos und entpackt daraus nur `web_nothreads_release.zip` / `web_release.zip` (Backslash-Pfade in Windows-Archiven inklusive). Der Web-CI-Job exportiert damit ein Text-Fixture mit Godot zu einem echten HTML5-Build (`index.html` + `.pck` + `.wasm`) und **spielt ihn im Chromium** — inkl. Klick-Test im Canvas. |
+| **Selbstheilende Gruppe 10** | Fehlt ein lokales Godot-Binary, holt sich der Test es jetzt selbst (wie der Hauptlauf); fehlen Templates, wird die Gruppe `[SKIP]` **mit dem exakten Befehl** zum Nachholen gemeldet — statt eines falschen Grün oder eines harten Fails. |
+| **Tests** | 120 Kern-Tests (vorher 112): Template-Extraktor (nur Web-Teil, flach entpackt, Windows-Backslash-Pfade, defekter Cache → Exit 1, Paket ohne Web-Templates → Exit 2, Dry-Run lädt nichts). |
+
 ## Neu in v1.4.2 — offizielle Godot-Demos + Coverage in der CI
 
 | Bereich | Was v1.4.2 bringt |
@@ -386,10 +394,15 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
   python3 tests/run_tests.py --groups 12 --godot-demos-dir /var/tmp/godot_demos
   ```
   Die Demo-Assets landen **nicht** im Repo (Code MIT, Assets teils CC-BY — siehe `THIRD_PARTY_NOTICES.md`).
-- Zusätzliche Schnelltests ohne Engine: `python3 -m unittest discover -s tests -p "test_core.py" -v` (112 Tests, < 4 s)
+- Zusätzliche Schnelltests ohne Engine: `python3 -m unittest discover -s tests -p "test_core.py" -v` (120 Tests, < 4 s)
 - Läuft die Umgebung nicht (kein Xvfb/Browser/Netz für den Godot-Download), markiert die Suite die betroffenen Gruppen als **`[SKIP]` mit Begründung** statt als Fehler — der Exit-Code bleibt dann `0`. Auf dem CI-Runner laufen sie wirklich.
 - Härtetests auf einem echten Linux-Runner (kaputte/grenzwertige Projekte): `python3 tests/test_edge_godot.py -v` (braucht Xvfb) bzw. `python3 tests/test_edge_web.py -v` (braucht Playwright + Chromium).
-- Gruppe 10 exportiert ein reines Text-Fixture live zu einem Godot-HTML5-Web-Build und testet den Klick im Canvas. Dafür braucht sie offizielle Web-Export-Templates (`web_nothreads_release.zip`, ~10 MB — über `--web-templates-dir` oder Umgebungsvariable `GODOT_EXPORT_TEMPLATES_DIR` angeben; ohne diese Templates wird dieser Block sauber als `[SKIP]` markiert statt falsche Grün-Meldungen auszugeben).
+- Gruppe 10 exportiert ein reines Text-Fixture live zu einem Godot-HTML5-Web-Build und testet den Klick im Canvas. Dafür braucht sie offizielle Web-Export-Templates — am einfachsten holen mit:
+  ```bash
+  python3 tests/fetch_export_templates.py          # ~1,3 GB einmalig in /var/tmp/gs_templates_cache, nur Web-Teil entpackt
+  python3 tests/run_tests.py --groups 10 --web-templates-dir /var/tmp/gs_web_templates
+  ```
+  Alternativ `--web-templates-dir <ordner>` oder `GODOT_EXPORT_TEMPLATES_DIR` auf bereits vorhandene Templates zeigen lassen. Ohne Templates wird der Block sauber als `[SKIP]` **mit Hinweis** markiert statt falsche Grün-Meldungen auszugeben.
 
 ## Automatisierte Tests in GitHub Actions (CI)
 
@@ -397,9 +410,9 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff --select E9,F`, 112 `unittest`-Kern-Tests (mit Coverage-Bericht), Suite-Gruppen 1 + 1b (ohne Engine) |
+| `lint-and-core` | `compileall`, `ruff --select E9,F`, 120 `unittest`-Kern-Tests (mit Coverage-Bericht), Suite-Gruppen 1 + 1b (ohne Engine) |
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
-| `web-e2e` | Suite-Gruppen 5 + 11 + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
+| `web-e2e` | Suite-Gruppen 5 + 11 + **10 (echter Godot-HTML5-Export im Browser)** + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
 | `csharp-e2e` | Suite-Gruppe 8 (Mono-Godot + `dotnet build` auf der Kopie) |
 
 Die Ergebnisse werden über `tests/ci_annotate.py` als **Check-Run-Annotation** veröffentlicht. Das ist Absicht: CI-Rohlogs und Artifacts liegen bei GitHub auf Azure-Blob-Storage, das eine Agenten-Sandbox mit Netzwerk-Allowlist (nur `github.com`/`api.github.com`) nicht erreicht. Annotationen sind dagegen per API lesbar:
