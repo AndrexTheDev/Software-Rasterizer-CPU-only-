@@ -51,7 +51,7 @@ def _bash_works() -> bool:
         return False
 
 
-_HAS_BASH = _bash_works()
+_BASH = shutil.which("bash") if _bash_works() else None
 
 
 def _symlinks_usable() -> bool:
@@ -67,7 +67,12 @@ def _symlinks_usable() -> bool:
 
 _CAN_SYMLINK = _symlinks_usable()
 _SKIP_NO_SYMLINK = unittest.skipUnless(_CAN_SYMLINK, "Symlinks nicht erlaubt (z. B. Windows ohne Developer Mode)")
-_SKIP_NO_BASH = unittest.skipUnless(_HAS_BASH, "bash nicht im PATH (nur POSIX-Runner)")
+# POSIX-Semantik (killpg, bash-Logs) ist unter Windows nicht anwendbar: dort beendet Game Sight
+# Prozessgruppen per 'taskkill /T'. Dieser Windows-Zweig ist NICHT durch Tests abgedeckt.
+_SKIP_NO_POSIX = unittest.skipIf(
+    os.name == "nt" or not _BASH,
+    "POSIX-Prozessgruppen/bash-Logs — unter Windows nicht anwendbar (dort taskkill /T, ungetestet)",
+)
 
 
 class TmpMixin:
@@ -101,10 +106,22 @@ class TestZipSafety(TmpMixin, unittest.TestCase):
             self._extract("abs", [("/tmp/game_sight_escape.txt", "x")])
 
     def test_rejects_backslash_path(self):
-        """Regressionstest N3: Windows-Pfadtrenner dürfen den Tarversal-Schutz nicht umgehen."""
+        """Regressionstest N3: Windows-Pfadtrenner dürfen den Tarversal-Schutz nicht umgehen.
+
+        Achtung: zipfile.writestr() normalisiert beim *Anlegen* os.sep zu '/', unter Windows
+        kommt also nie ein Backslash im ZIP an. Ein bösartiges ZIP kann ihn aber enthalten —
+        deshalb wird der Eintrag hier über ein ZipInfo-Objekt mit rohem Dateinamen erzeugt.
+        """
+        zp = self.tmp / "backslash.zip"
+        with zipfile.ZipFile(zp, "w") as zf:
+            zi = zipfile.ZipInfo("platzhalter.txt")
+            zi.filename = "..\\..\\evil.txt"
+            zf.writestr(zi, "x")
+        self.assertIn("\\", zipfile.ZipFile(zp).infolist()[0].filename)  # Backslash kommt wirklich an
         with self.assertRaises(ValueError) as ctx:
-            self._extract("backslash", [("..\\..\\evil.txt", "x")])
+            sg.safe_extract_zip(zp, self.tmp / "out_backslash")
         self.assertIn("Backslash", str(ctx.exception))
+        self.assertFalse((self.tmp.parent / "evil.txt").exists())
 
     def test_accepts_nested_path(self):
         dest = self._extract("nested", [("sub/ok.txt", "inhalt")])
@@ -894,20 +911,20 @@ class TestPlatformDefaults(TmpMixin, unittest.TestCase):
         probe.unlink()
 
 
-@_SKIP_NO_BASH
+@_SKIP_NO_POSIX
 class TestProcessGroupKill(TmpMixin, unittest.TestCase):
     """Timeout beendet die komplette Prozessgruppe (keine Waisen) — auch nach dem Refactoring."""
 
     def test_timeout_kills_child_group_quickly(self):
         t0 = time.time()
-        rc, out, err, timed_out = sg.run_proc(["bash", "-c", "sleep 20"], timeout_s=0.5)
+        rc, out, err, timed_out = sg.run_proc([_BASH, "-c", "sleep 20"], timeout_s=0.5)
         dt = time.time() - t0
         self.assertTrue(timed_out, "Timeout wurde nicht erkannt")
         self.assertLess(dt, 8.0, f"Lauf hat {dt:.1f}s gebraucht — Prozessgruppe wurde nicht beendet")
         self.assertIsInstance(out, str)  # Rückgabe bleibt ein sauberes Text-Tupel
 
     def test_short_command_is_not_marked_as_timeout(self):
-        rc, out, err, timed_out = sg.run_proc(["bash", "-c", "echo hallo"], timeout_s=10)
+        rc, out, err, timed_out = sg.run_proc([_BASH, "-c", "echo hallo"], timeout_s=10)
         self.assertFalse(timed_out)
         self.assertEqual(rc, 0)
         self.assertIn("hallo", out)
@@ -984,14 +1001,14 @@ class TestAgentGuide(TmpMixin, unittest.TestCase):
         self.assertIn("ANWEISUNG FÜR DEN KI-AGENTEN", buf.getvalue())
 
 
-@_SKIP_NO_BASH
+@_SKIP_NO_POSIX
 class TestRedaction(TmpMixin, unittest.TestCase):
     """Tokens dürfen weder in der Konsole noch im Logfile auftauchen."""
 
     def test_token_is_redacted_in_log_file(self):
         token = "ghp_secret_token_4711"
         log_file = self.tmp / "logs" / "clone.log"
-        rc, out, err, _ = sg.run_proc(["bash", "-c", f"echo 'nutze {token}'"],
+        rc, out, err, _ = sg.run_proc([_BASH, "-c", f"echo 'nutze {token}'"],
                                       timeout_s=20, log_file=log_file, redact=token)
         self.assertEqual(rc, 0)
         self.assertNotIn(token, log_file.read_text(encoding="utf-8"))
@@ -999,7 +1016,7 @@ class TestRedaction(TmpMixin, unittest.TestCase):
 
     def test_log_file_contains_command_and_exit_code(self):
         log_file = self.tmp / "logs" / "x.log"
-        sg.run_proc(["bash", "-c", "exit 3"], timeout_s=20, log_file=log_file)
+        sg.run_proc([_BASH, "-c", "exit 3"], timeout_s=20, log_file=log_file)
         text = log_file.read_text(encoding="utf-8")
         self.assertIn("exit 3", text)
         self.assertIn("exit_code=3", text)
