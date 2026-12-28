@@ -966,6 +966,139 @@ class TestSignalAbort(TmpMixin, unittest.TestCase):
         self.assertEqual(sg.signal_exit_code(sg.SignalAbort(int(signal.SIGTERM))), 143)
 
 
+class TestCopyRobustness(TmpMixin, unittest.TestCase):
+    """v1.4.11: Sonderdateien/kaputte Symlinks/Unlesbares dürfen die isolierte Kopie nicht sprengen.
+
+    Vorher brach `copytree` komplett ab (FIFO, Socket, kaputter Symlink) — und ein Symlink auf
+    /dev/zero füllte beim Kopieren die ganze Platte (live gesehen: ENOSPC nach mehreren GB).
+    """
+
+    def _src(self, name: str = "proj") -> Path:
+        src = self.tmp / name
+        src.mkdir()
+        (src / "project.godot").write_text('[application]\nconfig/name="Robust"\n', encoding="utf-8")
+        (src / "scenes").mkdir()
+        (src / "scenes" / "main.tscn").write_text("[gd_scene]\n", encoding="utf-8")
+        return src
+
+    def test_normal_copy_has_no_warnings(self):
+        src = self._src()
+        warns = sg.copy_project_to(src, self.tmp / "copy")
+        self.assertEqual(warns, [])
+        self.assertTrue((self.tmp / "copy" / "scenes" / "main.tscn").is_file())
+
+    def test_fifo_is_skipped_with_warning(self):
+        if os.name == "nt":
+            self.skipTest("mkfifo gibt es nur auf POSIX")
+        src = self._src()
+        os.mkfifo(src / "pipe")
+        warns = sg.copy_project_to(src, self.tmp / "copy")
+        self.assertFalse((self.tmp / "copy" / "pipe").exists(), "FIFO darf nicht in der Kopie landen")
+        self.assertTrue(any("FIFO" in w for w in warns), warns)
+        self.assertTrue((self.tmp / "copy" / "project.godot").is_file(), "Rest muss kopiert sein")
+
+    def test_socket_is_skipped_with_warning(self):
+        if os.name == "nt":
+            self.skipTest("Unix-Sockets gibt es so nur auf POSIX")
+        import socket
+        src = self._src()
+        sock = socket.socket(socket.AF_UNIX)
+        try:
+            sock.bind(str(src / "s.sock"))
+            warns = sg.copy_project_to(src, self.tmp / "copy")
+        finally:
+            sock.close()
+        self.assertFalse((self.tmp / "copy" / "s.sock").exists())
+        self.assertTrue(any("Socket" in w for w in warns), warns)
+
+    def test_broken_symlink_is_skipped_with_warning(self):
+        if os.name == "nt":
+            self.skipTest("Symlink-Rechte sind unter Windows nicht vergleichbar")
+        src = self._src()
+        os.symlink("/gibt/es/gar/nicht", src / "tot")
+        warns = sg.copy_project_to(src, self.tmp / "copy")
+        self.assertFalse((self.tmp / "copy" / "tot").exists())
+        self.assertTrue(any("Symlink" in w for w in warns), warns)
+
+    def test_symlink_reasons(self):
+        if os.name == "nt":
+            self.skipTest("Symlink-Rechte sind unter Windows nicht vergleichbar")
+        src = self._src()
+        (src / "ok.txt").write_text("inhalt", encoding="utf-8")
+        os.symlink(src / "ok.txt", src / "gut.link")
+        os.symlink("/dev/zero", src / "zero.link") if Path("/dev/zero").exists() else None
+        os.mkfifo(src / "pipe")
+        os.symlink(src / "pipe", src / "pipe.link")
+        os.symlink("/nicht/da", src / "kaputt.link")
+        self.assertEqual(sg.entry_copy_skip_reason(src / "ok.txt"), "")
+        self.assertEqual(sg.entry_copy_skip_reason(src / "scenes"), "")
+        self.assertEqual(sg.entry_copy_skip_reason(src / "gut.link"), "")
+        self.assertIn("Sonderdatei", sg.entry_copy_skip_reason(src / "pipe.link"))
+        self.assertIn("kaputter Symlink", sg.entry_copy_skip_reason(src / "kaputt.link"))
+        if (src / "zero.link").is_symlink():
+            # Genau dieser Fall füllte vorher die Platte mit Nullen.
+            self.assertIn("Sonderdatei", sg.entry_copy_skip_reason(src / "zero.link"))
+
+    def test_symlink_to_device_never_reaches_the_copy(self):
+        if not Path("/dev/zero").exists():
+            self.skipTest("/dev/zero gibt es hier nicht")
+        src = self._src()
+        os.symlink("/dev/zero", src / "zero.link")
+        warns = sg.copy_project_to(src, self.tmp / "copy")
+        self.assertFalse((self.tmp / "copy" / "zero.link").exists())
+        self.assertTrue(any("Sonderdatei" in w for w in warns), warns)
+        size = sum(p.stat().st_size for p in (self.tmp / "copy").rglob("*") if p.is_file())
+        self.assertLess(size, 1024 * 1024, "Kopie darf nicht mit /dev/zero-Nullen gefüllt werden")
+
+    def test_unreadable_file_is_skipped(self):
+        if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+            self.skipTest("Rechte-Test braucht einen normalen Benutzer (root liest alles)")
+        src = self._src()
+        secret = src / "geheim.bin"
+        secret.write_bytes(b"x")
+        secret.chmod(0o000)
+        try:
+            warns = sg.copy_project_to(src, self.tmp / "copy")
+        finally:
+            secret.chmod(0o600)
+        self.assertFalse((self.tmp / "copy" / "geheim.bin").exists())
+        self.assertTrue(any("nicht lesbar" in w for w in warns), warns)
+        self.assertTrue((self.tmp / "copy" / "project.godot").is_file())
+
+    def test_refuses_when_project_is_bigger_than_free_place(self):
+        src = self._src()
+        (src / "gross.bin").write_bytes(b"0" * (2 * 1024 * 1024))
+        real = shutil.disk_usage(self.tmp)
+        fake = type("DU", (), {"total": real.total, "used": real.used,
+                               "free": sg.ZIP_FREE_SPACE_RESERVE + 1024 * 1024})()
+        with mock.patch("see_game.shutil.disk_usage", return_value=fake):
+            with self.assertRaises(ValueError) as ctx:
+                sg.copy_project_to(src, self.tmp / "copy")
+        self.assertIn("kopierbar", str(ctx.exception))
+        self.assertFalse((self.tmp / "copy").exists(), "keine halbe Kopie anlegen")
+
+    def test_ignored_dirs_do_not_count_for_the_space_check(self):
+        """Ein großes .git darf eine sonst kleine Kopie nicht verhindern."""
+        src = self._src()
+        (src / ".git").mkdir()
+        (src / ".git" / "pack.bin").write_bytes(b"0" * (20 * 1024 * 1024))
+        real = shutil.disk_usage(self.tmp)
+        fake = type("DU", (), {"total": real.total, "used": real.used,
+                               "free": sg.ZIP_FREE_SPACE_RESERVE + 3 * 1024 * 1024})()
+        with mock.patch("see_game.shutil.disk_usage", return_value=fake):
+            warns = sg.copy_project_to(src, self.tmp / "copy")
+        self.assertEqual(warns, [])
+        self.assertFalse((self.tmp / "copy" / ".git").exists())
+        self.assertTrue((self.tmp / "copy" / "project.godot").is_file())
+
+    def test_note_copy_warnings_puts_them_into_src_info(self):
+        info: dict = {}
+        sg.note_copy_warnings([], info)
+        self.assertNotIn("copy_skipped_entries", info)
+        sg.note_copy_warnings([f"datei{i}: FIFO/Pipe wird nicht kopiert" for i in range(12)], info)
+        self.assertEqual(len(info["copy_skipped_entries"]), 12)
+
+
 class TestRunLock(TmpMixin, unittest.TestCase):
     """v1.4.10: zwei gleichzeitige Läufe in denselben Ausgabeordner dürfen sich nicht vermischen."""
 
@@ -1680,6 +1813,17 @@ class ReportFixtureMixin(TmpMixin):
 
 class TestReportRendering(ReportFixtureMixin, unittest.TestCase):
     """Der Bericht ist das eigentliche Produkt — er wird hier ohne Engine geprüft."""
+
+    def test_skipped_copy_entries_are_reported(self):
+        """v1.4.11: übersprungene Sonderdateien stehen im Bericht (sonst wirkt die Kopie unerklärlich leer)."""
+        self.write({"records": []}, src={"source_type": "local_project", "original_path": str(self.proj),
+                                         "copy_skipped_entries": ["zero.link: Symlink zeigt auf eine Sonderdatei (/dev/zero)",
+                                                                  "pipe: FIFO/Pipe wird nicht kopiert"]})
+        md = self.md()
+        self.assertIn("übersprungen", md)
+        self.assertIn("zero.link", md)
+        self.assertIn("FIFO/Pipe", md)
+        self.assertIn("copy_skipped_entries", self.json()["source_info"])
 
     def test_minimal_run_writes_three_files(self):
         summary = self.write({"records": []})
