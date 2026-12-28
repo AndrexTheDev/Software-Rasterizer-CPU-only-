@@ -19,10 +19,10 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 |---|---|---|
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
-| Grüne Prüfungen in CI | – | ✅ **213 Prüfungen, 4/4 Jobs grün** (v1.4.4, Lauf 52269508106) — inkl. echtem Godot-HTML5-Export im Browser und 3 offiziellen Godot-Demos; seit v1.4.5 zusätzlich **Plattform-Matrix** (Windows 135/135, macOS 135/135) |
+| Grüne Prüfungen in CI | – | ✅ **575 Prüfungen** (v1.4.6) — Linux-Jobs (Lint 178 inkl. Disk-voll-Test, Godot 52 mit 5 offiziellen Demos, Web 20 inkl. echtem HTML5-Export, C# 6) + **Plattform-Matrix** (Windows 153/153 ohne Skips; macOS-Leg auf Abruf, zuletzt 135/135 mit dem v1.4.5-Stand) |
 | Echte Defekte gefunden | – | **13 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
-| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **135** (v1.4.5) |
+| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **153** (v1.4.6) |
 
 ---
 
@@ -209,7 +209,9 @@ Nicht getestet (und daher nicht bewertet):
 5. **Offizielle Godot-Demos (Gruppe 12)** — seit v1.4.2 in der CI für drei Demos live gerendert (2D/UI/3D, spärlich geladen); die übrigen Demos des Sammelrepos bleiben ungeprüft.
 6. **Windows/macOS** — seit v1.4.5 läuft die engine-freie Kern-Suite auch dort (Windows 135/135 mit 4 POSIX-Skips, macOS 135/135). **Nicht** abgedeckt bleiben: Godot-/Web-Rendering ohne Xvfb, das Beenden von Prozessgruppen per `taskkill /T` und der C#-Build auf Windows. Alle Rendering-Aussagen gelten weiterhin nur für Linux.
 7. **Sehr große Spiele/Performance** — gemessene Laufzeiten hier: 6 Godot-Gruppen ~50 s auf dem Runner; keine Aussage über 3D-Kracher aus dem README („0,5 s pro Frame").
-8. **Concurrent-Nutzung** (zwei Instanzen gleichzeitig), **volle Festplatte**, **Speicherverbrauch über lange Läufe**.
+8. **Concurrent-Nutzung** (zwei Instanzen gleichzeitig) und **Speicherverbrauch über lange Läufe**.
+   **Volle Festplatte** ist seit v1.4.6 geprüft (`tests/test_disk_full.py`, 11 Prüfungen auf einem 24-MB-tmpfs:
+   heiler Alt-Bericht, keine `.part`-Reste, Abbruch von `copy_project_to`, `rc=2` ohne Traceback, Notfallbericht).
 
 ---
 
@@ -268,6 +270,27 @@ Summe v1.4.5: **493 Prüfungen** (223 Linux-Jobs + 270 Plattform-Matrix) — plu
 Hinweis zur Reproduzierbarkeit: Die macOS-Läufe hingen mehrfach >15 Minuten in der Runner-Warteschlange und wurden
 von GitHub **abgebrochen** (`cancelled`) — das ist Infrastruktur, kein Testfehler; der Windows-Leg läuft in ~30 s.
 Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workflow run ci.yml`), Windows bei jedem Push.
+
+**CI-Nachweis v1.4.6** (Lauf `52292587683`):
+
+| Job | Ergebnis |
+|---|---|
+| `lint-and-core` | **153** Kern-Tests OK (Coverage **39 %**, vorher 32 %), Suite 1+1b **14/14**, **Disk-voll-Test 11/11** |
+| `godot-e2e` | Suite **39/39** (jetzt **5 offizielle Demos**), Härtetests **13/13** |
+| `web-e2e` | Suite **14/14** (inkl. echtem Godot-HTML5-Export), Härtetests **6/6** |
+| `csharp-e2e` | Suite **6/6** |
+| `platform-windows` | **153/153 OK, 0 übersprungen** — inkl. echtem `taskkill /T`-Timeout-Pfad |
+| `platform-macos` | auf Abruf; der arm64-Pool war zuletzt überlastet (Job nach ~15 min Warteschlange von GitHub abgebrochen) — letzter grüner macOS-Lauf: `52285043991` (135/135) |
+
+Summe v1.4.6: **422 Prüfungen** in den vier Linux-Jobs + **153** im Windows-Leg = **575**; das macOS-Leg (167) kommt hinzu, sobald ein Runner frei ist.
+
+**Was v1.4.6 an echten Befunden gebracht hat:**
+
+| Befund | Wirkung | Behebung |
+|---|---|---|
+| `--check` ignorierte `--work-dir` | Die Platz-Warnung bewertete die falsche Platte — genau die Warnung, die vor zu wenig Platz schützen soll | `_check_work_root()` reicht `--work-dir` an alle Prüfungen durch |
+| Projektname/Szenentexte landeten **roh** im Markdown-Bericht | `<img onerror=…>` aus einem fremden `project.godot` wäre in einem Markdown-Viewer ausführbar | `md_plain()` entschärft `<`/`>`, neue Helfer `_md()`/`_md_cell()` für alle spielstammenden Texte; `report.json` bleibt roh |
+| Rest-Risiko „volle Festplatte" war unbewiesen | keine Aussage möglich | `tests/test_disk_full.py` (tmpfs) — 11 Prüfungen, im CI-Lint-Job |
 
 **Neue/geänderte Dateien:** `.github/workflows/ci.yml`, `.gitignore`, `tests/run_tests.py` (aus Root verschoben + gefixt), `tests/fixtures/**` (8 Fixtures rekonstruiert), `tests/test_core.py`, `tests/test_edge_godot.py`, `tests/test_edge_web.py`, `tests/ci_annotate.py`, `tests/fetch_godot_demo.py` (Demo-Downloader), `tests/test_results*.txt`, `see_game.py`, `README.md`, `CHANGELOG.md`, `repo_templates/**`, `examples/**`.
 

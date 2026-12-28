@@ -59,7 +59,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.4.5"
+VERSION = "1.4.6"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 20.12.2026:
 VERIFIED_FALLBACK_TAGS = {
@@ -3523,6 +3523,16 @@ def write_reports(
     proj_summary["problem_counts_by_cat"] = pcats
 
     # ---- Markdown-Bericht (primär für die KI, auch für Menschen lesbar) ----
+    # Alle Texte aus dem untersuchten Spiel (Szenennamen, UI-Texte, Fehlermeldungen, Projektname)
+    # sind NICHT vertrauenswürdig: ohne Entschärfung landet z. B. "<img onerror=…>" ungefiltert im
+    # Markdown, das ein Mensch oder ein Viewer rendert (v1.4.6). `_md`/`_md_cell` entschärfen
+    # spitze Klammern, Backticks (brechen Code-Spans auf) und Zeilenumbrüche.
+    def _md(text: Any, max_len: int = 200) -> str:
+        return md_plain(str(text if text is not None else "").replace("`", "'"), max_len)
+
+    def _md_cell(text: Any, max_len: int = 200) -> str:
+        return _md(text, max_len).replace("|", "/")
+
     md: List[str] = []
     _proj_name_md = md_plain(res.get("project_meta", {}).get("name") or Path(proj_summary["source_hint_orig_path"]).name, 120)
     md.append(f"# Game Sight — Sichtungsbericht ({_proj_name_md})")
@@ -3550,7 +3560,7 @@ def write_reports(
     else:
         md.append("Es wurde kein zusammenhängendes Kontaktblatt erzeugt (siehe Begründung unter Fehler/Hinweise). Versuche für diese Einzelbilder `read_file`:")
         for k, r in enumerate(with_img[:12], start=1):
-            md.append(f"- Bild {k}: `{r['png_path']}` (über `read_file`) — {r.get('anlass', '')}")
+            md.append(f"- Bild {k}: `{r['png_path']}` (über `read_file`) — {_md(r.get('anlass', ''), 120)}")
         md.append("Falls gar keine Screenshots existieren: Verlasse dich auf die Fehlerliste unten und sage dem Menschen offen, dass kein Bild gerendert werden konnte — behaupte nichts Gesehenes!")
 
     if sheet_paths:
@@ -3563,15 +3573,15 @@ def write_reports(
         for r in legend_map:
             kn = r["kachel_nr"]
             grp = (r.get("gruppe") or r.get("anlass") or "") if engine == "web" else (r.get("anlass") or r.get("gruppe") or "")
-            grp = grp.replace("|", "/")[:90]
-            sc = (r.get("active_scene") or r.get("web_title") or (f"HTML-Seite ({r.get('web_canvas_count')} canvas-Element(e))" if engine == "web" else ""))[:48].replace("|", "/")
+            grp = _md_cell(grp, 90)
+            sc = _md_cell(r.get("active_scene") or r.get("web_title") or (f"HTML-Seite ({r.get('web_canvas_count')} canvas-Element(e))" if engine == "web" else ""), 48)
             if engine == "web":
                 bt = (r.get("web_body_text") or "").replace("\n", " ").strip()
                 ui = ("Text auf Seite: " + bt) if bt else f"Canvas-Elemente auf der Seite: {r.get('web_canvas_count')}"
             else:
                 uts = r.get("ui_texts") or []
                 ui = (" / ".join(uts[:7])) if uts else "(keine sichtbaren Control-Textfelder gefunden)"
-            ui = ui.replace("|", "/").replace("\n", " ")[:160]
+            ui = _md_cell(ui, 160)
             istat = r.get("image_stats") or {}
             notes_b = []
             if istat.get("visual_note"):
@@ -3587,7 +3597,7 @@ def write_reports(
                 notes_b.append(f"Bildänderung gegenüber dem vorherigen Shot: {r['web_diff_pct']}%")
             if r.get("cam_note"):
                 notes_b.append("Kamera-Hinweis: Übersichtskamera von Game Sight ergänzt")
-            nb_s = ("; ".join(notes_b)).replace("|", "/")[:180]
+            nb_s = _md_cell("; ".join(notes_b), 180)
             pth = str(Path(r["png_path"]).resolve())
             md.append(f"| **{kn}** | {grp} | `{sc}` | {ui} | {nb_s} | `{pth}` |")
 
@@ -3598,14 +3608,15 @@ def write_reports(
         for r in without_img[:30]:
             req = r.get("requested_scene") or r.get("label") or "?"
             errm = r.get("error_msg") or ""
-            md.append(f"- **{req}** — aktive Szene war `{r.get('active_scene', '?')}`, Grund: {(errm or r.get('anlass', 'kein Screenshot erstellt (Timeout/Abbruch)'))}.")
+            grund = _md(errm or r.get("anlass", "kein Screenshot erstellt (Timeout/Abbruch)"), 300)
+            md.append(f"- **{_md(req, 120)}** — aktive Szene war `{_md(r.get('active_scene', '?'), 120)}`, Grund: {grund}.")
 
     md.append("")
     md.append("## 3. Auffälligkeiten & Warnungen für die Einschätzung")
     md.append("")
     if warnings_list:
         for w in warnings_list[:20]:
-            md.append(f"- {w}")
+            md.append(f"- {_md(w, 400)}")
     else:
         md.append("- Keine besonderen Vorbehalte von Game Sight (im Zweifel siehst du Details in den Logs).")
     if engine == "godot":
@@ -3633,12 +3644,13 @@ def write_reports(
         md.append("")
         for s in scene_table:
             stat = f"OK — Bild auf Kachel {s['kachel']}" if s["loaded"] else f"NICHT geladen / kein Bild ({s['error_msg'] or 'Fehler'})"
-            md.append(f"- **`{s['requested_scene']}`**: {stat} · aktive Szene: `{s['active_scene']}` · sichtbare Texte: `{', '.join(s['ui_texts']) or 'keine'}`")
+            md.append(f"- **`{_md(s['requested_scene'], 120)}`**: {_md(stat, 200)} · aktive Szene: "
+                      f"`{_md(s['active_scene'], 120)}` · sichtbare Texte: `{_md(', '.join(s['ui_texts']) or 'keine', 200)}`")
             if s.get("cam_note"):
-                md.append(f"    - Kamera-Hinweis: {s['cam_note']}")
+                md.append(f"    - Kamera-Hinweis: {_md(s['cam_note'], 200)}")
             for se in s["errors"][:5]:
-                loc_s = f" ({se['location']})" if se.get("location") else ""
-                md.append(f"    - Fehler in diesem Abschnitt: `{se['message']}`{loc_s}")
+                loc_s = f" ({_md(se['location'], 120)})" if se.get("location") else ""
+                md.append(f"    - Fehler in diesem Abschnitt: `{_md(se['message'], 200)}`{loc_s}")
         md.append("")
     if all_problems:
         # Nach Kategorie gruppieren, Anzahl sichtbar machen
@@ -3648,8 +3660,8 @@ def write_reports(
         for cat, plist in by_cat.items():
             md.append(f"### {cat} ({len(plist)})")
             for p in plist[:25]:
-                loc_txt = f" — `{p['location']}`" if p.get("location") else ""
-                md.append(f"- `{p['message']}`{loc_txt}")
+                loc_txt = f" — `{_md(p['location'], 160)}`" if p.get("location") else ""
+                md.append(f"- `{_md(p['message'], 400)}`{loc_txt}")
             if len(plist) > 25:
                 md.append(f"- … ({len(plist) - 25} weitere gleiche/ähnliche Einträge stehen in `report.json` und `logs/`.)")
             md.append("")
@@ -3973,6 +3985,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
 _JSON_CHECK_ACTIVE = False
 
 
+def _check_work_root() -> Optional[str]:
+    """--work-dir aus der CLI, damit `--check` denselben Ordner prüft, den ein Lauf nutzen würde."""
+    return getattr(_GS_ARGS, "work_dir", None) if "_GS_ARGS" in globals() else None
+
+
 def run_check() -> int:
     """Environment health-check: tells the agent what is ready and what is missing."""
     global _JSON_CHECK_ACTIVE
@@ -4043,7 +4060,7 @@ def run_check() -> int:
 
     # Disk space + echter Schreibtest im work-dir
     try:
-        work = safe_work_root(None)
+        work = safe_work_root(_check_work_root())
         free_gb = shutil.disk_usage(work).free / (1024 ** 3)
         if free_gb < 3.0:
             results.append(("Festplatte (work-dir)", False,
@@ -4054,7 +4071,7 @@ def run_check() -> int:
         results.append(("Festplatte (work-dir)", False, str(e)))
 
     try:
-        work = safe_work_root(None)
+        work = safe_work_root(_check_work_root())
         probe = work / f".gs_write_probe_{os.getpid()}"
         probe.write_bytes(b"x" * 65536)
         probe.unlink()
@@ -4091,7 +4108,7 @@ def run_check() -> int:
 
     # Offizielle Godot-Demos im Test-Cache (Suite-Gruppe 12)
     try:
-        demos = safe_work_root(None).parent / "godot_demos"
+        demos = safe_work_root(_check_work_root()).parent / "godot_demos"
         if not demos.is_dir():
             demos = Path("/var/tmp/godot_demos")
         found = sorted(p.name for p in demos.iterdir() if p.is_dir() and (p / "project.godot").is_file()) if demos.is_dir() else []
@@ -4105,7 +4122,7 @@ def run_check() -> int:
 
     # Bereits geladene Godot-Binaries (Cache) inkl. Prüfsummen-Status
     try:
-        cached = [p for p in (safe_work_root(None) / "godot_cache").glob("*/**/Godot_v*") if p.is_file()]
+        cached = [p for p in (safe_work_root(_check_work_root()) / "godot_cache").glob("*/**/Godot_v*") if p.is_file()]
         if cached:
             notes = []
             for c in cached[:3]:
@@ -4144,8 +4161,14 @@ def run_check() -> int:
 
 
 def md_plain(text: Any, max_len: int = 200) -> str:
-    """Einzeiliger Klartext für Markdown-Überschriften (Zeilenumbrüche/Tabs zusammengefasst)."""
-    return re.sub(r"\s+", " ", str(text)).strip()[:max_len]
+    """Einzeiliger Klartext für Markdown-Überschriften (Zeilenumbrüche/Tabs zusammengefasst).
+
+    `<`/`>` werden entschärft: Der Projektname kommt aus dem (potenziell fremden) `project.godot`.
+    Ungefiltert könnte `<img onerror=…>` in einem Markdown-Viewer ausgeführt werden (v1.4.6).
+    Bewusst nur spitze Klammern — `&` bleibt lesbar ("Härte & Mut").
+    """
+    flat = re.sub(r"\s+", " ", str(text)).strip()[:max_len]
+    return flat.replace("<", "&lt;").replace(">", "&gt;")
 
 
 def md_inline_safe(text: Any, max_len: int = 600) -> str:

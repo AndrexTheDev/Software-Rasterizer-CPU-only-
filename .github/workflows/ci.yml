@@ -62,6 +62,10 @@ jobs:
         run: |
           set -o pipefail
           python tests/run_tests.py --groups core --skip-external 2>&1 | tee -a "$CI_LOG"
+      - name: "Disk-voll-Test (tmpfs, 24 MB — Rest-Risiko 'volle Festplatte')"
+        run: |
+          set -o pipefail
+          sudo python tests/test_disk_full.py 2>&1 | tee -a "$CI_LOG"
       - name: Ergebnis in Annotation + Step-Summary
         if: always()
         run: python tests/ci_annotate.py
@@ -100,7 +104,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -o pipefail
-          for demo in 2d/dodge_the_creeps gui/control_gallery 3d/squash_the_creeps; do
+          for demo in 2d/dodge_the_creeps gui/control_gallery 3d/squash_the_creeps \
+                      gui/rich_text_bbcode 2d/custom_drawing; do
             python tests/fetch_godot_demo.py --demo "$demo" --dest "/var/tmp/godot_demos/${demo##*/}" 2>&1 | tee -a "$CI_LOG" || true
           done
       - name: Suite-Gruppen Godot (2,3,4,6,7,9) + offizielle Demos (12)
@@ -234,9 +239,10 @@ jobs:
     # >25 Minuten in der Warteschlange (GitHub bricht Wartende nach ~15 min ab) und blockierten
     # damit den Gesamtstatus. Ein Job-level 'if' kann nicht auf matrix.os zugreifen (das ist
     # ein Workflow-Fehler), deshalb bewusst zwei getrennte Jobs.
+    # Bewusst macos-13 (Intel): der arm64-Pool (macos-latest) ist regelmäßig ausgelastet.
     name: "Plattform-Matrix: macOS (Kern-Suite ohne Engine, nur auf Abruf)"
     if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
+    runs-on: macos-13
     timeout-minutes: 30
     defaults:
       run:

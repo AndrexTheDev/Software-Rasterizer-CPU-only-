@@ -1006,11 +1006,16 @@ def main() -> int:
     if args.godot_demos_dir and sel("12"):
         gd = Path(args.godot_demos_dir)
         print(f"\n=== GRUPPE 12 (extra): Offizielle Godot-Demos aus {gd} ===")
-        for demo, extra in (("dodge_the_creeps", []), ("control_gallery", []), ("squash_the_creeps", [])):
-            p = gd / demo
-            if not p.exists():
-                skip_check(f"Gruppe 12: Demo '{demo}'", f"nicht vorhanden unter {p} (mit tests/fetch_godot_demo.py holen)")
-                continue
+        # Nicht mehr fest verdrahtet: jede Demo mit project.godot wird geprüft. So erweitert
+        # ein neuer Download (tests/fetch_godot_demo.py) die Abdeckung ohne Codeänderung.
+        demo_dirs = sorted((d for d in gd.iterdir() if d.is_dir() and (d / "project.godot").is_file()),
+                           key=lambda d: d.name) if gd.is_dir() else []
+        if not demo_dirs:
+            skip_check("Gruppe 12: offizielle Godot-Demos",
+                       f"keine Demo mit project.godot unter {gd} (mit tests/fetch_godot_demo.py --demo 2d/dodge_the_creeps holen)")
+        for _demo_dir in demo_dirs:
+            demo = _demo_dir.name
+            p = _demo_dir
             _pf12 = preflight_skip(p)
             if _pf12:
                 _skip_group(_pf12, f"Demo {demo}")

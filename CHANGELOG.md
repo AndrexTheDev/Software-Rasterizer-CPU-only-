@@ -3,6 +3,33 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.6] — 2026-12-28
+
+### Hinzugefügt
+- **Disk-voll-Test** (`tests/test_disk_full.py`): legt ein 24-MB-tmpfs an und prüft das Verhalten bei
+  wirklich voller Platte — `atomic_write_text` scheitert mit `OSError`, **die vorhandene Datei bleibt heil**
+  (kein 0-Byte-Bericht) und es bleiben keine `.part`-Reste; `copy_project_to` bricht ab, das Quellprojekt
+  bleibt unangetastet; ein echter CLI-Lauf endet mit `rc=2`, deutscher Meldung, **ohne Traceback** und
+  schreibt den Notfallbericht. Läuft im CI-Lint-Job (root/tmpfs), lokal ohne root als `[SKIP]` mit Hinweis.
+- **15 neue Kern-Tests** (135 → 153): komplette Berichts-Ausgabe (`write_reports`) ohne Engine — Markdown-Abschnitte,
+  JSON-Vertrag, Galerie (selbst-enthalten, keine externen Ressourcen), Fehler-Gruppierung/Deduplizierung,
+  Renderer-Warnungen, Szenen-Stichprobe, fehlende Bilddateien, Web-Canvas-Hinweise, Escaping, Atomarität,
+  sowie `--check --work-dir` und `--json-check`.
+- Prozess-/Redaktions-Tests laufen jetzt **plattformneutral** (Python statt bash) — damit prüft der
+  Windows-CI-Lauf den echten `taskkill /T`-Zweig von `_kill_process_group`.
+
+- **Gruppe 12 ohne fest verdrahtete Demo-Liste**: jede Demo mit `project.godot` im `--godot-demos-dir`
+  wird geprüft. Die CI lädt jetzt fünf offizielle Demos (zusätzlich `gui/rich_text_bbcode`, `2d/custom_drawing`) —
+  Godot-Job **39/39** statt 35/35.
+
+### Behoben
+- **`--check` ignorierte `--work-dir`** (prüfte immer den Default-Ordner und damit die falsche Platte) —
+  betraf genau die Warnung, die vor zu wenig Platz warnen soll.
+- **Markdown-Injection über den Projektnamen**: `md_plain()` entschärft jetzt `<`/`>`; zusätzlich werden alle
+  aus dem Spiel stammenden Texte (Szenennamen, UI-Texte, Fehlermeldungen, Warnungen, Kamera-Hinweise) beim
+  Einbau in `BERICHT_FUER_AGENTEN.md` über `_md()`/`_md_cell()` bereinigt (spitze Klammern, Backticks,
+  Pipes, Zeilenumbrüche). `report.json` bleibt bewusst roh.
+
 ## [1.4.5] — 2026-12-28
 
 ### Hinzugefügt

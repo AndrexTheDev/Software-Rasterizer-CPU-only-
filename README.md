@@ -301,6 +301,16 @@ Der Standard-Ausgabeordner ist persistent (nicht im flüchtigen `/tmp`): auf Lin
 auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `--out` oder `GAME_SIGHT_OUT`
 übersteuerbar.
 
+## Neu in v1.4.6 — volle Festplatte, fremde Projektnamen und mehr Testtiefe
+
+| Bereich | Was v1.4.6 bringt |
+|---|---|
+| **Volle Festplatte ist jetzt getestet** | `tests/test_disk_full.py` legt ein 24-MB-`tmpfs` an, füllt es und prüft: vorhandener Bericht bleibt **heil** (kein 0-Byte-File), keine `.part`-Reste, `copy_project_to` bricht ab, Quellprojekt unangetastet, echter CLI-Lauf endet mit **`rc=2`**, deutscher Meldung, **ohne Traceback** und schreibt den Notfallbericht. Läuft im CI-Lint-Job mit root; ohne root sauberes `[SKIP]` mit Nachhol-Befehl. |
+| **`--check --work-dir` wirkt jetzt** | Vorher prüfte `--check` immer den Default-Ordner — die Platz-Warnung galt also für die falsche Platte. Jetzt zählt der Ordner, den ein Lauf wirklich benutzt. |
+| **Kein Markdown-Injection-Risiko mehr** | Projektname, Szenennamen, UI-Texte und Fehlermeldungen stammen aus dem (potenziell fremden) Spiel. `<`/`>` und Backticks werden beim Einbau in `BERICHT_FUER_AGENTEN.md` entschärft (z. B. `<img onerror=…>` landet nicht mehr roh im Bericht), Pipes werden in Tabellenzellen ersetzt. `report.json` bleibt roh und ehrlich. |
+| **Mehr offizielle Godot-Demos** | Gruppe 12 war auf drei fest verdrahtete Demos beschränkt. Jetzt wird **jede** Demo mit `project.godot` im Demos-Ordner geprüft (CI: fünf — `dodge_the_creeps`, `control_gallery`, `squash_the_creeps`, `rich_text_bbcode`, `custom_drawing`); ein weiterer Download (`tests/fetch_godot_demo.py`) erweitert die Abdeckung ohne Codeänderung. Godot-Job: **39/39** Prüfungen. |
+| **Mehr Testtiefe** | **153 Kern-Tests** (vorher 135), Coverage der Kern-Tests **32 % → 36 %**: die komplette Berichts-Ausgabe (`write_reports`) wird jetzt ohne Engine geprüft — Markdown-Abschnitte, JSON-Vertrag, Galerie, Fehler-Gruppierung, Szenen-Stichprobe, Escaping, Atomarität. |
+
 ## Neu in v1.4.5 — auch außerhalb von Linux getestet (und dort lauffähig gemacht)
 
 | Bereich | Was v1.4.5 bringt |
@@ -431,11 +441,11 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 135 `unittest`-Kern-Tests (mit Coverage-Bericht), Suite-Gruppen 1 + 1b (ohne Engine) |
-| `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
+| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 153 `unittest`-Kern-Tests (mit Coverage-Bericht), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
+| `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (fünf offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + **10 (echter Godot-HTML5-Export im Browser)** + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
 | `csharp-e2e` | Suite-Gruppe 8 (Mono-Godot + `dotnet build` auf der Kopie) |
-| `platform-matrix` | **Windows** bei jedem Push (135 Kern-Tests ohne Engine, davon 4 POSIX-Tests mit Begründung übersprungen) und **macOS auf Abruf** (`workflow_dispatch`): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |
+| `platform-matrix` | **Windows** bei jedem Push (153 Kern-Tests ohne Engine, **0 übersprungen** — inkl. echtem `taskkill /T`-Timeout-Pfad) und **macOS auf Abruf** (`workflow_dispatch`, `macos-13`): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |
 
 Die Ergebnisse werden über `tests/ci_annotate.py` als **Check-Run-Annotation** veröffentlicht. Das ist Absicht: CI-Rohlogs und Artifacts liegen bei GitHub auf Azure-Blob-Storage, das eine Agenten-Sandbox mit Netzwerk-Allowlist (nur `github.com`/`api.github.com`) nicht erreicht. Annotationen sind dagegen per API lesbar:
 
