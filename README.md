@@ -301,6 +301,15 @@ Der Standard-Ausgabeordner ist persistent (nicht im flüchtigen `/tmp`): auf Lin
 auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `--out` oder `GAME_SIGHT_OUT`
 übersteuerbar.
 
+## Neu in v1.4.11 — ein Symlink im Projekt kann nicht mehr die Platte füllen
+
+| Bereich | Was v1.4.11 bringt |
+|---|---|
+| **`/dev/zero`-Symlink entschärft** | Ein Symlink auf eine Sonderdatei ließ `copytree` unendlich kopieren — live: **ENOSPC nach mehreren GB**. Solche Links werden erkannt und übersprungen. |
+| **Sonderdateien brechen nichts mehr ab** | FIFO/Pipe, Unix-Socket, kaputte Symlinks und unlesbare Dateien ließen den ganzen Lauf mit `shutil.Error` scheitern. Jetzt: überspringen, im Bericht nennen (`copy_skipped_entries`), weitermachen. |
+| **Platz-Check vor dem Kopieren** | Projekt größer als `(frei − 200 MB) × 85 %` → Klartext-Abbruch **vor** dem Kopieren. Ignorierte Ordner (`.git`, `node_modules`) zählen nicht mit. |
+| **Mehr Tests** | **224 Kern-Tests** (+11), Coverage **47 %** — inkl. Nachweis, dass die Kopie bei einem `/dev/zero`-Link **unter 1 MB** bleibt. |
+
 ## Neu in v1.4.10 — parallele Läufe vermischen keine Berichte mehr
 
 | Bereich | Was v1.4.10 bringt |
@@ -480,11 +489,11 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 213 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 40 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
+| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 224 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 40 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (fünf offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + **10 (echter Godot-HTML5-Export im Browser)** + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
 | `csharp-e2e` | Suite-Gruppe 8 (Mono-Godot + `dotnet build` auf der Kopie) |
-| `platform-matrix` | **Windows** bei jedem Push (213 Kern-Tests ohne Engine, **2 Skips**: Signal-/Ausführbar-Tests sind POSIX-gebunden — inkl. echtem `taskkill /T`-Timeout-Pfad) und **macOS auf Abruf** (`workflow_dispatch`, `macos-13`): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |
+| `platform-matrix` | **Windows** bei jedem Push (224 Kern-Tests ohne Engine, **Sonderdatei-Tests sind POSIX-gebunden** — inkl. echtem `taskkill /T`-Timeout-Pfad) und **macOS auf Abruf** (`workflow_dispatch`, `macos-13`): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |
 
 Die Ergebnisse werden über `tests/ci_annotate.py` als **Check-Run-Annotation** veröffentlicht. Das ist Absicht: CI-Rohlogs und Artifacts liegen bei GitHub auf Azure-Blob-Storage, das eine Agenten-Sandbox mit Netzwerk-Allowlist (nur `github.com`/`api.github.com`) nicht erreicht. Annotationen sind dagegen per API lesbar:
 

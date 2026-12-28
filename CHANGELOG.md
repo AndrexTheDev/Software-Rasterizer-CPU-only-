@@ -3,6 +3,28 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.11] — 2026-12-28
+
+### Behoben
+- **Ein einziger Symlink im Projekt konnte die ganze Platte füllen.** Enthielt das Spiel einen Symlink auf
+  `/dev/zero` (oder eine andere Sonderdatei), kopierte `copytree` unendlich viele Nullen in den Arbeitsordner —
+  live gemessen: **ENOSPC nach mehreren GB**, Lauf tot. Solche Symlinks werden jetzt erkannt und übersprungen.
+- **Sonderdateien brachen den ganzen Lauf ab**: FIFO/Pipe, Unix-Socket, kaputte Symlinks und nicht lesbare
+  Dateien ließen `shutil.copytree` mit `shutil.Error` scheitern („`… is a named pipe`") — der Nutzer bekam
+  einen Abbruch statt Screenshots. Jetzt werden diese Einträge **übersprungen** und im Bericht genannt
+  („Kopie-Hinweis: übersprungen — pipe: FIFO/Pipe wird nicht kopiert").
+- **Platz-Check vor dem Kopieren**: ist das Projekt größer als der verfügbare Platz
+  (`(frei − 200 MB) × 85 %`), bricht Game Sight **vor** dem Kopieren mit Klartext ab statt mittendrin die
+  Platte zu füllen. Ignorierte Ordner (`.git`, `node_modules`, `.godot`) zählen dabei nicht mit — ein großes
+  `.git` verhindert also keine ansonsten kleine Kopie.
+
+### Hinzugefügt
+- `copy_project_to` gibt die übersprungenen Einträge zurück; sie erscheinen als `copy_skipped_entries` in
+  `report.json` und im Bericht (Abschnitt 5) — inklusive ehrlicher Einordnung, dass das kein Spielfehler ist.
+- **11 neue Kern-Tests** (213 → 224): FIFO, Socket, kaputter Symlink, Symlink auf `/dev/zero` (die Kopie
+  bleibt < 1 MB statt die Platte zu füllen), unlesbare Datei, Platz-Check inkl. `.git`-Sonderfall,
+  Weiterreichen in den Bericht.
+
 ## [1.4.10] — 2026-12-28
 
 ### Behoben

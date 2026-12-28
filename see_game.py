@@ -49,6 +49,7 @@ import platform
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -59,7 +60,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.4.10"
+VERSION = "1.4.11"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 20.12.2026:
 VERIFIED_FALLBACK_TAGS = {
@@ -557,7 +558,77 @@ def find_symlink_loops(root: Path, max_report: int = 3) -> List[str]:
     return loops
 
 
-def copy_project_to(src_dir: Path, dst_dir: Path, out_dir: Optional[Path] = None) -> None:
+COPY_FREE_SPACE_HEADROOM = 0.85  # eine Projektkopie darf höchstens 85 % des freien Platzes belegen
+
+
+def entry_copy_skip_reason(path: Path) -> str:
+    """Warum darf dieser Eintrag nicht in die isolierte Kopie? Leerer String = mitkopieren.
+
+    Hintergrund (v1.4.11): `shutil.copytree` bricht bei FIFOs, Sockets, kaputten Symlinks und
+    unlesbaren Dateien **komplett** ab — und ein Symlink auf `/dev/zero` füllt beim Kopieren die
+    ganze Platte (hier live: ENOSPC nach mehreren GB). Solche Einträge werden deshalb übersprungen
+    und im Bericht genannt, statt den ganzen Lauf zu kills.
+    """
+    name = path.name
+    try:
+        st = os.lstat(path)
+    except OSError as e:
+        return f"{name}: nicht lesbar ({e.strerror or e})"
+    mode = st.st_mode
+    if stat.S_ISLNK(mode):
+        try:
+            target = path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            return f"{name}: kaputter Symlink (Ziel existiert nicht)"
+        try:
+            tst = os.stat(target)
+        except OSError:
+            return f"{name}: Symlink zeigt ins Leere"
+        if stat.S_ISDIR(tst.st_mode):
+            return ""
+        if not stat.S_ISREG(tst.st_mode):
+            return f"{name}: Symlink zeigt auf eine Sonderdatei ({target}) — würde die Kopie unbegrenzt aufblähen"
+        if not os.access(target, os.R_OK):
+            return f"{name}: Symlink-Ziel nicht lesbar"
+        return ""
+    if stat.S_ISDIR(mode):
+        return ""
+    if not stat.S_ISREG(mode):
+        if stat.S_ISFIFO(mode):
+            kind = "FIFO/Pipe"
+        elif stat.S_ISSOCK(mode):
+            kind = "Unix-Socket"
+        elif stat.S_ISBLK(mode) or stat.S_ISCHR(mode):
+            kind = "Gerätedatei"
+        else:
+            kind = "Sonderdatei"
+        return f"{name}: {kind} wird nicht kopiert"
+    if not os.access(path, os.R_OK):
+        return f"{name}: nicht lesbar (Dateirechte)"
+    return ""
+
+
+def _tree_size_bytes(root: Path, limit_bytes: int) -> int:
+    """Summe der Dateigrößen, die wirklich kopiert würden (ignoriert, was `_ignore` weglässt)."""
+    total = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        # `.git` & Co. landen nicht in der Kopie und dürfen den Platz-Check nicht verfälschen.
+        dirnames[:] = [d for d in dirnames if d not in COPY_IGNORE_DIRS
+                       and not d.startswith(".game_sight") and not d.startswith("game_sight_out")]
+        for fn in filenames:
+            try:
+                st = os.lstat(Path(dirpath) / fn)
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                total += max(0, st.st_size)
+            if total > limit_bytes:
+                return total
+    return total
+
+
+def copy_project_to(src_dir: Path, dst_dir: Path, out_dir: Optional[Path] = None) -> List[str]:
+    """Kopiert das Projekt isoliert. Gibt Hinweise zu übersprungenen Einträgen zurück (leer = alles kopiert)."""
     if dst_dir.exists():
         shutil.rmtree(dst_dir)
     loops = find_symlink_loops(src_dir)
@@ -571,10 +642,22 @@ def copy_project_to(src_dir: Path, dst_dir: Path, out_dir: Optional[Path] = None
     dst_real = dst_dir.resolve()
     out_real = out_dir.resolve() if out_dir else None
 
+    warnings: List[str] = []
+
     def _ignore(d: str, names: List[str]) -> List[str]:
         skip = []
         for n in names:
-            full = (Path(d) / n).resolve()
+            raw = Path(d) / n
+            reason = entry_copy_skip_reason(raw)
+            if reason:
+                skip.append(n)
+                try:
+                    rel = raw.relative_to(src_dir).as_posix()
+                except ValueError:
+                    rel = str(raw)
+                warnings.append(f"{rel}: {reason.split(': ', 1)[-1]}")
+                continue
+            full = raw.resolve()
             if n in COPY_IGNORE_DIRS or n.startswith(".game_sight") or n.startswith("game_sight_out"):
                 skip.append(n)
             elif out_real is not None and (full == out_real or out_real in full.parents):
@@ -588,11 +671,29 @@ def copy_project_to(src_dir: Path, dst_dir: Path, out_dir: Optional[Path] = None
                 skip.append(n)
         return skip
 
+    # Platz-Check vor dem Kopieren: ein übergroßes Projekt soll sauber abbrechen,
+    # statt mitten im Kopieren die Platte zu füllen (halbe Kopie, ENOSPC).
+    try:
+        free = shutil.disk_usage(dst_dir.parent).free
+    except OSError:
+        free = 0
+    if free:
+        budget = int(max(0, free - ZIP_FREE_SPACE_RESERVE) * COPY_FREE_SPACE_HEADROOM)
+        needed = _tree_size_bytes(src_dir, budget)
+        if needed > budget:
+            raise ValueError(
+                f"Das Projekt ist {_human_gb(needed)} groß, aber es sind nur {_human_gb(budget)} "
+                f"kopierbar (freier Platz − {_human_gb(ZIP_FREE_SPACE_RESERVE)} Reserve, davon "
+                f"{COPY_FREE_SPACE_HEADROOM:.0%}) — Abbruch, bevor die Platte volläuft. "
+                f"Bitte Platz schaffen oder --no-copy nutzen."
+            )
+
     shutil.copytree(src_dir, dst_dir, ignore=_ignore, symlinks=False)
     # Wichtig: copytree/copy2 übernimmt auch Dateirechte. Ein schreibgeschütztes Quellprojekt
     # (z. B. read-only gemountetes Checkout oder chmod 444) machte damit auch die KOPIE
     # schreibgeschützt -> Godot-Import und Probe-Autoload scheiterten mit rc=2.
     _make_writable(dst_dir)
+    return warnings
 
 
 def _make_writable(root: Path) -> None:
@@ -794,6 +895,17 @@ def find_web_roots(root: Path, max_depth: int = 4, extra_skip: Optional[List[Pat
 # Quelle auflösen (immer auf Kopie arbeiten!)
 # ============================================================================
 
+def note_copy_warnings(warns: List[str], src_info: Dict[str, Any]) -> None:
+    """Macht übersprungene Kopier-Einträge sichtbar (Konsole + Bericht)."""
+    if not warns:
+        return
+    for w in warns[:10]:
+        log(f"Kopie-Hinweis: übersprungen — {w}")
+    if len(warns) > 10:
+        log(f"Kopie-Hinweis: … und {len(warns) - 10} weitere übersprungene Einträge (siehe Bericht).")
+    src_info["copy_skipped_entries"] = warns[:50]
+
+
 def prepare_source(args: argparse.Namespace, run_dir: Path, out_dir: Path,
                    copy_source: bool = True) -> Tuple[Path, Dict[str, Any]]:
     """Löst die Quelle auf und liefert den Pfad, auf dem gearbeitet wird.
@@ -853,7 +965,7 @@ def prepare_source(args: argparse.Namespace, run_dir: Path, out_dir: Path,
             else:
                 chosen = clone_dir
         iso = run_dir / "isolated_copy"
-        copy_project_to(chosen, iso, out_dir=out_dir)
+        note_copy_warnings(copy_project_to(chosen, iso, out_dir=out_dir), src_info)
         src_info.update({
             "source_type": "repo", "repo_url": url, "ref": args.ref or "default",
             "used_subdir_in_repo": str(chosen.relative_to(clone_dir)),
@@ -911,7 +1023,7 @@ def prepare_source(args: argparse.Namespace, run_dir: Path, out_dir: Path,
             elif webs:
                 chosen = webs[0]
         iso = run_dir / "isolated_copy"
-        copy_project_to(chosen, iso, out_dir=out_dir)
+        note_copy_warnings(copy_project_to(chosen, iso, out_dir=out_dir), src_info)
         src_info.update({
             "source_type": "zip", "zip": zip_url_used or str(zp),
             "used_subdir_in_zip": str(chosen.relative_to(extract_dir)),
@@ -941,7 +1053,7 @@ def prepare_source(args: argparse.Namespace, run_dir: Path, out_dir: Path,
                              "original_untouched": True, "copy_skipped": True})
             return p, src_info
         iso = run_dir / "isolated_copy"
-        copy_project_to(p, iso, out_dir=out_dir)
+        note_copy_warnings(copy_project_to(p, iso, out_dir=out_dir), src_info)
         src_info.update({"source_type": "local_project", "original_path": str(p), "original_untouched": True})
         return iso, src_info
 
@@ -989,7 +1101,7 @@ def prepare_source(args: argparse.Namespace, run_dir: Path, out_dir: Path,
                          "original_untouched": True, "copy_skipped": True})
         return chosen, src_info
     iso = run_dir / "isolated_copy"
-    copy_project_to(chosen, iso, out_dir=out_dir)
+    note_copy_warnings(copy_project_to(chosen, iso, out_dir=out_dir), src_info)
     src_info.update({
         "source_type": "auto_discovered", "found_at": str(chosen),
         "other_projects_found": [str(g.parent) for g in godots if g.parent != chosen][:10],
@@ -3970,6 +4082,17 @@ def write_reports(
         md.append("Wenn dein eigentliches Spiel eines davon ist, starte Game Sight noch einmal gezielt mit `--project <Ordner>` oder `--engine web` bzw. `--engine godot`.")
     else:
         md.append("- Keine weiteren konkurrierenden Spielprojekte an prominenter Stelle gefunden.")
+
+    skipped_copy = src_info.get("copy_skipped_entries") or []
+    if skipped_copy:
+        md.append("")
+        md.append("Beim Anlegen der **isolierten Kopie** wurden folgende Einträge **übersprungen** "
+                  "(Sonderdateien wie FIFO/Socket, kaputte Symlinks oder nicht lesbare Dateien):")
+        for sk in skipped_copy[:15]:
+            md.append(f"- `{md_inline_safe(sk)}`")
+        md.append("")
+        md.append("Das ist kein Fehler des Spiels — solche Einträge gehören nicht ins Spiel und hätten "
+                  "die Kopie gesprengt (ein Symlink auf `/dev/zero` füllt sonst die ganze Platte).")
 
     script_abs = str(Path(__file__).resolve())
     md.append("")
