@@ -3,6 +3,21 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.4] — 2026-12-27
+
+### Hinzugefügt
+- **`pyproject.toml`** mit Projekt-Metadaten und Ruff-Konfiguration (`E9`/`F`, Zeilenlänge 130) — CI und lokal
+  nutzen damit dieselbe Prüfung (`ruff check .`).
+- **`--check` erweitert**: neue Zeilen `Web-Export-Templates` und `Godot-Demos (Cache)` inklusive des Befehls,
+  mit dem man sie nachholt.
+- **5 neue Kern-Tests** (120 → 125): parallele Schreiber auf dieselbe Datei, 1,6-MB-Log-Performance,
+  leere/kaputte ZIPs, neue `--check`-Zeilen.
+
+### Behoben
+- **ZIP-Fehlermeldungen**: kaputte ZIPs (`BadZipFile`) und leere Archive liefern jetzt klare deutsche
+  `ValueError`-Meldungen statt englischer Tracebacks bzw. stiller Leer-Ordner.
+- `.gitignore`: `.coverage`, `htmlcov/` ergänzt.
+
 ## [1.4.3] — 2026-12-27
 
 ### Hinzugefügt

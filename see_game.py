@@ -59,7 +59,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.4.3"
+VERSION = "1.4.4"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 20.12.2026:
 VERIFIED_FALLBACK_TAGS = {
@@ -387,7 +387,11 @@ def safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
         shutil.rmtree(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest_res = dest_dir.resolve()
-    with zipfile.ZipFile(zip_path) as zf:
+    try:
+        zf_handle = zipfile.ZipFile(zip_path)
+    except zipfile.BadZipFile as e:
+        raise ValueError(f"Das ist keine gültige ZIP-Datei: {zip_path} ({e})") from e
+    with zf_handle as zf:
         infos = zf.infolist()
         if len(infos) > MAX_ZIP_ENTRIES:
             raise ValueError(f"ZIP enthält zu viele Einträge ({len(infos)} > {MAX_ZIP_ENTRIES}) — Abbruch (Schutz vor Zip-Bomben).")
@@ -402,6 +406,9 @@ def safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
             if mp != dest_res and dest_res not in mp.parents:
                 raise ValueError(f"Unsicherer Pfad im ZIP (Zip-Slip verhindert): {info.filename}")
         zf.extractall(dest_dir)
+    files_written = [p for p in dest_dir.rglob("*") if p.is_file()]
+    if not files_written:
+        raise ValueError(f"ZIP enthält keine Dateien (nur Ordner/leer): {zip_path}")
 
 
 def find_project_godots(root: Path, max_depth: int = 5, extra_skip: Optional[List[Path]] = None) -> List[Path]:
@@ -4001,6 +4008,47 @@ def run_check() -> int:
         results.append(("work-dir beschreibbar", True, str(work)))
     except Exception as e:
         results.append(("work-dir beschreibbar", False, f"{e} -> --work-dir auf ein beschreibbares Verzeichnis setzen"))
+
+    # Web-Export-Templates (nötig für eigene HTML5-Exporte / Suite-Gruppe 10)
+    try:
+        cands: List[Path] = []
+        env_t = os.environ.get("GODOT_EXPORT_TEMPLATES_DIR", "")
+        if env_t:
+            cands.append(Path(env_t).expanduser())
+        cands += [Path("/var/tmp/gs_web_templates"), Path("/var/tmp/game_sight_work/export_templates")]
+        share = Path.home() / ".local" / "share" / "godot" / "export_templates"
+        if share.is_dir():
+            cands += sorted(share.glob("*"))
+        hit = ""
+        for c in cands:
+            try:
+                if c.is_dir() and (any((c / n).is_file() for n in ("web_nothreads_release.zip", "web_release.zip"))
+                                   or any(c.glob("web*_release.zip"))):
+                    hit = str(c)
+                    break
+            except OSError:
+                continue
+        if hit:
+            results.append(("Web-Export-Templates", True, hit))
+        else:
+            results.append(("Web-Export-Templates", False,
+                            "keine gefunden -> nur für eigene HTML5-Exporte/Test-Gruppe 10 nötig (holen mit: python3 tests/fetch_export_templates.py)"))
+    except Exception as e:
+        results.append(("Web-Export-Templates", False, str(e)))
+
+    # Offizielle Godot-Demos im Test-Cache (Suite-Gruppe 12)
+    try:
+        demos = safe_work_root(None).parent / "godot_demos"
+        if not demos.is_dir():
+            demos = Path("/var/tmp/godot_demos")
+        found = sorted(p.name for p in demos.iterdir() if p.is_dir() and (p / "project.godot").is_file()) if demos.is_dir() else []
+        if found:
+            results.append(("Godot-Demos (Cache)", True, ", ".join(found[:6])))
+        else:
+            results.append(("Godot-Demos (Cache)", False,
+                            "keine -> optional für Test-Gruppe 12 (holen mit: python3 tests/fetch_godot_demo.py --demo 2d/dodge_the_creeps)"))
+    except Exception as e:
+        results.append(("Godot-Demos (Cache)", False, str(e)))
 
     # Bereits geladene Godot-Binaries (Cache) inkl. Prüfsummen-Status
     try:

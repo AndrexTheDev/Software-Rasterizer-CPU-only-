@@ -94,6 +94,20 @@ class TestZipSafety(TmpMixin, unittest.TestCase):
         finally:
             sg.MAX_ZIP_ENTRIES = old
 
+    def test_empty_archive_is_rejected_with_clear_message(self):
+        zp = self.tmp / "leer.zip"
+        zipfile.ZipFile(zp, "w").close()
+        with self.assertRaises(ValueError) as ctx:
+            sg.safe_extract_zip(zp, self.tmp / "out_leer")
+        self.assertIn("keine Dateien", str(ctx.exception))
+
+    def test_corrupt_archive_is_rejected_with_clear_message(self):
+        zp = self.tmp / "kaputt.zip"
+        zp.write_bytes(b"das ist ganz sicher kein zip")
+        with self.assertRaises(ValueError) as ctx:
+            sg.safe_extract_zip(zp, self.tmp / "out_kaputt")
+        self.assertIn("keine gültige ZIP-Datei", str(ctx.exception))
+
     def test_oversized_archive_is_rejected(self):
         zp = self.tmp / "gross.zip"
         with zipfile.ZipFile(zp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -1111,6 +1125,75 @@ class TestExportTemplateFetcher(TmpMixin, unittest.TestCase):
         self.assertIn("4.7.2-stable", tpl_fetch.tpz_url("4.7.2-stable"))
         self.assertEqual(tpl_fetch.tpz_cache_path("4.7.2-stable", Path("/x")).name,
                          "Godot_v4.7.2-stable_export_templates.tpz")
+
+
+class TestReportConcurrency(TmpMixin, unittest.TestCase):
+    """Zwei gleichzeitige Schreiber dürfen nie eine halbe Datei hinterlassen (atomare Writes)."""
+
+    def test_parallel_writers_never_produce_partial_json(self):
+        import threading
+
+        target = self.tmp / "report.json"
+        payload_a = json.dumps({"writer": "A", "data": "x" * 20000})
+        payload_b = json.dumps({"writer": "B", "data": "y" * 20000})
+        valid = {payload_a, payload_b}
+        stop = threading.Event()
+        problems: list = []
+
+        def writer(payload: str) -> None:
+            for _ in range(120):
+                sg.atomic_write_text(target, payload)
+
+        def reader() -> None:
+            while not stop.is_set():
+                try:
+                    text = target.read_text(encoding="utf-8")
+                except FileNotFoundError:
+                    continue
+                if text not in valid:
+                    problems.append(text[:80])
+                    return
+                json.loads(text)  # muss immer valides JSON sein
+
+        th_r = threading.Thread(target=reader)
+        th_a = threading.Thread(target=writer, args=(payload_a,))
+        th_b = threading.Thread(target=writer, args=(payload_b,))
+        th_r.start(); th_a.start(); th_b.start()
+        th_a.join(); th_b.join()
+        stop.set(); th_r.join()
+
+        self.assertEqual(problems, [], f"Teilweise geschriebene Datei beobachtet: {problems[:2]}")
+        self.assertIn(target.read_text(encoding="utf-8"), valid)
+
+
+class TestLogParsingPerformance(TmpMixin, unittest.TestCase):
+    """Riesige Godot-Logs dürfen den Parser nicht ausbremsen (kein quadratisches Verhalten)."""
+
+    def test_three_megabyte_log_parses_quickly(self):
+        noise = [f"INFO rauschen {i}" for i in range(160000)]
+        errs = [f"SCRIPT ERROR: Invalid call 'f{i % 40}' in base 'Nil'.\n          at: _ready (res://s/x{i % 40}.gd:{i})"
+                for i in range(240)]
+        log = "\n".join(["Godot Engine v4.7.2.stable"] + noise + errs)
+        self.assertGreater(len(log), 3_000_000)
+        t0 = time.time()
+        res = sg.parse_godot_log(log, "perf")
+        dt = time.time() - t0
+        self.assertLess(dt, 5.0, f"Parser brauchte {dt:.2f}s für {len(log) / 1e6:.1f} MB")
+        self.assertTrue(res["errors"], "Fehler wurden nicht erkannt")
+        self.assertLessEqual(len([e for e in res["errors"] if "Invalid call" in e["message"]]), 240)
+
+
+class TestHealthCheckCoverage(unittest.TestCase):
+    """--check muss Agenten sagen, was für Zusatz-Features fehlt (Templates, Demo-Cache)."""
+
+    def test_check_lists_templates_and_demo_cache(self):
+        r = subprocess.run([sys.executable, str(SCRIPT), "--check"],
+                           capture_output=True, text=True, timeout=180)
+        self.assertEqual(r.returncode, 0, r.stdout[-300:] + r.stderr[-300:])
+        self.assertIn("Web-Export-Templates", r.stdout)
+        self.assertIn("Godot-Demos (Cache)", r.stdout)
+        self.assertIn("fetch_export_templates.py", r.stdout)
+        self.assertIn("fetch_godot_demo.py", r.stdout)
 
 
 if __name__ == "__main__":

@@ -47,8 +47,8 @@ jobs:
           python -m pip install ruff pillow
       - name: Syntax/Compile
         run: python -m compileall -q see_game.py tests
-      - name: "Ruff (E9 + F: echte Bugs wie undefinierte Namen)"
-        run: ruff check --select E9,F see_game.py tests
+      - name: "Ruff (Konfiguration aus pyproject.toml: E9 + F)"
+        run: ruff check .
       - name: Kern-Tests (unittest)
         run: |
           set -o pipefail

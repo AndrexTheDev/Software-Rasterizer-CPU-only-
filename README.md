@@ -299,6 +299,15 @@ Game Sight v1.2.0 brachte sechs neue Befehle; v1.3.0 ergänzt zwei weitere (--dr
 
 Der Standard-Ausgabeordner ist jetzt `/home/user/game_sight_out` (persistent im Workspace, nicht im flüchtigen `/tmp`).
 
+## Neu in v1.4.4 — Feinschliff für Betrieb und Werkzeuge
+
+| Bereich | Was v1.4.4 bringt |
+|---|---|
+| **`--check` sagt mehr** | Zwei neue Zeilen: **`Web-Export-Templates`** (für eigene HTML5-Exporte / Test-Gruppe 10) und **`Godot-Demos (Cache)`** (Test-Gruppe 12) — jeweils mit dem exakten Befehl zum Nachholen. Ein Agent sieht damit vorab, was für Zusatz-Features fehlt, statt es im Lauf zu erraten. |
+| **Klarere ZIP-Fehler** | Eine kaputte ZIP-Datei meldet jetzt „Das ist keine gültige ZIP-Datei: …“ (statt englischem `BadZipFile`-Traceback), eine leere ZIP „ZIP enthält keine Dateien“ — beides als sauberer `ValueError`. |
+| **Reproduzierbares Lint** | Neu `pyproject.toml` (Metadaten + Ruff-Konfiguration: `E9`/`F`, Zeilenlänge 130). Die CI ruft nur noch `ruff check .` auf — dieselbe Konfiguration gilt lokal, ohne lange Kommandozeile. |
+| **Härter getestet** | 125 Kern-Tests (vorher 120): parallele Schreiber (zwei Threads, 240 Schreibvorgänge — nie eine halbe `report.json`), 1,6-MB-Godot-Log in unter 5 s geparst (kein quadratisches Verhalten), leere/kaputte ZIPs, neue `--check`-Zeilen. |
+
 ## Neu in v1.4.3 — echter Godot-Web-Export in der CI
 
 | Bereich | Was v1.4.3 bringt |
@@ -394,7 +403,7 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
   python3 tests/run_tests.py --groups 12 --godot-demos-dir /var/tmp/godot_demos
   ```
   Die Demo-Assets landen **nicht** im Repo (Code MIT, Assets teils CC-BY — siehe `THIRD_PARTY_NOTICES.md`).
-- Zusätzliche Schnelltests ohne Engine: `python3 -m unittest discover -s tests -p "test_core.py" -v` (120 Tests, < 4 s)
+- Zusätzliche Schnelltests ohne Engine: `python3 -m unittest discover -s tests -p "test_core.py" -v` (125 Tests, < 5 s)
 - Läuft die Umgebung nicht (kein Xvfb/Browser/Netz für den Godot-Download), markiert die Suite die betroffenen Gruppen als **`[SKIP]` mit Begründung** statt als Fehler — der Exit-Code bleibt dann `0`. Auf dem CI-Runner laufen sie wirklich.
 - Härtetests auf einem echten Linux-Runner (kaputte/grenzwertige Projekte): `python3 tests/test_edge_godot.py -v` (braucht Xvfb) bzw. `python3 tests/test_edge_web.py -v` (braucht Playwright + Chromium).
 - Gruppe 10 exportiert ein reines Text-Fixture live zu einem Godot-HTML5-Web-Build und testet den Klick im Canvas. Dafür braucht sie offizielle Web-Export-Templates — am einfachsten holen mit:
@@ -410,7 +419,7 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff --select E9,F`, 120 `unittest`-Kern-Tests (mit Coverage-Bericht), Suite-Gruppen 1 + 1b (ohne Engine) |
+| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 125 `unittest`-Kern-Tests (mit Coverage-Bericht), Suite-Gruppen 1 + 1b (ohne Engine) |
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + **10 (echter Godot-HTML5-Export im Browser)** + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
 | `csharp-e2e` | Suite-Gruppe 8 (Mono-Godot + `dotnet build` auf der Kopie) |
