@@ -244,7 +244,7 @@ b50ca35 CI: Suite-Ausgabe als Annotation veröffentlichen (tests/ci_annotate.py)
 
 Summe: **213 Prüfungen grün** (v1.4.0: 143 → v1.4.1: 173 → v1.4.2: 194 → v1.4.3: 208 → v1.4.4: 213).
 
-**CI-Nachweis v1.4.5** (Lauf `52274490407`, Windows-Leg grün; macOS-Leg siehe Lauf `52273689594`):
+**CI-Nachweis v1.4.5** (Lauf `52284380352`; macOS-Leg per `workflow_dispatch`, Lauf `52285043991`):
 
 | Job | Ergebnis |
 |---|---|
@@ -252,10 +252,19 @@ Summe: **213 Prüfungen grün** (v1.4.0: 143 → v1.4.1: 173 → v1.4.2: 194 →
 | `godot-e2e` | Suite **35/35**, Härtetests **13/13** |
 | `web-e2e` | Suite **14/14** (inkl. echtem HTML5-Export), Härtetests **6/6** |
 | `csharp-e2e` | Suite **6/6** |
-| `platform-matrix` (Windows) | **135/135 OK, 4 übersprungen** (POSIX-Prozessgruppen/bash — dort `taskkill /T`) |
-| `platform-matrix` (macOS) | **135/135 OK** (Commit `73ab1ce`) |
+| `platform-windows` | **135/135 OK, 4 übersprungen** (POSIX-Prozessgruppen/bash — dort `taskkill /T`) |
+| `platform-macos` | **135/135 OK** + Suite-Gruppen 1/1b **14/14** (1 Skip: fehlendes Godot-Binary) |
 
 Summe v1.4.5: **493 Prüfungen** (223 Linux-Jobs + 270 Plattform-Matrix) — plus 10 neue Kern-Tests gegenüber v1.4.4.
+
+**Was der erste Windows-Lauf gefunden hat (10 von 135 Tests rot) — alle Punkte behoben bzw. begründet übersprungen:**
+
+| Befund | Ursache | Lösung |
+|---|---|---|
+| `%TEMP%`-Pfade passten nicht zu aufgelösten Pfaden | Windows liefert 8.3-Kurznamen (`RUNNER~1`) | `TemporaryDirectory`-Pfad wird in den Tests aufgelöst |
+| `bash -c` startete eine WSL-Meldung statt Shell | Windows hat einen **WSL-Stub**; `CreateProcess` findet System32 vor dem `PATH` | echter `bash`-Probe-Lauf + absoluter Pfad; POSIX-Klassen auf Windows mit Begründung übersprungen |
+| Auto-Suche fand nichts | `/home/user` ist hart kodiert | `workspace_search_root()` nutzt außerhalb von Linux das Home-Verzeichnis |
+| ZIP-Backslash-Test | `zipfile` normalisiert `os.sep` beim Schreiben *und* Lesen zu `/` | Test schreibt das Archiv byteweise; plattformrichtige Erwartung (Backslash- vs. Zip-Slip-Meldung) |
 Hinweis zur Reproduzierbarkeit: Die macOS-Läufe hingen mehrfach >15 Minuten in der Runner-Warteschlange und wurden
 von GitHub **abgebrochen** (`cancelled`) — das ist Infrastruktur, kein Testfehler; der Windows-Leg läuft in ~30 s.
 Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workflow run ci.yml`), Windows bei jedem Push.

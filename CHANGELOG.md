@@ -7,7 +7,8 @@ bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https:
 
 ### Hinzugefügt
 - **CI-Plattform-Matrix (`windows-latest` bei jedem Push, `macos-latest` auf Abruf)**: dieselbe engine-freie
-  Kern-Suite läuft jetzt auch außerhalb von Linux. macOS: **135/135 grün**. Windows: **135/135 grün, 4 übersprungen**
+  Kern-Suite läuft jetzt auch außerhalb von Linux. macOS (Lauf `52285043991`): **135/135 + Suite 14/14 grün**.
+  Windows (Lauf `52284380352`): **135/135 grün, 4 übersprungen**
   (POSIX-Prozessgruppen via `killpg` und bash-Logs — dort beendet Game Sight per `taskkill /T`, dieser Zweig ist
   weiterhin ungetestet). Der macOS-Leg läuft nur auf `workflow_dispatch`: der Runner-Pool ist knapp, Pushes hingen
   dort >15 min in der Warteschlange und wurden von GitHub abgebrochen (Gesamtstatus wäre dauerhaft rot).
