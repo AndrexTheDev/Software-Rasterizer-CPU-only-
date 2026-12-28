@@ -19,10 +19,10 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 |---|---|---|
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
-| Grüne Prüfungen in CI | – | ✅ **213 Prüfungen, 4/4 Jobs grün** (v1.4.4, Lauf 52269508106) — inkl. echtem Godot-HTML5-Export im Browser und 3 offiziellen Godot-Demos |
+| Grüne Prüfungen in CI | – | ✅ **213 Prüfungen, 4/4 Jobs grün** (v1.4.4, Lauf 52269508106) — inkl. echtem Godot-HTML5-Export im Browser und 3 offiziellen Godot-Demos; seit v1.4.5 zusätzlich **Plattform-Matrix** (Windows 135/135, macOS 135/135) |
 | Echte Defekte gefunden | – | **13 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
-| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **125** (v1.4.4) |
+| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **135** (v1.4.5) |
 
 ---
 
@@ -207,7 +207,7 @@ Nicht getestet (und daher nicht bewertet):
 3. **`forward_plus`/Vulkan** und **4K** — nur Rechenlogik (Auflösungsformel) geprüft, nicht gerendert.
 4. **Godot-Web-Export (Gruppe 10)** — seit v1.4.3 in der CI mit echten offiziellen Export-Templates live gebaut und im Browser gespielt; lokal hier nicht möglich (1,3-GB-Download gesperrt).
 5. **Offizielle Godot-Demos (Gruppe 12)** — seit v1.4.2 in der CI für drei Demos live gerendert (2D/UI/3D, spärlich geladen); die übrigen Demos des Sammelrepos bleiben ungeprüft.
-6. **Windows/macOS** — alle Aussagen gelten für Linux.
+6. **Windows/macOS** — seit v1.4.5 läuft die engine-freie Kern-Suite auch dort (Windows 135/135 mit 4 POSIX-Skips, macOS 135/135). **Nicht** abgedeckt bleiben: Godot-/Web-Rendering ohne Xvfb, das Beenden von Prozessgruppen per `taskkill /T` und der C#-Build auf Windows. Alle Rendering-Aussagen gelten weiterhin nur für Linux.
 7. **Sehr große Spiele/Performance** — gemessene Laufzeiten hier: 6 Godot-Gruppen ~50 s auf dem Runner; keine Aussage über 3D-Kracher aus dem README („0,5 s pro Frame").
 8. **Concurrent-Nutzung** (zwei Instanzen gleichzeitig), **volle Festplatte**, **Speicherverbrauch über lange Läufe**.
 
@@ -242,7 +242,22 @@ b50ca35 CI: Suite-Ausgabe als Annotation veröffentlichen (tests/ci_annotate.py)
 | `web-e2e` | Suite **14/14** — inkl. **Gruppe 10: echter Godot-HTML5-Export** (`index.html` + `.pck` + `.wasm`), im Chromium gespielt, Canvas reagiert (Pixel-Diff, 0 JS-Fehler) und Quell-Fixture unverändert — plus Härtetests **6/6** |
 | `csharp-e2e` | Suite **6/6** |
 
-Summe: **213 Prüfungen grün** (v1.4.0: 143 → v1.4.1: 173 → v1.4.2: 194 → v1.4.3: 208 → v1.4.4: 213; zuletzt 5 neue Kern-Tests).
+Summe: **213 Prüfungen grün** (v1.4.0: 143 → v1.4.1: 173 → v1.4.2: 194 → v1.4.3: 208 → v1.4.4: 213).
+
+**CI-Nachweis v1.4.5** (Lauf `52274490407`, Windows-Leg grün; macOS-Leg siehe Lauf `52273689594`):
+
+| Job | Ergebnis |
+|---|---|
+| `lint-and-core` | **135** `unittest`-Kern-Tests OK, Suite-Gruppen 1+1b **14/14**, `ruff check .` sauber |
+| `godot-e2e` | Suite **35/35**, Härtetests **13/13** |
+| `web-e2e` | Suite **14/14** (inkl. echtem HTML5-Export), Härtetests **6/6** |
+| `csharp-e2e` | Suite **6/6** |
+| `platform-matrix` (Windows) | **135/135 OK, 4 übersprungen** (POSIX-Prozessgruppen/bash — dort `taskkill /T`) |
+| `platform-matrix` (macOS) | **135/135 OK** (Commit `73ab1ce`) |
+
+Summe v1.4.5: **493 Prüfungen** (223 Linux-Jobs + 270 Plattform-Matrix) — plus 10 neue Kern-Tests gegenüber v1.4.4.
+Hinweis zur Reproduzierbarkeit: Die macOS-Läufe hingen mehrfach >15 Minuten in der Runner-Warteschlange und wurden
+von GitHub **abgebrochen** (`cancelled`) — das ist Infrastruktur, kein Testfehler; der Windows-Leg läuft in ~30 s.
 
 **Neue/geänderte Dateien:** `.github/workflows/ci.yml`, `.gitignore`, `tests/run_tests.py` (aus Root verschoben + gefixt), `tests/fixtures/**` (8 Fixtures rekonstruiert), `tests/test_core.py`, `tests/test_edge_godot.py`, `tests/test_edge_web.py`, `tests/ci_annotate.py`, `tests/fetch_godot_demo.py` (Demo-Downloader), `tests/test_results*.txt`, `see_game.py`, `README.md`, `CHANGELOG.md`, `repo_templates/**`, `examples/**`.
 
@@ -251,7 +266,7 @@ Summe: **213 Prüfungen grün** (v1.4.0: 143 → v1.4.1: 173 → v1.4.2: 194 →
 ## 9. Selbst nachprüfen (3 Befehle)
 
 ```bash
-python3 -m unittest discover -s tests -p "test_core.py" -v   # 97 Kern-Tests, keine Engine nötig
+python3 -m unittest discover -s tests -p "test_core.py" -v   # 135 Kern-Tests, keine Engine nötig
 python3 see_game.py --check                                  # Umgebungs-Health-Check
 gh run list --workflow=ci.yml --limit 3                      # letzte CI-Läufe
 gh api /repos/AndrexTheDev/Software-Rasterizer-CPU-only-/check-runs/<job-id>/annotations --jq '.[].message'

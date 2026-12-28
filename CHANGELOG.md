@@ -3,6 +3,34 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.5] — 2026-12-28
+
+### Hinzugefügt
+- **CI-Plattform-Matrix (`macos-latest` + `windows-latest`)**: dieselbe engine-freie Kern-Suite läuft jetzt auch
+  außerhalb von Linux. macOS: **135/135 grün**. Windows: **135/135 grün, 4 übersprungen** (POSIX-Prozessgruppen
+  via `killpg` und bash-Logs — dort beendet Game Sight per `taskkill /T`, dieser Zweig ist weiterhin ungetestet).
+- **Plattformbewusste Defaults**: `--out` ist auf Linux `/home/user/game_sight_out`, auf macOS
+  `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`; der Arbeitsordner nutzt auf Windows
+  `%LOCALAPPDATA%/game_sight/work`, auf macOS `~/Library/Caches/game_sight/work`. Überschreibbar per
+  `GAME_SIGHT_OUT` / `GAME_SIGHT_WORK_DIR`.
+- **Auto-Suche plattformfest**: statt hart kodiertem `/home/user` sucht Game Sight außerhalb von Linux im
+  Home-Verzeichnis (`workspace_search_root()`).
+- **10 neue Kern-Tests** (125 → 135): Default-Ordner pro Plattform, Env-Overrides, Schreibbarkeit des
+  Arbeitsordners.
+
+### Behoben
+- **Race in `atomic_write_text`**: Der Temp-Name war nur PID-basiert (`.name.part<pid>`). Zwei Threads im selben
+  Prozess (z. B. Bericht + Galerie) benutzten dieselbe `.part`-Datei — ein `os.replace` konnte eine noch leere
+  Datei an ihren Platz schieben. Leser sahen kurz **0 Byte**. Jetzt `tempfile.mkstemp` mit eindeutigem Namen.
+  Gefunden vom eigenen Parallelitäts-Test (`TestReportConcurrency`), der in v1.4.4 sporadisch rot war.
+- **Windows-Testläufe**: Test-Temp-Pfade werden aufgelöst (`%TEMP%` liefert 8.3-Kurznamen wie `RUNNER~1`),
+  `bash` wird real geprobt (Windows hat einen WSL-Stub, der ohne Distro scheitert), der Pfad-Hinweis wird
+  plattformneutral geprüft. Der ZIP-Backslash-Test schreibt das Archiv byteweise, weil `zipfile` beim Lesen
+  *und* Schreiben `os.sep` zu `/` normalisiert (auf Windows greift dort der Zip-Slip-Schutz statt der
+  Backslash-Meldung — beides wird abgelehnt, der Test prüft die plattformrichtige Meldung).
+- **`tests/ci_annotate.py`**: Annotationslimit 3 800 → 20 000 Zeichen (Windows-Tracebacks waren abgeschnitten);
+  ein Log ohne `ERGEBNIS:`-Zeile (reine unittest-Suite) erzeugt keine `error`-Annotation mehr.
+
 ## [1.4.4] — 2026-12-27
 
 ### Hinzugefügt

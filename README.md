@@ -297,7 +297,19 @@ Game Sight v1.2.0 brachte sechs neue Befehle; v1.3.0 ergänzt zwei weitere (--dr
 | `--json-summary` | **Machine-Readable-Zusammenfassung** (JSON) in die Konsole ausgeben — ideal für Agenten, die Ergebnisse programmatisch verarbeiten. |
 | `--version` | Version ausgeben und abbrechen. |
 
-Der Standard-Ausgabeordner ist jetzt `/home/user/game_sight_out` (persistent im Workspace, nicht im flüchtigen `/tmp`).
+Der Standard-Ausgabeordner ist persistent (nicht im flüchtigen `/tmp`): auf Linux `/home/user/game_sight_out`,
+auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `--out` oder `GAME_SIGHT_OUT`
+übersteuerbar.
+
+## Neu in v1.4.5 — auch außerhalb von Linux getestet (und dort lauffähig gemacht)
+
+| Bereich | Was v1.4.5 bringt |
+|---|---|
+| **CI-Plattform-Matrix** | Die engine-freie Kern-Suite läuft jetzt zusätzlich auf **macOS** und **Windows** (`platform-matrix`-Job). Ergebnis des ersten Durchlaufs: **macOS 135/135 grün**, **Windows 135/135 grün mit 4 übersprungenen POSIX-Tests** — die Engine-E2E-Tests (Godot/Web/C#) bleiben Linux, weil dort Xvfb + Mesa llvmpipe nötig sind. |
+| **Der erste Windows-Lauf hat echte Fehler gefunden** | 10 von 135 Tests waren rot: `%TEMP%` liefert 8.3-Kurznamen (`RUNNER~1`), Windows bringt einen **WSL-`bash`-Stub** im `PATH` (der ohne Distro scheitert), die Auto-Suche suchte im nicht existierenden `/home/user`, und `zipfile` normalisiert Pfadtrenner. Alles behoben bzw. mit klarer Begründung übersprungen — nicht „grün geredet“. |
+| **Plattformbewusste Ordner** | `--out` und Arbeitsordner richten sich nach dem System (`%LOCALAPPDATA%/game_sight_out` bzw. `~/Library/Caches/game_sight/work`), Env-Overrides `GAME_SIGHT_OUT` / `GAME_SIGHT_WORK_DIR`. Die Auto-Suche nutzt außerhalb von Linux das Home-Verzeichnis statt eines hart kodierten `/home/user`. |
+| **Nebenbei einen Race gefunden und behoben** | `atomic_write_text` benutzte einen nur PID-basierten Temp-Namen: zwei Threads im selben Prozess teilten sich eine `.part`-Datei, ein `os.replace` konnte eine noch **leere** Datei an ihren Platz schieben (Leser sahen kurz 0 Byte). Jetzt `tempfile.mkstemp`. Aufgefallen ist es dem eigenen Parallelitäts-Test aus v1.4.4, der sporadisch rot wurde. |
+| **Tests** | 135 Kern-Tests (vorher 125): Default-Ordner pro Plattform, Env-Overrides, Schreibbarkeit des Arbeitsordners. |
 
 ## Neu in v1.4.4 — Feinschliff für Betrieb und Werkzeuge
 
@@ -381,7 +393,7 @@ python3 see_game.py --project . --json-summary --guide
 5. **3D auf CPU braucht Sekunden pro Frame.** `platformer_3d` lief auf Mesa llvmpipe teilweise bei ~0,5 s realer Wandzeit **pro Frame**. Deshalb macht Game Sight frühe Shots (`8,40`), kippt Frameschwellen in der Stichprobe notfalls durch `--per-scene-ms` um und bewahrt schon geschossene Bilder. Schwerste 3D-Spiele können trotzdem `Timeout=True` im Log haben — die fertigen Shots sind dann **trotzdem da**.
 6. **Weitere Engines (Unity, Unreal, Pygame) sind nicht eingebaut.** `pygame` ist in dieser Sandbox nicht installiert (geprüft: `ModuleNotFoundError`), Unity/Unreal verlangen schwere Installationen bzw. Lizenzen. Godot 4 + HTML5 decken die Spielprojekte ab, die Coding-Agenten in dieser Umgebung typischerweise bauen.
 7. **Bildannahme durch das zufällig zugewiesene Arena-Modell ist nicht in allen Sessions garantiert:** Laut offizieller Arena-Doku routet Agent Mode Sessions auf ein **zufällig gewähltes Modell** (das dir nicht angezeigt wird und bei drohendem Antwort-Fehler sogar automatisch gewechselt werden kann). Deshalb hat Game Sight sowohl kompakte Kontaktblätter als auch strukturierte Text-Infos UND den **ehrlichen Fallback**, falls `read_file` einem Modell keine Pixel in den Kontext liefert.
-8. **Plattform:** Entwickelt und geprüft auf **Linux** (Xvfb + Mesa llvmpipe, Chromium/SwiftShader). **macOS** ist ungetestet (kein Xvfb für Godot; der Web-Modus kann funktionieren), **Windows** wird nicht unterstützt (Empfehlung: WSL2 oder Linux-Container). Das Skript bricht dort nicht mehr undefiniert ab, sondern sagt es dir beim Start und in `--check`.
+8. **Plattform:** Das **Rendering** (Godot, HTML5, C#) ist nur auf **Linux** geprüft und unterstützt (Xvfb + Mesa llvmpipe, Chromium/SwiftShader) — für macOS/Windows gilt weiterhin: WSL2 oder Linux-Container. Die **engine-freie Logik** läuft dagegen in der CI zusätzlich auf **macOS** (135/135) und **Windows** (135/135, 4 POSIX-Tests übersprungen), inklusive `--check`, ZIP-Schutz, Berichten und Datei-Handling. **Nicht** abgedeckt: das Beenden von Prozessgruppen per `taskkill /T` auf Windows und der Godot-/Web-Start ohne Xvfb.
 9. **Flüchtige Dateisysteme verstehen:** In dieser Sandbox ist `/tmp` ein kleines **RAM-Dateisystem (tmpfs, ~1 GB)** und `/tmp` wie `/var/tmp` ist **nicht** Teil des persistenten Snapshots. Game Sight legt Arbeitskopien und Cache in `/var/tmp/game_sight_work` an (schnell, viel Platz, nach dem Lauf aufgeräumt — Cache kann liegen bleiben) und die fertigen Berichte/Bilder in `--out` (Empfehlung: `/home/user/...`, also im persistenten Workspace!). Beim Kopieren ins eigene Projekt auf GitHub niemals alles aus `/var/tmp` in ein Git-Repo kopieren.
 
 ## Testsuite selbst ausführen
@@ -419,10 +431,11 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 125 `unittest`-Kern-Tests (mit Coverage-Bericht), Suite-Gruppen 1 + 1b (ohne Engine) |
+| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 135 `unittest`-Kern-Tests (mit Coverage-Bericht), Suite-Gruppen 1 + 1b (ohne Engine) |
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + **10 (echter Godot-HTML5-Export im Browser)** + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
 | `csharp-e2e` | Suite-Gruppe 8 (Mono-Godot + `dotnet build` auf der Kopie) |
+| `platform-matrix` | **macOS + Windows**: dieselben 135 Kern-Tests ohne Engine (Windows überspringt 4 POSIX-Tests mit Begründung). Zeigt, dass Game Sight auch außerhalb von Linux sauber läuft — Engine-Rendering bleibt Linux vorbehalten. |
 
 Die Ergebnisse werden über `tests/ci_annotate.py` als **Check-Run-Annotation** veröffentlicht. Das ist Absicht: CI-Rohlogs und Artifacts liegen bei GitHub auf Azure-Blob-Storage, das eine Agenten-Sandbox mit Netzwerk-Allowlist (nur `github.com`/`api.github.com`) nicht erreicht. Annotationen sind dagegen per API lesbar:
 
