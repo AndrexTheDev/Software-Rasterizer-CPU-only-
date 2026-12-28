@@ -974,6 +974,121 @@ def _has_pillow() -> bool:
         return False
 
 
+class TestCheckLockReport(TmpMixin, unittest.TestCase):
+    """v1.4.15: `--check` sagt jetzt auch, ob der Ausgabeordner gerade von einem anderen Lauf belegt ist."""
+
+    def _check(self, out: Path, json_mode: bool = False):
+        cmd = [sys.executable, str(SCRIPT), "--check", "--out", str(out)]
+        if json_mode:
+            cmd.append("--json-check")
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+
+    def test_free_out_dir_is_reported_as_free(self):
+        out = self.tmp / "frei"
+        out.mkdir()
+        r = self._check(out)
+        self.assertIn("Ausgabeordner-Sperre", r.stdout)
+        self.assertIn("frei", r.stdout)
+
+    def test_live_lock_is_reported_with_pid_and_exit_code(self):
+        out = self.tmp / "belegt"
+        out.mkdir()
+        owner = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            (out / sg.LOCK_FILE_NAME).write_text(
+                json.dumps({"pid": owner.pid, "host": "h", "started": "heute", "out_dir": str(out)}),
+                encoding="utf-8")
+            r = self._check(out)
+        finally:
+            owner.kill()
+            owner.wait(timeout=30)
+        self.assertIn("belegt", r.stdout)
+        self.assertIn(str(owner.pid), r.stdout)
+        self.assertIn(str(sg.EXIT_ALREADY_RUNNING), r.stdout)
+        self.assertEqual(r.returncode, 0, "der Health-Check bleibt bei rc=0 (nur ein Hinweis)")
+
+    def test_lock_of_dead_process_counts_as_free(self):
+        out = self.tmp / "tot"
+        out.mkdir()
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait(timeout=60)
+        (out / sg.LOCK_FILE_NAME).write_text(
+            json.dumps({"pid": dead.pid, "host": "h", "started": "gestern", "out_dir": str(out)}),
+            encoding="utf-8")
+        r = self._check(out)
+        self.assertIn("frei", r.stdout)
+
+    def test_json_check_contains_the_component(self):
+        out = self.tmp / "json"
+        out.mkdir()
+        r = self._check(out, json_mode=True)
+        start = r.stdout.find("{")
+        end = r.stdout.rfind("}")
+        self.assertGreater(start, -1, r.stdout[-800:])
+        if end > start:
+            data = json.loads(r.stdout[start:end + 1])
+        else:  # pragma: no cover - falls die Ausgabe mehrzeilig mit Text davor kommt
+            self.skipTest("JSON-Ausgabe nicht isolierbar")
+        comps = data.get("components") or []
+        names = [c.get("name") for c in comps]
+        self.assertIn("Ausgabeordner-Sperre", names)
+
+
+class TestFlagMentions(unittest.TestCase):
+    """v1.4.15: Jeder `--schalter`, den Game Sight in Meldungen/Doku nennt, muss auch existieren.
+
+    Anlass: die Fehlermeldung beim vollen Datenträger verwies auf ein `--no-copy`, das es nie gab —
+    ein Nutzer sucht diesen Schalter dann vergeblich. Der Test erlaubt bewusst nur Flags
+    *fremder* Werkzeuge (Godot, Chromium, git, curl, dotnet, npm) und des Test-Runners.
+    """
+
+    FOREIGN_FLAGS = {
+        # Godot
+        "--headless", "--path", "--import", "--rendering-driver", "--rendering-method", "--audio-driver",
+        "--windowed", "--fixed-fps", "--spec", "--gs-mode", "--gs-tag", "--gs-out", "--gs-frames",
+        "--gs-click-frame", "--gs-max-ms", "--gs-auto-click", "--gs-batch", "--gs-fallback-scene",
+        "--gs-per-scene-frames", "--gs-per-scene-ms",
+        # Chromium
+        "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu-sandbox", "--use-gl", "--use-angle",
+        "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--user-data-dir", "--window-size",
+        "--virtual-time-budget", "--screenshot", "--autoplay-policy",
+        # git / curl / dotnet / npm
+        "--depth", "--branch", "--tags", "--refs", "--retry", "--nologo", "--no-audit", "--no-fund",
+        "--loglevel", "--channel", "--install-dir",
+        # gh-CLI in den QA-Befehlen
+        "--limit", "--select", "--workflow",
+        # CI / Test-Runner
+        "--fail-under", "--groups", "--skip-external", "--godot-demos-dir", "--web-templates-dir", "--demo",
+        "--godot-bin",
+    }
+
+    def _mentions(self, text: str) -> set:
+        import re as _re
+        return {m.rstrip("-") for m in _re.findall(r"--[a-z][a-z0-9-]{2,}", text)}
+
+    def test_all_mentioned_flags_exist(self):
+        real = set()
+        for action in sg.build_arg_parser()._actions:
+            real.update(a.rstrip("-") for a in action.option_strings)
+        problems = []
+        for name in ("see_game.py", "README.md", "CHANGELOG.md", "TESTBERICHT_QA.md"):
+            f = REPO_ROOT / name
+            if not f.is_file():
+                continue
+            unknown = sorted(self._mentions(f.read_text(encoding="utf-8")) - real - self.FOREIGN_FLAGS)
+            if unknown:
+                problems.append(f"{name}: {unknown}")
+        self.assertEqual(problems, [], "Doku/Meldungen nennen Schalter, die es nicht gibt:\n" + "\n".join(problems))
+
+    def test_help_lists_the_important_flags(self):
+        text = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True,
+                              text=True, timeout=120).stdout
+        for flag in ("--project", "--repo", "--zip", "--out", "--work-dir", "--engine", "--frames",
+                     "--main-timeout", "--json-summary", "--check", "--dry-run", "--list-projects",
+                     "--keep-work", "--allow-parallel", "--token-env", "--no-token", "--godot-bin"):
+            self.assertIn(flag, text, f"{flag} fehlt in --help")
+
+
 class TestLocalWebServer(TmpMixin, unittest.TestCase):
     """v1.4.14: Der lokale Webserver liefert die Web-Spiele aus — MIME-Typen, COOP/COEP, 404-Erfassung.
 
