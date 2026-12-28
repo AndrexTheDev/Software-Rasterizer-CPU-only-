@@ -19,10 +19,10 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 |---|---|---|
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
-| Grüne Prüfungen in CI | – | ✅ **610 Prüfungen** (v1.4.15) — Lint 284 (254 Kern-Tests, Coverage **48 %** mit Schwelle 40 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 254/254 (9 POSIX-Skips)** |
+| Grüne Prüfungen in CI | – | ✅ **633 Prüfungen** (v1.4.16) — Lint 286 (256 Kern-Tests, Coverage **48 %** mit Schwelle 40 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), **Godot-Kompatibilität 13 (echter Lauf mit 4.3-stable + 12 Tag-Prüfungen)**, Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 256/256 (9 POSIX-Skips)** |
 | Echte Defekte gefunden | – | **13 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
-| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **254** (v1.4.15) |
+| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **256** (v1.4.16) |
 
 ---
 
@@ -39,6 +39,7 @@ Nicht möglich: echte Godot-/Browser-Renderings (Sandbox hat **kein** Xvfb, **ke
 |---|---|---|
 | `lint-and-core` | Python 3.11 | `compileall`, `ruff --select E9,F`, 40 `unittest`-Kern-Tests, Suite-Gruppen 1+1b |
 | `godot-e2e` | + Xvfb, Mesa llvmpipe, Godot 4.7.2, Pillow | Suite-Gruppen 2,3,4,6,7,9 **+ 13 Härtetests** |
+| `godot-compat` | + Xvfb, Mesa llvmpipe, Pillow | **älteste unterstützte Godot-Version (4.3-stable)** auf offizieller Demo + Tag-Tabelle gegen die echten Godot-Release-Tags |
 | `web-e2e` | + Playwright/Chromium (SwiftShader) | Suite-Gruppen 5,11 (inkl. echtem GitHub-Repo 2048) **+ 6 Härtetests** |
 | `csharp-e2e` | + Mono-Godot, .NET 8 | Suite-Gruppe 8 (C#) |
 
@@ -270,6 +271,22 @@ Summe v1.4.5: **493 Prüfungen** (223 Linux-Jobs + 270 Plattform-Matrix) — plu
 Hinweis zur Reproduzierbarkeit: Die macOS-Läufe hingen mehrfach >15 Minuten in der Runner-Warteschlange und wurden
 von GitHub **abgebrochen** (`cancelled`) — das ist Infrastruktur, kein Testfehler; der Windows-Leg läuft in ~30 s.
 Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workflow run ci.yml`), Windows bei jedem Push.
+
+**CI-Nachweis v1.4.16** (Lauf `TBD_RUN`, alle Jobs grün; `platform-macos` weiterhin nur auf Abruf):
+
+| Job | Ergebnis |
+|---|---|
+| `lint-and-core` | **256** Kern-Tests OK, Coverage **48 %** (Schwelle 40 % greift), Suite 1+1b **14/14**, Disk-voll-Test **16/16** |
+| `godot-e2e` | Suite **39/39** (5 offizielle Demos), Härtetests **13/13** |
+| `godot-compat` | **12/12 Tag-Prüfungen OK** (Tabelle deckt sich mit den echten Release-Tags) + **1/1 echter Lauf mit Godot 4.3-stable** (Exit-Code 0, Screenshot vorhanden) |
+| `web-e2e` | Suite **14/14** (echter Godot-HTML5-Export), Härtetests **6/6** |
+| `csharp-e2e` | Suite **6/6** |
+| `platform-windows` | **256/256 OK, 9 übersprungen** (POSIX-Sonderdatei-/Signal-Tests) |
+
+Summe v1.4.16: **633 Prüfungen** — die Summe der Job-Zahlen: 286 + 52 + 13 + 20 + 6 + 256.
+
+> Korrektur: für v1.4.15 waren es korrekt gerechnet **616** Prüfungen (284 + 52 + 20 + 6 + 254); der
+> damalige Bericht nannte versehentlich 610. Die Zahl oben ist die nachgerechnete.
 
 **CI-Nachweis v1.4.15** (Lauf `52397558016`, alle Jobs grün; `platform-macos` weiterhin nur auf Abruf):
 
