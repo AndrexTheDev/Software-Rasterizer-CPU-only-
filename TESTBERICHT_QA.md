@@ -279,7 +279,7 @@ Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workf
 | `godot-e2e` | Suite **39/39** (5 offizielle Demos), Härtetests **13/13** |
 | `web-e2e` | Suite **14/14** (echter Godot-HTML5-Export), Härtetests **6/6** |
 | `csharp-e2e` | Suite **6/6** |
-| `platform-windows` | **224/224 OK, 8 übersprungen** (POSIX-Sonderdatei-/Signal-Tests) (POSIX-Signal-Test; Windows-VM-Runner, keine Hardware-Validierung) |
+| `platform-windows` | **224/224 OK, 8 übersprungen** (POSIX-Sonderdatei-/Signal-Tests; Windows-VM-Runner, keine Hardware-Validierung) |
 
 Summe v1.4.11: **556 Prüfungen**.
 
