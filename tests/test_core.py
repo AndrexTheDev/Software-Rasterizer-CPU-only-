@@ -966,6 +966,97 @@ class TestSignalAbort(TmpMixin, unittest.TestCase):
         self.assertEqual(sg.signal_exit_code(sg.SignalAbort(int(signal.SIGTERM))), 143)
 
 
+class TestRunLock(TmpMixin, unittest.TestCase):
+    """v1.4.10: zwei gleichzeitige Läufe in denselben Ausgabeordner dürfen sich nicht vermischen."""
+
+    def _dead_pid(self) -> int:
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc.wait(timeout=60)
+        return proc.pid
+
+    def test_lock_blocks_second_run_and_names_the_owner(self):
+        lock = sg.acquire_run_lock(self.tmp)
+        self.assertIsNotNone(lock)
+        self.assertTrue(lock.exists())
+        info = sg.read_run_lock(lock)
+        self.assertEqual(info["pid"], os.getpid())
+        self.assertEqual(info["out_dir"], str(self.tmp))
+        with self.assertRaises(sg.RunAlreadyActive) as ctx:
+            sg.acquire_run_lock(self.tmp)
+        msg = str(ctx.exception)
+        self.assertIn(str(os.getpid()), msg)
+        self.assertIn("--allow-parallel", msg)
+        self.assertIn(sg.LOCK_FILE_NAME, msg)
+        # Die Sperre des laufenden Laufs darf dabei nicht verschwinden.
+        self.assertTrue(lock.exists())
+
+    def test_stale_lock_of_dead_process_is_taken_over(self):
+        lock = self.tmp / sg.LOCK_FILE_NAME
+        lock.write_text(json.dumps({"pid": self._dead_pid(), "host": "alt", "started": "gestern",
+                                    "out_dir": str(self.tmp)}), encoding="utf-8")
+        got = sg.acquire_run_lock(self.tmp)
+        self.assertEqual(got, lock)
+        self.assertEqual(sg.read_run_lock(lock)["pid"], os.getpid())
+
+    def test_garbage_lock_is_taken_over_once_it_is_old(self):
+        lock = self.tmp / sg.LOCK_FILE_NAME
+        lock.write_text("kein json {", encoding="utf-8")
+        self.assertIsNone(sg.read_run_lock(lock))
+        old = time.time() - (sg.LOCK_STALE_SECONDS + 60)
+        os.utime(lock, (old, old))
+        got = sg.acquire_run_lock(self.tmp)
+        self.assertEqual(got, lock)
+        self.assertIsNotNone(sg.read_run_lock(lock))
+
+    def test_fresh_garbage_lock_blocks(self):
+        """Eine gerade erst geschriebene, leere Sperre kann mitten im Schreiben sein -> nicht übernehmen."""
+        lock = self.tmp / sg.LOCK_FILE_NAME
+        lock.write_text("", encoding="utf-8")
+        with self.assertRaises(sg.RunAlreadyActive):
+            sg.acquire_run_lock(self.tmp)
+        self.assertTrue(lock.exists())
+
+    def test_release_allows_next_run(self):
+        lock = sg.acquire_run_lock(self.tmp)
+        sg.release_run_lock(lock)
+        self.assertFalse(lock.exists())
+        sg.release_run_lock(lock)  # doppelt freigeben ist harmlos
+        self.assertIsNotNone(sg.acquire_run_lock(self.tmp))
+
+    def test_allow_parallel_skips_lock_entirely(self):
+        self.assertIsNone(sg.acquire_run_lock(self.tmp, allow_parallel=True))
+        self.assertFalse((self.tmp / sg.LOCK_FILE_NAME).exists())
+
+    def test_pid_alive(self):
+        self.assertTrue(sg._pid_alive(os.getpid()))
+        self.assertFalse(sg._pid_alive(self._dead_pid()))
+        for bad in (None, "", "abc", 0, -5):
+            self.assertFalse(sg._pid_alive(bad), bad)
+
+    def test_cli_refuses_with_exit_code_4(self):
+        out = self.tmp / "out"
+        out.mkdir()
+        (out / sg.LOCK_FILE_NAME).write_text(json.dumps({"pid": os.getpid(), "host": "h",
+                                                         "started": "jetzt", "out_dir": str(out)}),
+                                             encoding="utf-8")
+        r = subprocess.run([sys.executable, str(SCRIPT), "--project", str(self.tmp / "nix"),
+                            "--out", str(out), "--work-dir", str(self.tmp / "work")],
+                           capture_output=True, text=True, timeout=300)
+        text = r.stdout + r.stderr
+        self.assertEqual(r.returncode, sg.EXIT_ALREADY_RUNNING, text[-1500:])
+        self.assertIn("bereits ein Game-Sight-Lauf", text)
+        self.assertFalse((out / "BERICHT_FUER_AGENTEN.md").exists(), "fremder Ordner darf unberührt bleiben")
+        self.assertTrue((out / sg.LOCK_FILE_NAME).exists(), "fremde Sperre darf nicht gelöscht werden")
+
+    def test_cli_releases_lock_when_run_ends(self):
+        out = self.tmp / "out2"
+        r = subprocess.run([sys.executable, str(SCRIPT), "--project", str(self.tmp / "nix"),
+                            "--out", str(out), "--work-dir", str(self.tmp / "work2")],
+                           capture_output=True, text=True, timeout=300)
+        self.assertNotEqual(r.returncode, sg.EXIT_ALREADY_RUNNING, (r.stdout + r.stderr)[-1500:])
+        self.assertFalse((out / sg.LOCK_FILE_NAME).exists(), "Sperre muss nach dem Lauf weg sein")
+
+
 class TestAtomicWrites(TmpMixin, unittest.TestCase):
     """Berichte/Galerie werden atomar geschrieben (nie halbe Dateien im --out-Ordner)."""
 
