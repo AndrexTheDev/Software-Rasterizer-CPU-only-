@@ -172,7 +172,7 @@ python3 see_game.py --project . --engine godot
 ### Private GitHub-Repos
 
 - **Der beste Weg in Arena Agent Mode ist der ohne Token:** Verbinde GitHub über den offiziellen Connector und schalte das GitHub-Repo in der Session AN. Arena legt eine **Sandbox-Kopie deines Repos** bereit (auch private Repos!). Lass Game Sight auf diese lokale Kopie zeigen (`--project .` bzw. `--project <unterordner>`) — dann brauchst du **kein Passwort und keinen API-Token im Chat**.
-- Für eigenständige `--repo https://...`-Aufrufe außerhalb der verbundenen Arbeitskopie unterstützt Game Sight optional die Umgebungsvariable **`GITHUB_TOKEN`** (oder einen eigenen Variablennamen via `--token-env NAME`): Das Token wird nur im `git`-HTTP-Header verwendet und in Logs automatisch durch `***REDACTED***` ersetzt. Mit `--no-token` unterdrückst du jegliche Token-Verwendung.
+- Für eigenständige `--repo https://...`-Aufrufe außerhalb der verbundenen Arbeitskopie unterstützt Game Sight optional die Umgebungsvariable **`GITHUB_TOKEN`** (oder einen eigenen Variablennamen via `--token-env NAME`): Das Token wird nur im `git`-HTTP-Header verwendet und **überall** entschärft (Logs, Konsole, `BERICHT_FUER_AGENTEN.md`, `report.json`, `galerie.html`) — auch Zugangsdaten, die direkt in einer URL stehen (`https://user:token@github.com/…`). Mit `--no-token` unterdrückst du jegliche Token-Verwendung.
 - **Ehrliche Grenze unserer Live-Tests:** Für dieses Projekt hatten wir kein echtes Nutzer-GitHub-Token. Öffentliches `git clone` haben wir live gegen GitHub getestet; das Pushen auf echte Nutzer-Repos oder private Repos per Nutzer-OAuth haben wir nicht live ausgeführt (Details in `RESEARCH.md`).
 
 ---
@@ -274,7 +274,7 @@ Hilfe jederzeit kompakt abrufbar: `python3 see_game.py --help`
 | `--web-coop-coep` | COOP/COEP-Header immer senden (Standard: auto bei `.wasm`/`.pck`). |
 | `--web-boot-timeout SEK` | Maximale Zeit (Default 40 s), auf die Godot-/Web-Ladeoverlay (`#status`) abgebaut wird, bevor der erste Screenshot kommt. |
 | `--chrome PFAD` | Explizites Chromium-Binary. |
-| `--token-env NAME`, `--no-token` | Token-Quelle für private `--repo`-Klone festlegen bzw. Token-Verwendung abschalten. Das Token wird **nie** als Kommandozeilen-Argument übergeben (nur per `GIT_CONFIG_*`-Umgebung an genau diesen git-Prozess) und in Logs redigiert. |
+| `--token-env NAME`, `--no-token` | Token-Quelle für private `--repo`-Klone festlegen bzw. Token-Verwendung abschalten. Das Token wird **nie** als Kommandozeilen-Argument übergeben (nur per `GIT_CONFIG_*`-Umgebung an genau diesen git-Prozess) und in **allen** Ausgaben redigiert. |
 | `--no-home-search` | Auto-Suche ohne den zusätzlichen Blick nach `/home/user` (nur aktuelles Arbeitsverzeichnis) — schneller in großen Workspaces. |
 
 ---
@@ -300,6 +300,15 @@ Game Sight v1.2.0 brachte sechs neue Befehle; v1.3.0 ergänzt zwei weitere (--dr
 Der Standard-Ausgabeordner ist persistent (nicht im flüchtigen `/tmp`): auf Linux `/home/user/game_sight_out`,
 auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `--out` oder `GAME_SIGHT_OUT`
 übersteuerbar.
+
+## Neu in v1.4.12 — ein Token landet garantiert nicht im Bericht
+
+| Bereich | Was v1.4.12 bringt |
+|---|---|
+| **Redaktion greift überall** | `redact` reinigte bisher nur das **Logfile**. Die *zurückgegebenen* Ausgaben eines Kindprozesses gingen unverändert in Fehlermeldungen — und damit in `BERICHT_FUER_AGENTEN.md`/`report.json`. Live nachgewiesen: ein gesprächiges `git` (z. B. mit `GIT_CURL_VERBOSE=1`) schrieb `AUTHORIZATION: bearer ghp_…` in den Notfallbericht. Jetzt gilt eine zentrale Geheimnis-Registry (`register_secret`/`scrub_secrets`), die bei `log()`, `run_proc()` **und** `atomic_write_text()` entschärft. |
+| **Zugangsdaten in URLs** | `--repo https://user:token@github.com/…` wird erkannt: das Passwort wird registriert, maskiert geloggt (`bob:***@github.com`) und im Bericht nie gezeigt — plus Hinweis, stattdessen `GITHUB_TOKEN` zu nutzen (taucht nicht in `ps` auf). |
+| **Ehrlich bleibt ehrlich** | Die echte Fehlermeldung (`Authentication failed for private repo`) steht weiterhin im Bericht — nur ohne Geheimnis. |
+| **Mehr Tests** | **233 Kern-Tests** (+9), Coverage **47 %** — inkl. End-to-End mit einem **Fake-`git`**, das den Authorization-Header ausgibt: Konsole, Bericht, JSON und Clone-Log bleiben sauber. |
 
 ## Neu in v1.4.11 — ein Symlink im Projekt kann nicht mehr die Platte füllen
 
@@ -489,11 +498,11 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 224 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 40 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
+| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 233 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 40 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (fünf offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + **10 (echter Godot-HTML5-Export im Browser)** + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
 | `csharp-e2e` | Suite-Gruppe 8 (Mono-Godot + `dotnet build` auf der Kopie) |
-| `platform-matrix` | **Windows** bei jedem Push (224 Kern-Tests ohne Engine, **Sonderdatei-Tests sind POSIX-gebunden** — inkl. echtem `taskkill /T`-Timeout-Pfad) und **macOS auf Abruf** (`workflow_dispatch`, `macos-13`): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |
+| `platform-matrix` | **Windows** bei jedem Push (233 Kern-Tests ohne Engine, **Sonderdatei-/Shell-Tests sind POSIX-gebunden** — inkl. echtem `taskkill /T`-Timeout-Pfad) und **macOS auf Abruf** (`workflow_dispatch`, `macos-13`): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |
 
 Die Ergebnisse werden über `tests/ci_annotate.py` als **Check-Run-Annotation** veröffentlicht. Das ist Absicht: CI-Rohlogs und Artifacts liegen bei GitHub auf Azure-Blob-Storage, das eine Agenten-Sandbox mit Netzwerk-Allowlist (nur `github.com`/`api.github.com`) nicht erreicht. Annotationen sind dagegen per API lesbar:
 

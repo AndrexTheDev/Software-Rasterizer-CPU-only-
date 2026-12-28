@@ -60,7 +60,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.4.11"
+VERSION = "1.4.12"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 20.12.2026:
 VERIFIED_FALLBACK_TAGS = {
@@ -87,8 +87,50 @@ SEARCH_SKIP_DIRS = {
 # Grundlagen
 # ============================================================================
 
+_SECRETS: "set[str]" = set()
+SECRET_MIN_LEN = 8  # kürzere Werte sind keine Tokens und würden nur Text zerstören
+
+
+def register_secret(value: Optional[str]) -> None:
+    """Merkt sich ein Geheimnis (z. B. GitHub-Token), damit es in Ausgaben/Berichten neutralisiert wird."""
+    if not value:
+        return
+    val = str(value)
+    if len(val) < SECRET_MIN_LEN:
+        return
+    _SECRETS.add(val)
+
+
+def scrub_secrets(text: str) -> str:
+    """Ersetzt bekannte Geheimnisse durch `***` (idempotent).
+
+    Warum zentral: v1.4.11 hat gezeigt, dass `redact` in `run_proc` nur das **Logfile** reinigte —
+    die *zurückgegebenen* Ausgaben landeten unverändert in Fehlermeldungen und damit im
+    Notfallbericht (`BERICHT_FUER_AGENTEN.md`). Ein Token in einem Bericht ist ein Leak, also wird
+    ab jetzt an jeder Ausgabestelle (`log`, `atomic_write_text`, `run_proc`) entschärft.
+    """
+    if not text or not _SECRETS:
+        return text
+    out = text
+    for secret in _SECRETS:
+        out = out.replace(secret, "***")
+    return out
+
+
+_URL_CRED_RE = re.compile(r"(://[^/@:\s]+):([^@/\s]+)@")
+
+
+def mask_url_credentials(url: str) -> str:
+    """Registriert Passwörter/Tokens aus `https://user:token@host/...` und gibt die maskierte URL zurück."""
+    if not url:
+        return url
+    for m in _URL_CRED_RE.finditer(url):
+        register_secret(m.group(2))
+    return _URL_CRED_RE.sub(r"\1:***@", url)
+
+
 def log(msg: str) -> None:
-    print(f"[GameSight] {msg}", flush=True)
+    print(f"[GameSight] {scrub_secrets(str(msg))}", flush=True)
 
 
 _ACTIVE_PGIDS: "set[int]" = set()
@@ -224,6 +266,12 @@ def run_proc(
     _ACTIVE_PGIDS.discard(p.pid)
     out = out or ""
     err = err or ""
+    if redact:
+        register_secret(redact)
+    # Auch die *zurückgegebenen* Ausgaben entschärfen (nicht nur das Logfile): sie landen in
+    # Fehlermeldungen und damit im Bericht.
+    out = scrub_secrets(out)
+    err = scrub_secrets(err)
     cmd_str = " ".join(cmd)
     if redact:
         cmd_str = cmd_str.replace(redact, "***REDACTED***")
@@ -234,6 +282,7 @@ def run_proc(
     )
     if redact:
         full = full.replace(redact, "***REDACTED***")
+    full = scrub_secrets(full)  # deckt auch Geheimnisse in der Kommandozeile ab (z. B. Token in der URL)
     if log_file:
         log_file.parent.mkdir(parents=True, exist_ok=True)
         log_file.write_text(full, encoding="utf-8", errors="replace")
@@ -282,6 +331,7 @@ def atomic_write_text(path: Path, text: str) -> None:
     schreibt oder der Datenträger mitten im Schreiben voll läuft.
     """
     path = Path(path)
+    text = scrub_secrets(text)
     path.parent.mkdir(parents=True, exist_ok=True)
     # Eindeutiger Temp-Name pro Aufruf (mkstemp): mit einem pid-basierten Namen konnten zwei
     # Threads/Drittprozesse dieselbe .part-Datei benutzen und eine noch leere Datei
@@ -925,6 +975,12 @@ def prepare_source(args: argparse.Namespace, run_dir: Path, out_dir: Path,
         clone_dir.mkdir(parents=True, exist_ok=True)
         redact = None
         token = os.environ.get(args.token_env or "GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+        register_secret(token)  # damit er nirgends in Bericht/Logs auftaucht
+        # Auch Zugangsdaten in der URL selbst (https://user:token@github.com/...) neutralisieren
+        safe_url = mask_url_credentials(url)   # registriert das Passwort, die echte URL bleibt für git
+        if safe_url != url:
+            log(f"Hinweis: Die Repo-URL enthält Zugangsdaten — in Berichten/Logs erscheint nur {safe_url}. "
+                f"Besser: GITHUB_TOKEN als Umgebungsvariable nutzen (dann taucht nichts in 'ps' auf).")
         cmd = ["git", "clone", "--depth", "1"]
         if args.ref:
             cmd += ["--branch", args.ref]

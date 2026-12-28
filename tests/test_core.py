@@ -966,6 +966,134 @@ class TestSignalAbort(TmpMixin, unittest.TestCase):
         self.assertEqual(sg.signal_exit_code(sg.SignalAbort(int(signal.SIGTERM))), 143)
 
 
+class TestSecretScrubbing(TmpMixin, unittest.TestCase):
+    """v1.4.12: ein GitHub-Token darf nirgends in Logs/Berichten landen.
+
+    Vorher reinigte `redact` in `run_proc` nur das *Logfile* — die zurückgegebenen Ausgaben landeten
+    unverändert in Fehlermeldungen und damit im Notfallbericht (live nachgewiesen).
+    """
+
+    SECRET = "ghp_TESTTOKENabcdef1234567890"
+
+    def tearDown(self) -> None:
+        sg._SECRETS.discard(self.SECRET)
+        super().tearDown()
+
+    def test_run_proc_scrubs_returned_output(self):
+        code = (f"import sys; print('stdout {self.SECRET}'); "
+                f"print('stderr bearer {self.SECRET}', file=sys.stderr)")
+        rc, out, err, _to = sg.run_proc([sys.executable, "-c", code], timeout_s=60,
+                                        log_file=self.tmp / "log.txt", redact=self.SECRET)
+        self.assertEqual(rc, 0)
+        self.assertNotIn(self.SECRET, out)
+        self.assertNotIn(self.SECRET, err)
+        self.assertIn("***", out)
+        self.assertNotIn(self.SECRET, (self.tmp / "log.txt").read_text(encoding="utf-8"))
+
+    def test_run_proc_scrubs_command_line_in_log(self):
+        sg.register_secret(self.SECRET)
+        rc, _out, _err, _to = sg.run_proc([sys.executable, "-c", "pass", f"--token={self.SECRET}"],
+                                          timeout_s=60, log_file=self.tmp / "log2.txt")
+        log = (self.tmp / "log2.txt").read_text(encoding="utf-8")
+        self.assertNotIn(self.SECRET, log)
+        self.assertIn("--token=***", log)
+
+    def test_register_and_scrub_rules(self):
+        sg.register_secret(None)
+        sg.register_secret("")
+        sg.register_secret("kurz")          # zu kurz -> ignoriert, sonst würde Text zerstört
+        self.assertNotIn("kurz", sg._SECRETS)
+        sg.register_secret(self.SECRET)
+        self.assertIn(self.SECRET, sg._SECRETS)
+        self.assertEqual(sg.scrub_secrets(f"a {self.SECRET} b"), "a *** b")
+        self.assertEqual(sg.scrub_secrets(sg.scrub_secrets(f"a {self.SECRET} b")), "a *** b")
+        self.assertEqual(sg.scrub_secrets(""), "")
+
+    def test_atomic_write_text_scrubs_file_content(self):
+        sg.register_secret(self.SECRET)
+        target = self.tmp / "bericht.md"
+        sg.atomic_write_text(target, f"Fehler: Token {self.SECRET} war ungültig")
+        text = target.read_text(encoding="utf-8")
+        self.assertNotIn(self.SECRET, text)
+        self.assertIn("***", text)
+
+    def test_log_scrubs_console_output(self):
+        sg.register_secret(self.SECRET)
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            sg.log(f"klonen mit {self.SECRET}")
+        self.assertNotIn(self.SECRET, buf.getvalue())
+        self.assertIn("***", buf.getvalue())
+
+    def test_url_credentials_are_masked_and_registered(self):
+        url = "https://bob:" + self.SECRET + "@github.com/a/b.git"
+        masked = sg.mask_url_credentials(url)
+        self.assertIn("bob:***@github.com", masked)
+        self.assertIn(self.SECRET, sg._SECRETS)
+        self.assertNotIn(self.SECRET, sg.scrub_secrets(url))
+        # URL ohne Zugangsdaten bleibt unverändert
+        self.assertEqual(sg.mask_url_credentials("https://github.com/a/b.git"), "https://github.com/a/b.git")
+
+    def test_reports_never_contain_the_token(self):
+        """Der echte Leak-Pfad: Token in einer Fehlermeldung -> Bericht/JSON."""
+        sg.register_secret(self.SECRET)
+        out = self.tmp / "out"
+        args = sg.build_arg_parser().parse_args([])
+        err = {"kind": "SCRIPT ERROR", "message": f"auth failed for {self.SECRET}", "location": "res://a.gd:1",
+               "count": 1, "segments": []}
+        res = {"engine": "godot", "records": [], "work_base": str(self.tmp),
+               "project_meta": {"name": "Spiel"},
+               "runs": [{"tag": "start", "log_analysis": {"errors": [err], "missing_resources": []}}]}
+        sg.write_reports(out, args, {"source_type": "repo", "repo_url": "https://github.com/a/b"}, res, 3.0)
+        self.assertNotIn(self.SECRET, (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8"))
+        self.assertNotIn(self.SECRET, (out / "report.json").read_text(encoding="utf-8"))
+        self.assertNotIn(self.SECRET, (out / "galerie.html").read_text(encoding="utf-8"))
+
+    def test_cli_with_fake_git_never_writes_the_token(self):
+        """End-to-End: ein (absichtlich gesprächiges) git gibt den Authorization-Header aus.
+
+        Vor v1.4.12 landete der Token damit im Notfallbericht — jetzt überall `***`.
+        """
+        if os.name == "nt":
+            self.skipTest("Fake-git-Shellskript ist POSIX")
+        bindir = self.tmp / "fakebin"
+        bindir.mkdir()
+        fake_git = bindir / "git"
+        fake_git.write_text(
+            "#!/bin/sh\n"
+            'echo "fatal: Authentication failed for private repo" >&2\n'
+            'echo "verbose header: $GIT_CONFIG_VALUE_0" >&2\n'
+            "exit 128\n",
+            encoding="utf-8",
+        )
+        fake_git.chmod(0o755)
+        out = self.tmp / "out"
+        env = os.environ.copy()
+        env["PATH"] = f"{bindir}{os.pathsep}{env.get('PATH', '')}"
+        env["GITHUB_TOKEN"] = self.SECRET
+        r = subprocess.run([sys.executable, str(SCRIPT), "--repo", "someone/private-repo",
+                            "--out", str(out), "--work-dir", str(self.tmp / "work")],
+                           capture_output=True, text=True, timeout=300, env=env)
+        self.assertEqual(r.returncode, 2, (r.stdout + r.stderr)[-1500:])
+        console = r.stdout + r.stderr
+        self.assertNotIn(self.SECRET, console)
+        self.assertIn("Authentication failed", console, "der echte Fehler muss sichtbar bleiben")
+        for rel in ("BERICHT_FUER_AGENTEN.md", "report.json", "logs/git_clone.log"):
+            f = out / rel
+            self.assertTrue(f.is_file(), rel)
+            self.assertNotIn(self.SECRET, f.read_text(encoding="utf-8"), rel)
+        self.assertIn("bearer ***", (out / "logs" / "git_clone.log").read_text(encoding="utf-8"))
+
+    def test_emergency_report_path_is_scrubbed(self):
+        """Der Notfallbericht wird über atomic_write_text geschrieben — auch dort kein Token."""
+        sg.register_secret(self.SECRET)
+        target = self.tmp / "notfall" / "BERICHT_FUER_AGENTEN.md"
+        sg.atomic_write_text(target, f"# Abbruch\n\nfatal_error: git clone failed with {self.SECRET}\n")
+        self.assertNotIn(self.SECRET, target.read_text(encoding="utf-8"))
+
+
 class TestCopyRobustness(TmpMixin, unittest.TestCase):
     """v1.4.11: Sonderdateien/kaputte Symlinks/Unlesbares dürfen die isolierte Kopie nicht sprengen.
 
