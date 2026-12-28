@@ -272,13 +272,13 @@ Hinweis zur Reproduzierbarkeit: Die macOS-Läufe hingen mehrfach >15 Minuten in 
 von GitHub **abgebrochen** (`cancelled`) — das ist Infrastruktur, kein Testfehler; der Windows-Leg läuft in ~30 s.
 Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workflow run ci.yml`), Windows bei jedem Push.
 
-**CI-Nachweis v1.4.16** (Lauf `TBD_RUN`, alle Jobs grün; `platform-macos` weiterhin nur auf Abruf):
+**CI-Nachweis v1.4.16** (Lauf `52400250853`, alle Jobs grün; `platform-macos` weiterhin nur auf Abruf):
 
 | Job | Ergebnis |
 |---|---|
 | `lint-and-core` | **256** Kern-Tests OK, Coverage **48 %** (Schwelle 40 % greift), Suite 1+1b **14/14**, Disk-voll-Test **16/16** |
 | `godot-e2e` | Suite **39/39** (5 offizielle Demos), Härtetests **13/13** |
-| `godot-compat` | **12/12 Tag-Prüfungen OK** (Tabelle deckt sich mit den echten Release-Tags) + **1/1 echter Lauf mit Godot 4.3-stable** (Exit-Code 0, Screenshot vorhanden) |
+| `godot-compat` | **12/12 Tag-Prüfungen OK** (81 Tags gelesen, Tabelle deckt sich) + **1/1 echter Lauf mit Godot 4.3-stable** — Engine meldet `4.3.stable.official.77dcf97d8`, Import rc=0, Exit-Code 0, **7 Screenshots** (2 direkt + 5 Szenen-Stichprobe) |
 | `web-e2e` | Suite **14/14** (echter Godot-HTML5-Export), Härtetests **6/6** |
 | `csharp-e2e` | Suite **6/6** |
 | `platform-windows` | **256/256 OK, 9 übersprungen** (POSIX-Sonderdatei-/Signal-Tests) |
