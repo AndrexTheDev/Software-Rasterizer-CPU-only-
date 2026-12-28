@@ -104,7 +104,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -o pipefail
-          for demo in 2d/dodge_the_creeps gui/control_gallery 3d/squash_the_creeps; do
+          for demo in 2d/dodge_the_creeps gui/control_gallery 3d/squash_the_creeps \
+                      gui/rich_text_bbcode 2d/custom_drawing; do
             python tests/fetch_godot_demo.py --demo "$demo" --dest "/var/tmp/godot_demos/${demo##*/}" 2>&1 | tee -a "$CI_LOG" || true
           done
       - name: Suite-Gruppen Godot (2,3,4,6,7,9) + offizielle Demos (12)
