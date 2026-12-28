@@ -3,6 +3,37 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.7] — 2026-12-28
+
+### Behoben
+- **`UnicodeDecodeError` bei nicht-UTF-8-Ausgaben**: `run_proc` liest Kindprozess-Ausgaben jetzt mit
+  `encoding="utf-8", errors="replace"`. Vorher riss ein einziges ungültiges Byte (kaputtes natives
+  Werkzeug, fremde Codepage, Binärmüll im Log) den kompletten Lauf ab — gefunden von einem Fuzz-Test.
+- **`make_contact_sheets` scheiterte ohne vorhandenen Zielordner**: das Speichern des Blattes warf
+  `FileNotFoundError`, der Fehler wurde als „Pillow fehlgeschlagen" verschluckt und der Bericht behauptete
+  anschließend, es gäbe kein Kontaktblatt. Der Ordner wird jetzt selbst angelegt.
+
+### Behoben
+- **Abgebrochene Läufe hinterließen die komplette Projektkopie**: `prune_stale_run_dirs` entfernte bisher nur
+  **leere** `run_*`-Ordner. Nach SIGKILL/Timeout blieb die isolierte Kopie (bis hunderte MB) dauerhaft liegen —
+  bei wiederholten Läufen ein echter Plattenfresser. Jetzt zweistufig: leer ab **24 h**, mit Inhalt ab **72 h**,
+  Fremdordner (`godot_cache`, `isolated_home`, …) werden nie angefasst (`min_age_hours_full` konfigurierbar).
+  Aufgeräumt wird nur beim Start eines neuen Laufs, nie mitten in einem.
+
+### Hinzugefügt
+- **34 neue Kern-Tests** (153 → 187) in sechs Bereichen: Prozess-Robustheit (kaputtes UTF-8/UTF-16 im Log,
+  Umlaute), CLI-Entschärfung (`--frames`, `--resolution`, `--web-size`, Timeouts), Chromium-Erkennung
+  (explizit/Env/nicht ausführbar), `download_file` (echte `file://`-URLs inkl. urllib-Fallback ohne curl),
+  Rekonstruktion von Ergebnissen aus abgebrochenen Läufen (`collect_records_from_run`), Bildanalyse und
+  Kontaktblätter (Pillow, in CI aktiv).
+- **Fuzz-Rauchtest** (`TestFuzzSmoke`, fester Seed 20261228): Logparser, Frame-Parser, `sanitize_args`,
+  Text-Entschärfung und ZIP-Extraktor bekommen 500+ zufällige/kaputte Eingaben — kein Absturz, Invarianten
+  bleiben. Genau dieser Test hat den Encoding-Fehler gefunden.
+- **5 weitere Tests für die Aufräum-Stufen** (187 → 192): leer/30 h weg, voll/48 h bleibt, voll/80 h weg,
+  frische und fremde Ordner unangetastet, Schwellen konfigurierbar.
+- **Coverage-Schwelle in der CI**: `coverage report --fail-under=40` — Rückschritte unter 40 % (aktuell **44 %**)
+  machen den Lint-Job rot.
+
 ## [1.4.6] — 2026-12-28
 
 ### Hinzugefügt

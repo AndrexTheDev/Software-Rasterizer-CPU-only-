@@ -59,7 +59,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.4.6"
+VERSION = "1.4.7"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 20.12.2026:
 VERIFIED_FALLBACK_TAGS = {
@@ -151,6 +151,12 @@ def run_proc(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        # Godot/Chromium/dotnet schreiben UTF-8 — aber ein natives Werkzeug kann auch mal
+        # ungültige Bytes oder (auf Windows) eine andere Codepage ausgeben. Mit 'replace'
+        # bleibt das ein lesbarer Log statt eines UnicodeDecodeError, der den ganzen Lauf
+        # abräumt (v1.4.7, gefunden von einem Fuzz-Test).
+        encoding="utf-8",
+        errors="replace",
         **_group_popen_kwargs(),
     )
     _ACTIVE_PGIDS.add(p.pid)
@@ -191,20 +197,33 @@ def run_proc(
     return p.returncode, out, err, timed_out
 
 
-def prune_stale_run_dirs(work_base: Path, min_age_hours: float = 24.0) -> List[str]:
-    """Entfernt leere run_*-Ordner, die ältere Läufe nach harten Abbrüchen hinterlassen haben."""
+def prune_stale_run_dirs(work_base: Path, min_age_hours: float = 24.0,
+                         min_age_hours_full: float = 72.0) -> List[str]:
+    """Räumt Rest-Ordner abgebrochener Läufe auf.
+
+    Zwei Stufen, damit weder Platz noch fremder Inhalt unnötig verloren geht:
+    - **leere** `run_*`-Ordner ab `min_age_hours` (24 h, wie bisher),
+    - **volle** `run_*`-Ordner (isolierte Projektkopie nach SIGKILL/Abbruch) ab `min_age_hours_full` (72 h).
+      Ohne die zweite Stufe blieb eine komplette Projektkopie für immer liegen — bei wiederholten Läufen
+      ein echter Plattenfresser (siehe Disk-voll-Test).
+    Andere Ordner (`godot_cache`, `isolated_home`, …) werden nie angefasst.
+    """
     removed: List[str] = []
-    cutoff = time.time() - min_age_hours * 3600
+    now = time.time()
     try:
         for child in work_base.iterdir():
             if not child.is_dir() or not child.name.startswith("run_"):
                 continue
             try:
-                if child.stat().st_mtime > cutoff:
-                    continue
-                if not any(child.iterdir()):
+                age_h = (now - child.stat().st_mtime) / 3600.0
+                is_empty = not any(child.iterdir())
+                if is_empty and age_h >= min_age_hours:
                     child.rmdir()
                     removed.append(child.name)
+                elif not is_empty and age_h >= min_age_hours_full:
+                    shutil.rmtree(child, ignore_errors=True)
+                    if not child.exists():
+                        removed.append(child.name)
             except OSError:
                 continue
     except OSError:
@@ -2177,6 +2196,14 @@ def make_contact_sheets(
     legend: Dict[int, Dict[str, Any]] = {}
     for idx, it in enumerate(items, start=1):
         legend[idx] = it
+
+    # Selbst anlegen: vorher scheiterte das Speichern des Blattes mit FileNotFoundError, wenn der
+    # Zielordner (noch) nicht existierte — der Fehler wurde als "Pillow fehlgeschlagen" verschluckt
+    # und der Bericht behauptete, es gäbe kein Kontaktblatt (v1.4.7).
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        log(f"Zielordner für Kontaktblätter nicht anlegbar ({e}) -> versuche es trotzdem.")
 
     sheet_paths: List[Path] = []
     try:
@@ -4442,7 +4469,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         (out_dir / "logs").mkdir(parents=True, exist_ok=True)
     work_base = safe_work_root(args.work_dir)
     for stale in prune_stale_run_dirs(work_base):
-        log(f"Aufgeräumt: leerer Rest-Ordner {stale} aus einem früheren, hart abgebrochenen Lauf.")
+        log(f"Aufgeräumt: Rest-Ordner {stale} aus einem früheren, hart abgebrochenen Lauf "
+            f"(leer ab 24 h, mit Inhalt ab 72 h — Kopien alter Läufe werden nicht ewig aufbewahrt).")
     run_dir = work_base / f"run_{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
     run_dir.mkdir(parents=True, exist_ok=True)
 

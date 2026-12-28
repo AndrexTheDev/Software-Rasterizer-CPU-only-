@@ -54,10 +54,11 @@ jobs:
           set -o pipefail
           python -m pip install --quiet coverage
           python -m coverage run --source=see_game -m unittest discover -s tests -p "test_core.py" -v 2>&1 | tee -a "$CI_LOG"
-      - name: Coverage der Engine-freien Tests (nur Bericht, keine Schwelle)
+      - name: Coverage der Engine-freien Tests (Schwelle 40 % — verhindert Rückschritte)
         if: always()
         run: |
-          python -m coverage report --omit="tests/*" 2>&1 | tee -a "$CI_LOG" | tail -n 45
+          set -o pipefail
+          python -m coverage report --omit="tests/*" --fail-under=40 2>&1 | tee -a "$CI_LOG" | tail -n 45
       - name: Suite-Gruppen 1 + 1b (Unit + CLI-Vertrag)
         run: |
           set -o pipefail

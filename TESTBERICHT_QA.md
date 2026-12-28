@@ -19,10 +19,10 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 |---|---|---|
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
-| Grüne Prüfungen in CI | – | ✅ **575 Prüfungen** (v1.4.6) — Linux-Jobs (Lint 178 inkl. Disk-voll-Test, Godot 52 mit 5 offiziellen Demos, Web 20 inkl. echtem HTML5-Export, C# 6) + **Plattform-Matrix** (Windows 153/153 ohne Skips; macOS-Leg auf Abruf, zuletzt 135/135 mit dem v1.4.5-Stand) |
+| Grüne Prüfungen in CI | – | ✅ **482 Prüfungen** (v1.4.7) — Lint 217 (192 Kern-Tests, Coverage **44 %** mit Schwelle 40 %, Suite 14, Disk-voll 11), Godot 52 (5 offizielle Demos + Härtetests), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 192/192 ohne Skips** |
 | Echte Defekte gefunden | – | **13 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
-| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **153** (v1.4.6) |
+| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **192** (v1.4.7) |
 
 ---
 
@@ -270,6 +270,31 @@ Summe v1.4.5: **493 Prüfungen** (223 Linux-Jobs + 270 Plattform-Matrix) — plu
 Hinweis zur Reproduzierbarkeit: Die macOS-Läufe hingen mehrfach >15 Minuten in der Runner-Warteschlange und wurden
 von GitHub **abgebrochen** (`cancelled`) — das ist Infrastruktur, kein Testfehler; der Windows-Leg läuft in ~30 s.
 Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workflow run ci.yml`), Windows bei jedem Push.
+
+**CI-Nachweis v1.4.7** (Lauf `52309988175`, alle Jobs grün; `platform-macos` weiterhin nur auf Abruf):
+
+| Job | Ergebnis |
+|---|---|
+| `lint-and-core` | **192** Kern-Tests OK, Coverage **44 %** (Schwelle 40 % greift), Suite 1+1b **14/14**, Disk-voll-Test **11/11** |
+| `godot-e2e` | Suite **39/39** (5 offizielle Demos), Härtetests **13/13** |
+| `web-e2e` | Suite **14/14** (echter Godot-HTML5-Export), Härtetests **6/6** |
+| `csharp-e2e` | Suite **6/6** |
+| `platform-windows` | **192/192 OK, 0 übersprungen** (Windows-VM-Runner, keine Hardware-Validierung) |
+
+Summe v1.4.7: **482 Prüfungen**.
+
+**Drei echte Befunde aus den neuen Fuzz-/Randfall-Tests (behoben):**
+
+| Befund | Wirkung | Behebung |
+|---|---|---|
+| `run_proc` warf `UnicodeDecodeError` bei nicht-UTF-8-Ausgaben | ein einziges ungültiges Byte (fremde Codepage, kaputtes Werkzeug, Binärmüll) riss den **kompletten Lauf** ab | `encoding="utf-8", errors="replace"` — Log bleibt lesbar, Ersatzzeichen statt Absturz |
+| `make_contact_sheets` scheiterte ohne vorhandenen Zielordner | Speichern warf `FileNotFoundError`, wurde als „Pillow fehlgeschlagen" verschluckt und der Bericht behauptete „kein Kontaktblatt" | Ordner wird in der Funktion selbst angelegt |
+| `prune_stale_run_dirs` ließ die Projektkopie abgebrochener Läufe für immer liegen | nach SIGKILL/Timeout blieb die isolierte Kopie (bis hunderte MB) dauerhaft im Arbeitsordner — genau der Plattenfresser-Fall aus dem Disk-voll-Test | zweistufig: leer ab 24 h, mit Inhalt ab 72 h; Fremdordner unangetastet, Schwellen konfigurierbar |
+
+**Hardware-/Plattformtests — bewusst beim Nutzer:** Godot-/Web-Rendering und C#-Build auf einer echten
+Windows-/macOS-Maschine prüft der Nutzer am Ende selbst. Die Windows-CI-Leg ist ausdrücklich **keine**
+Hardware-Validierung, sondern eine Portabilitätsprüfung der engine-freien Logik auf einem Windows-VM-Runner;
+der macOS-Leg läuft nur auf Abruf (Runner-Pool chronisch ausgelastet).
 
 **CI-Nachweis v1.4.6** (Lauf `52292587683`):
 

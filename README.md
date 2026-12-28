@@ -301,6 +301,17 @@ Der Standard-Ausgabeordner ist persistent (nicht im flüchtigen `/tmp`): auf Lin
 auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `--out` oder `GAME_SIGHT_OUT`
 übersteuerbar.
 
+## Neu in v1.4.7 — Robustheit gegen kaputte Ausgaben und mehr Testtiefe
+
+| Bereich | Was v1.4.7 bringt |
+|---|---|
+| **Kein Absturz mehr an kaputten Logs** | Kindprozess-Ausgaben werden mit `errors="replace"` gelesen. Vorher riss **ein einziges ungültiges Byte** (kaputtes Werkzeug, fremde Codepage, Binärmüll) den ganzen Lauf ab — gefunden von einem Fuzz-Test, behoben und mit Tests festgenagelt (UTF-8-Müll, UTF-16, Umlaute). |
+| **Kontaktblätter ohne vorhandenen Zielordner** | `make_contact_sheets` legte den Ausgabeordner nicht selbst an: das Speichern scheiterte, der Fehler wurde als „Pillow fehlgeschlagen" verschluckt und der Bericht behauptete „kein Kontaktblatt". Jetzt legt die Funktion den Ordner an. |
+| **Fuzz-Rauchtest** | Fester Seed, 500+ zufällige Eingaben gegen Logparser, Frame-Parser, CLI-Entschärfung, Text-Entschärfung und ZIP-Extraktor: kein Absturz, Invarianten halten. |
+| **Mehr Tests, mehr Abdeckung** | **192 Kern-Tests** (vorher 153), Coverage **39 % → 44 %**. Neu geprüft: Chromium-Erkennung, `download_file` mit echten `file://`-URLs, Rekonstruktion abgebrochener Läufe, Bildanalyse und Kontaktblätter (Pillow). |
+| **Keine Plattenfresser durch Abbrüche** | Nach einem harten Abbruch (SIGKILL/Timeout) blieb die komplette isolierte Projektkopie in `run_*` **für immer** liegen. `prune_stale_run_dirs` räumt jetzt zweistufig auf: leere Rest-Ordner ab **24 h**, volle (Kopie) ab **72 h**, Fremdordner (`godot_cache`, `isolated_home`, …) nie. Das ist genau der Fall, den der Disk-voll-Test als Risiko zeigt. |
+| **Coverage-Schwelle** | Die CI bricht jetzt unter **40 %** Coverage ab (`coverage report --fail-under=40`) — Rückschritte fallen sofort auf. |
+
 ## Neu in v1.4.6 — volle Festplatte, fremde Projektnamen und mehr Testtiefe
 
 | Bereich | Was v1.4.6 bringt |
@@ -441,11 +452,11 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 153 `unittest`-Kern-Tests (mit Coverage-Bericht), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
+| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 192 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 40 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (fünf offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + **10 (echter Godot-HTML5-Export im Browser)** + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
 | `csharp-e2e` | Suite-Gruppe 8 (Mono-Godot + `dotnet build` auf der Kopie) |
-| `platform-matrix` | **Windows** bei jedem Push (153 Kern-Tests ohne Engine, **0 übersprungen** — inkl. echtem `taskkill /T`-Timeout-Pfad) und **macOS auf Abruf** (`workflow_dispatch`, `macos-13`): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |
+| `platform-matrix` | **Windows** bei jedem Push (192 Kern-Tests ohne Engine, **0 übersprungen** — inkl. echtem `taskkill /T`-Timeout-Pfad) und **macOS auf Abruf** (`workflow_dispatch`, `macos-13`): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |
 
 Die Ergebnisse werden über `tests/ci_annotate.py` als **Check-Run-Annotation** veröffentlicht. Das ist Absicht: CI-Rohlogs und Artifacts liegen bei GitHub auf Azure-Blob-Storage, das eine Agenten-Sandbox mit Netzwerk-Allowlist (nur `github.com`/`api.github.com`) nicht erreicht. Annotationen sind dagegen per API lesbar:
 
