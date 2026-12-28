@@ -181,22 +181,14 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  platform-matrix:
-    # Ehrliche Antwort auf die bisher offene Frage "läuft das auch außerhalb von Linux?":
-    # dieselbe Engine-freie Kern-Suite auf macOS und Windows. Engine-E2E bleibt Linux
+  platform-windows:
+    # Ehrliche Antwort auf die offene Frage "läuft das auch außerhalb von Linux?":
+    # dieselbe engine-freie Kern-Suite auf Windows bzw. macOS. Engine-E2E bleibt Linux
     # (Xvfb + Mesa llvmpipe gibt es dort nicht); POSIX-spezifische Tests (bash, Symlinks)
     # werden auf Windows mit Begründung übersprungen statt rot zu werden.
-    name: "Plattform-Matrix: ${{ matrix.os }} (Kern-Suite ohne Engine)"
-    runs-on: ${{ matrix.os }}
+    name: "Plattform-Matrix: Windows (Kern-Suite ohne Engine)"
+    runs-on: windows-latest
     timeout-minutes: 30
-    # macOS nur auf Abruf ("Run workflow"): der macOS-Runner-Pool ist knapp, Pushes hingen
-    # dort >25 Minuten in der Warteschlange (GitHub bricht Wartende nach ~15 min ab) und
-    # blockierten damit den Gesamtstatus. Windows läuft bei jedem Push mit.
-    if: matrix.os == 'windows-latest' || github.event_name == 'workflow_dispatch'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
     defaults:
       run:
         shell: bash
@@ -224,7 +216,56 @@ jobs:
           set -o pipefail
           python see_game.py --check 2>&1 | tee -a "$CI_LOG"
           python see_game.py --check --json-check 2>&1 | tee -a "$CI_LOG" | tail -n 5
-      - name: "Kern-Suite (unittest) auf ${{ matrix.os }}"
+      - name: "Kern-Suite (unittest) auf windows-latest"
+        run: |
+          set -o pipefail
+          python -m unittest discover -s tests -p "test_core.py" -v 2>&1 | tee -a "$CI_LOG"
+      - name: "Suite-Gruppe 1 + 1b (nur POSIX: bash-gebunden)"
+        if: runner.os != 'Windows'
+        run: |
+          set -o pipefail
+          python tests/run_tests.py --groups core --skip-external 2>&1 | tee -a "$CI_LOG"
+      - name: Ergebnis in Annotation + Step-Summary
+        if: always()
+        run: python tests/ci_annotate.py
+
+  platform-macos:
+    # Nur auf Abruf ('Run workflow'): der macOS-Runner-Pool ist knapp — Pushes hingen dort
+    # >25 Minuten in der Warteschlange (GitHub bricht Wartende nach ~15 min ab) und blockierten
+    # damit den Gesamtstatus. Ein Job-level 'if' kann nicht auf matrix.os zugreifen (das ist
+    # ein Workflow-Fehler), deshalb bewusst zwei getrennte Jobs.
+    name: "Plattform-Matrix: macOS (Kern-Suite ohne Engine, nur auf Abruf)"
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      CI_LOG: ci-platform.log
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Abhängigkeiten
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ruff pillow
+      - name: "Plattform-Info (zur Einordnung der Ergebnisse)"
+        run: |
+          python -c "import platform, sys; print('OS:', platform.platform()); print('Python:', sys.version)"
+      - name: Syntax/Compile
+        run: python -m compileall -q see_game.py tests
+      - name: "Ruff (gleiche Konfiguration wie auf Linux)"
+        run: ruff check .
+      - name: "Health-Check (muss auf jeder Plattform durchlaufen)"
+        run: |
+          set -o pipefail
+          python see_game.py --check 2>&1 | tee -a "$CI_LOG"
+          python see_game.py --check --json-check 2>&1 | tee -a "$CI_LOG" | tail -n 5
+      - name: "Kern-Suite (unittest) auf macos-latest"
         run: |
           set -o pipefail
           python -m unittest discover -s tests -p "test_core.py" -v 2>&1 | tee -a "$CI_LOG"
