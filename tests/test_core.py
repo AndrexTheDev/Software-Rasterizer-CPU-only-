@@ -1592,8 +1592,11 @@ class TestRunProcRobustness(TmpMixin, unittest.TestCase):
         self.assertIn("Windows", out.replace("\x00", ""))  # Buchstaben bleiben erkennbar
 
     def test_umlauts_survive_roundtrip(self):
-        rc, out, err, _ = sg.run_proc([sys.executable, "-c", "print('Grüße — ✓')"], timeout_s=20)
-        self.assertEqual(rc, 0)
+        # Kindprozess schreibt bewusst UTF-8-Bytes: unter Windows würde ein normales print()
+        # in der Codepage der Konsole (cp1252) scheitern — das wäre ein Fehler des Tests, nicht des Tools.
+        code = "import sys; sys.stdout.buffer.write('Grüße — ✓'.encode('utf-8'))"
+        rc, out, err, _ = sg.run_proc([sys.executable, "-c", code], timeout_s=20)
+        self.assertEqual(rc, 0, err[-200:])
         self.assertIn("Grüße", out)
         self.assertIn("✓", out)
 
@@ -1671,7 +1674,12 @@ class TestChromiumDiscovery(TmpMixin, unittest.TestCase):
         p.chmod(0o644)
         with mock.patch.dict(os.environ, {"CHROME_PATH": str(p), "CHROMIUM_PATH": ""}), \
                 mock.patch("glob.glob", return_value=[]), mock.patch("shutil.which", return_value=None):
-            self.assertEqual(sg.find_chromium_binary(None), "")
+            found = sg.find_chromium_binary(None)
+        if os.name == "nt":
+            # Windows kennt kein Ausführbar-Bit: os.access(X_OK) ist bei jeder vorhandenen Datei True.
+            self.assertEqual(found, str(p.resolve()))
+        else:
+            self.assertEqual(found, "")
 
     def test_missing_everything_returns_empty(self):
         with mock.patch.dict(os.environ, {"CHROME_PATH": "", "CHROMIUM_PATH": ""}), \
