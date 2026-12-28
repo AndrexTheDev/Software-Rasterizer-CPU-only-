@@ -271,7 +271,7 @@ Hinweis zur Reproduzierbarkeit: Die macOS-Läufe hingen mehrfach >15 Minuten in 
 von GitHub **abgebrochen** (`cancelled`) — das ist Infrastruktur, kein Testfehler; der Windows-Leg läuft in ~30 s.
 Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workflow run ci.yml`), Windows bei jedem Push.
 
-**CI-Nachweis v1.4.7** (Lauf `52309055025`, alle Jobs grün):
+**CI-Nachweis v1.4.7** (Lauf `52309988175`, alle Jobs grün; `platform-macos` weiterhin nur auf Abruf):
 
 | Job | Ergebnis |
 |---|---|
@@ -279,16 +279,17 @@ Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workf
 | `godot-e2e` | Suite **39/39** (5 offizielle Demos), Härtetests **13/13** |
 | `web-e2e` | Suite **14/14** (echter Godot-HTML5-Export), Härtetests **6/6** |
 | `csharp-e2e` | Suite **6/6** |
-| `platform-windows` | **192/192 OK, 0 übersprungen** |
+| `platform-windows` | **192/192 OK, 0 übersprungen** (Windows-VM-Runner, keine Hardware-Validierung) |
 
 Summe v1.4.7: **482 Prüfungen**.
 
-**Zwei echte Befunde aus den neuen Fuzz-/Randfall-Tests (behoben):**
+**Drei echte Befunde aus den neuen Fuzz-/Randfall-Tests (behoben):**
 
 | Befund | Wirkung | Behebung |
 |---|---|---|
 | `run_proc` warf `UnicodeDecodeError` bei nicht-UTF-8-Ausgaben | ein einziges ungültiges Byte (fremde Codepage, kaputtes Werkzeug, Binärmüll) riss den **kompletten Lauf** ab | `encoding="utf-8", errors="replace"` — Log bleibt lesbar, Ersatzzeichen statt Absturz |
 | `make_contact_sheets` scheiterte ohne vorhandenen Zielordner | Speichern warf `FileNotFoundError`, wurde als „Pillow fehlgeschlagen" verschluckt und der Bericht behauptete „kein Kontaktblatt" | Ordner wird in der Funktion selbst angelegt |
+| `prune_stale_run_dirs` ließ die Projektkopie abgebrochener Läufe für immer liegen | nach SIGKILL/Timeout blieb die isolierte Kopie (bis hunderte MB) dauerhaft im Arbeitsordner — genau der Plattenfresser-Fall aus dem Disk-voll-Test | zweistufig: leer ab 24 h, mit Inhalt ab 72 h; Fremdordner unangetastet, Schwellen konfigurierbar |
 
 **Hardware-/Plattformtests — bewusst beim Nutzer:** Godot-/Web-Rendering und C#-Build auf einer echten
 Windows-/macOS-Maschine prüft der Nutzer am Ende selbst. Die Windows-CI-Leg ist ausdrücklich **keine**
