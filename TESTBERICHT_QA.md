@@ -19,10 +19,10 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 |---|---|---|
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
-| Grüne Prüfungen in CI | – | ✅ **586 Prüfungen** (v1.4.13) — Lint 269 (239 Kern-Tests, Coverage **48 %** mit Schwelle 40 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 239/239 (9 POSIX-Skips)** |
+| Grüne Prüfungen in CI | – | ✅ **604 Prüfungen** (v1.4.14) — Lint 278 (248 Kern-Tests, Coverage **48 %** mit Schwelle 40 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 248/248 (9 POSIX-Skips)** |
 | Echte Defekte gefunden | – | **13 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
-| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **239** (v1.4.13) |
+| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **248** (v1.4.14) |
 
 ---
 
@@ -271,17 +271,17 @@ Hinweis zur Reproduzierbarkeit: Die macOS-Läufe hingen mehrfach >15 Minuten in 
 von GitHub **abgebrochen** (`cancelled`) — das ist Infrastruktur, kein Testfehler; der Windows-Leg läuft in ~30 s.
 Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workflow run ci.yml`), Windows bei jedem Push.
 
-**CI-Nachweis v1.4.13** (Lauf `52378681736`, alle Jobs grün; `platform-macos` weiterhin nur auf Abruf):
+**CI-Nachweis v1.4.14** (Lauf `52392425789`, alle Jobs grün; `platform-macos` weiterhin nur auf Abruf):
 
 | Job | Ergebnis |
 |---|---|
-| `lint-and-core` | **239** Kern-Tests OK, Coverage **48 %** (Schwelle 40 % greift), Suite 1+1b **14/14**, Disk-voll-Test **16/16** (ZIP-Ablehnung auf echtem `tmpfs`) |
+| `lint-and-core` | **248** Kern-Tests OK, Coverage **48 %** (Schwelle 40 % greift), Suite 1+1b **14/14**, Disk-voll-Test **16/16** (ZIP-Ablehnung auf echtem `tmpfs`) |
 | `godot-e2e` | Suite **39/39** (5 offizielle Demos), Härtetests **13/13** |
 | `web-e2e` | Suite **14/14** (echter Godot-HTML5-Export), Härtetests **6/6** |
 | `csharp-e2e` | Suite **6/6** |
-| `platform-windows` | **239/239 OK, 9 übersprungen** (POSIX-Sonderdatei-/Signal-Tests; Windows-VM-Runner, keine Hardware-Validierung) |
+| `platform-windows` | **248/248 OK, 9 übersprungen** (POSIX-Sonderdatei-/Signal-Tests; Windows-VM-Runner, keine Hardware-Validierung) |
 
-Summe v1.4.13: **586 Prüfungen**.
+Summe v1.4.14: **604 Prüfungen**.
 
 **Neun echte Befunde aus den neuen Fuzz-/Randfall-Tests (behoben):**
 

@@ -3,6 +3,21 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.14] — 2026-12-28
+
+### Hinzugefügt
+- **Der lokale Webserver ist jetzt getestet** (vorher: 0 Tests für die gesamte Handler-Klasse). Neue Tests
+  starten einen echten `ThreadingHTTPServer` auf `127.0.0.1:0` und prüfen:
+  MIME-Typen der Godot-Web-Assets (`.wasm` → `application/wasm` — mit falschem Typ bricht der Streaming-Start
+  von Godot 4!), `.pck`, `.js`, `.json`, `.glb`; `Cache-Control: no-store`; **COOP/COEP nur bei Bedarf**;
+  404 wird mit Pfad erfasst und ist JSON-serialisierbar; Query-Strings (`?cachebuster=`) funktionieren;
+  **Pfad-Traversal** (`/../`, URL-kodiert, verschachtelt) liest nichts außerhalb des ausgelieferten Ordners.
+- **Spam-Schutz für Fehlerlisten**: ein Spiel, das hunderte fehlende Dateien anfragt, füllt nicht mehr
+  Speicher und Bericht (`HTTP_ERRORS_MAX = 200`, Pfade auf 300 Zeichen gekürzt).
+- `web_should_enable_coi()` als testbare Funktion (COOP/COEP automatisch, wenn `.wasm`/`.pck` daneben liegen)
+  — ersetzt die Inline-Logik; toter Normalisierungs-Loop im Web-Bericht entfernt.
+- **9 neue Kern-Tests** (239 → 248).
+
 ## [1.4.13] — 2026-12-28
 
 ### Behoben

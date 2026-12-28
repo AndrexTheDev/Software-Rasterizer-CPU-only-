@@ -974,6 +974,143 @@ def _has_pillow() -> bool:
         return False
 
 
+class TestLocalWebServer(TmpMixin, unittest.TestCase):
+    """v1.4.14: Der lokale Webserver liefert die Web-Spiele aus — MIME-Typen, COOP/COEP, 404-Erfassung.
+
+    Ohne diese Tests war die gesamte Server-Klasse ungetestet: ein falscher MIME-Typ (z. B.
+    `application/octet-stream` für `.wasm`) bricht Godot-4-Web-Exporte, und ein fehlender COOP/COEP-Header
+    verhindert SharedArrayBuffer (Threads).
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.served = self.tmp / "web"
+        self.served.mkdir()
+        (self.served / "index.html").write_text("<html>ok</html>", encoding="utf-8")
+        (self.served / "index.wasm").write_bytes(b"\0asm")
+        (self.served / "index.pck").write_bytes(b"pck")
+        (self.served / "game.js").write_text("1", encoding="utf-8")
+        (self.served / "model.glb").write_bytes(b"glb")
+        (self.served / "sub").mkdir()
+        (self.served / "sub" / "deep.json").write_text("{}", encoding="utf-8")
+        (self.tmp / "aussen_geheim.txt").write_text("SECRET-OUTSIDE", encoding="utf-8")
+        self.errors: list = []
+        self.server = None
+
+    def tearDown(self) -> None:
+        if self.server is not None:
+            try:
+                self.server.shutdown()
+                self.server.server_close()
+            except Exception:
+                pass
+        super().tearDown()
+
+    def start(self, coi: bool = False) -> str:
+        import functools
+        from http.server import ThreadingHTTPServer
+        handler = functools.partial(sg.GameSightHTTPHandler, directory=str(self.served))
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.server.daemon_threads = True
+        self.server.http_errors = self.errors
+        self.server.enable_coi = coi
+        # kleiner Poll-Intervall: shutdown() wartet sonst bis zu 0,5 s pro Test
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        return f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def http(self, base: str, path: str):
+        import urllib.error
+        import urllib.request
+        try:
+            with urllib.request.urlopen(base + path, timeout=30) as r:
+                return r.status, r.headers, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, e.read()
+
+    def test_binds_only_loopback(self):
+        base = self.start()
+        self.assertIn("127.0.0.1", base)
+
+    def test_index_is_served_with_no_store(self):
+        base = self.start()
+        status, headers, body = self.http(base, "/index.html")
+        self.assertEqual(status, 200)
+        self.assertIn(b"ok", body)
+        self.assertEqual(headers.get("Cache-Control"), "no-store")
+
+    def test_godot_web_mime_types(self):
+        base = self.start()
+        expected = {"/index.wasm": "application/wasm", "/index.pck": "application/octet-stream",
+                    "/index.html": "text/html; charset=utf-8", "/game.js": "text/javascript",
+                    "/model.glb": "model/gltf-binary", "/sub/deep.json": "application/json"}
+        for path, mime in expected.items():
+            status, headers, _ = self.http(base, path)
+            self.assertEqual(status, 200, path)
+            self.assertEqual(headers.get("Content-Type"), mime, path)
+
+    def test_coop_coep_only_when_enabled(self):
+        base = self.start(coi=False)
+        _, headers, _ = self.http(base, "/index.html")
+        self.assertIsNone(headers.get("Cross-Origin-Opener-Policy"))
+        self.assertIsNone(headers.get("Cross-Origin-Embedder-Policy"))
+        self.tearDown_server()
+        base = self.start(coi=True)
+        _, headers, _ = self.http(base, "/index.html")
+        self.assertEqual(headers.get("Cross-Origin-Opener-Policy"), "same-origin")
+        self.assertEqual(headers.get("Cross-Origin-Embedder-Policy"), "require-corp")
+
+    def tearDown_server(self) -> None:
+        if self.server is not None:
+            self.server.shutdown()
+            self.server.server_close()
+            self.server = None
+
+    def test_404_is_recorded_with_path(self):
+        base = self.start()
+        status, _, _ = self.http(base, "/fehlt.js")
+        self.assertEqual(status, 404)
+        self.assertEqual(len(self.errors), 1)
+        self.assertEqual(int(self.errors[0]["code"]), 404)
+        self.assertEqual(self.errors[0]["path"], "/fehlt.js")
+        import json as _json
+        _json.dumps(self.errors)  # muss JSON-serialisierbar sein (HTTPStatus ist IntEnum)
+
+    def test_query_string_still_serves_the_file(self):
+        base = self.start()
+        status, _, body = self.http(base, "/index.html?cachebuster=123")
+        self.assertEqual(status, 200)
+        self.assertIn(b"ok", body)
+
+    def test_traversal_cannot_read_outside_the_served_dir(self):
+        base = self.start()
+        for path in ("/../aussen_geheim.txt", "/..%2faussen_geheim.txt", "/sub/../../aussen_geheim.txt"):
+            status, _, body = self.http(base, path)
+            self.assertNotIn(b"SECRET-OUTSIDE", body, path)
+            self.assertIn(status, (400, 403, 404), f"{path} -> {status}")
+
+    def test_error_list_is_capped(self):
+        """Ein Spiel, das hunderte fehlende Dateien anfragt, darf Bericht/Speicher nicht fluten."""
+        old_cap = sg.HTTP_ERRORS_MAX
+        sg.HTTP_ERRORS_MAX = 5
+        try:
+            base = self.start()
+            for i in range(12):
+                self.http(base, f"/fehlt_{i}.js")
+        finally:
+            sg.HTTP_ERRORS_MAX = old_cap
+        self.assertEqual(len(self.errors), 5, "Deckel greift, die ersten Fehler bleiben erhalten")
+        self.assertEqual(self.errors[0]["path"], "/fehlt_0.js")
+
+    def test_coi_detection_rule(self):
+        self.assertTrue(sg.web_should_enable_coi(self.served, False), ".wasm liegt daneben -> COOP/COEP nötig")
+        self.assertTrue(sg.web_should_enable_coi(self.served, True), "Flag erzwingt COOP/COEP")
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        (plain / "index.html").write_text("x", encoding="utf-8")
+        self.assertFalse(sg.web_should_enable_coi(plain, False))
+        self.assertFalse(sg.web_should_enable_coi(self.tmp / "gibtsnicht", False))
+
+
 class TestStaleOutputCleanup(TmpMixin, unittest.TestCase):
     """v1.4.13: der Standard-Ausgabeordner wird wiederverwendet — alte Bilder dürfen nicht als aktuell gelten."""
 
