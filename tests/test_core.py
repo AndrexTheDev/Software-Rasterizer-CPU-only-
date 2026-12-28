@@ -1484,12 +1484,18 @@ class TestReportRendering(ReportFixtureMixin, unittest.TestCase):
         ]}
         summary = self.write(res)
         self.assertEqual(summary["screenshots_count"], 2)
-        # Ohne Pillow/Godot entsteht kein Kontaktblatt -> ehrlicher Fallback mit Einzelbildpfaden
         self.assertEqual([r["kachel_nr"] for r in summary["records"]], [1, 2])
         md = self.md()
-        self.assertIn("Bild 1:", md)
+        # Mit Pillow (CI) entsteht ein Kontaktblatt -> Legenden-Tabelle; ohne Pillow der ehrliche
+        # Fallback mit Einzelbildpfaden. Beide Wege müssen die Bilder benennen.
         self.assertIn("Startbild", md)
-        self.assertIn("kein zusammenhängendes Kontaktblatt", md)
+        if "## 2. Legende" in md:
+            self.assertIn("| **1** |", md)
+            self.assertIn("Start / Optionen", md)
+            self.assertIn("Klick: Szene gewechselt", md)
+        else:
+            self.assertIn("Bild 1:", md)
+            self.assertIn("kein zusammenhängendes Kontaktblatt", md)
         self.assertIn("data:image/", self.gallery())
         self.assertIn("Start, Optionen", self.gallery())
 
