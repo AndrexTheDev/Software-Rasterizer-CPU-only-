@@ -1569,6 +1569,332 @@ class TestReportRendering(ReportFixtureMixin, unittest.TestCase):
         self.assertTrue((self.out / "report.json").is_file())
 
 
+class TestRunProcRobustness(TmpMixin, unittest.TestCase):
+    """v1.4.7: Kindprozesse dürfen keinen UnicodeDecodeError auslösen (Logs bleiben lesbar)."""
+
+    def test_invalid_utf8_output_does_not_crash(self):
+        rc, out, err, timed_out = sg.run_proc(
+            [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'\\xff\\xfe\\x00abc\\n')"],
+            timeout_s=20)
+        self.assertEqual(rc, 0)
+        self.assertFalse(timed_out)
+        self.assertIn("abc", out)          # lesbarer Rest bleibt erhalten
+        self.assertIn("\ufffd", out)       # kaputte Bytes -> Ersatzzeichen, kein Absturz
+
+    def test_utf16_bytes_in_log_are_replaced(self):
+        log = self.tmp / "logs" / "wsl.log"
+        rc, out, err, _ = sg.run_proc(
+            [sys.executable, "-c", "import sys; sys.stdout.buffer.write('Windows'.encode('utf-16-le'))"],
+            timeout_s=20, log_file=log)
+        self.assertEqual(rc, 0)
+        self.assertTrue(log.is_file())
+        log.read_text(encoding="utf-8")    # Log ist immer gültiges UTF-8
+        self.assertIn("Windows", out.replace("\x00", ""))  # Buchstaben bleiben erkennbar
+
+    def test_umlauts_survive_roundtrip(self):
+        rc, out, err, _ = sg.run_proc([sys.executable, "-c", "print('Grüße — ✓')"], timeout_s=20)
+        self.assertEqual(rc, 0)
+        self.assertIn("Grüße", out)
+        self.assertIn("✓", out)
+
+
+class TestArgSanitizing(unittest.TestCase):
+    """Grenzwertige CLI-Werte werden entschärft und als Warnung gemeldet (statt still zu wirken)."""
+
+    def _args(self, *argv):
+        args = sg.build_arg_parser().parse_args(list(argv))
+        return args, sg.sanitize_args(args)
+
+    def test_defaults_produce_no_warnings(self):
+        args, warns = self._args()
+        self.assertEqual(warns, [])
+        self.assertEqual(args.frames, "8,40")
+
+    def test_garbage_frames_fall_back_to_default(self):
+        args, warns = self._args("--frames", "abc", "--click-frames", "x,y")
+        self.assertEqual(args.frames, "8,40")
+        self.assertTrue(any("--frames" in w for w in warns))
+        self.assertTrue(any("--click-frames" in w for w in warns))
+
+    def test_negative_values_are_clamped(self):
+        # argparse weist negative Zahlen bei manchen Flags schon selbst ab -> hier direkt setzen,
+        # damit die Entschärfungslogik selbst geprüft wird.
+        args = sg.build_arg_parser().parse_args([])
+        args.frames = "-5,-2,abc"
+        args.click_frame = -3
+        args.main_timeout = -1
+        warns = sg.sanitize_args(args)
+        self.assertNotIn("-5", args.frames)
+        self.assertNotIn("-2", args.frames)
+        self.assertEqual(args.click_frame, 0)
+        self.assertGreaterEqual(args.main_timeout, 3)
+        self.assertTrue(any("click-frame" in w for w in warns))
+        self.assertTrue(any("--main-timeout" in w for w in warns))
+
+    def test_resolution_garbage_and_too_small(self):
+        args, warns = self._args("--resolution", "riesig")
+        self.assertEqual(args.resolution, "auto")
+        self.assertTrue(any("--resolution" in w for w in warns))
+        args, warns = self._args("--resolution", "100x50")
+        self.assertEqual(args.resolution, "160x120")
+
+    def test_web_size_garbage_is_replaced(self):
+        args, warns = self._args("--web-size", "breit")
+        self.assertEqual(args.web_size, "1100x850")
+        self.assertTrue(any("--web-size" in w for w in warns))
+
+    def test_per_scene_ms_above_scene_timeout_is_reduced(self):
+        args, warns = self._args("--scene-timeout", "5", "--per-scene-ms", "9000")
+        self.assertLessEqual(args.per_scene_ms, 5 * 1000)
+        self.assertTrue(any("per-scene-ms" in w for w in warns))
+
+
+class TestChromiumDiscovery(TmpMixin, unittest.TestCase):
+    def _exe(self, name: str = "chrome") -> Path:
+        p = self.tmp / name
+        p.write_text("#!/bin/sh\n", encoding="utf-8")
+        p.chmod(0o755)
+        return p
+
+    def test_explicit_executable_wins(self):
+        exe = self._exe()
+        self.assertEqual(sg.find_chromium_binary(str(exe)), str(exe.resolve()))
+
+    def test_env_var_is_used_when_explicit_path_is_missing(self):
+        exe = self._exe("envchrome")
+        with mock.patch.dict(os.environ, {"CHROME_PATH": str(exe), "CHROMIUM_PATH": ""}):
+            self.assertEqual(sg.find_chromium_binary(str(self.tmp / "gibtsnicht")), str(exe.resolve()))
+
+    def test_non_executable_file_is_ignored(self):
+        p = self.tmp / "nicht_ausfuehrbar"
+        p.write_text("x", encoding="utf-8")
+        p.chmod(0o644)
+        with mock.patch.dict(os.environ, {"CHROME_PATH": str(p), "CHROMIUM_PATH": ""}), \
+                mock.patch("glob.glob", return_value=[]), mock.patch("shutil.which", return_value=None):
+            self.assertEqual(sg.find_chromium_binary(None), "")
+
+    def test_missing_everything_returns_empty(self):
+        with mock.patch.dict(os.environ, {"CHROME_PATH": "", "CHROMIUM_PATH": ""}), \
+                mock.patch("glob.glob", return_value=[]), mock.patch("shutil.which", return_value=None):
+            self.assertEqual(sg.find_chromium_binary(None), "")
+
+
+class TestDownloadFile(TmpMixin, unittest.TestCase):
+    """download_file mit file://-URLs — echter Code, kein Netzwerk."""
+
+    def test_file_url_is_downloaded(self):
+        src = self.tmp / "quelle.zip"
+        src.write_bytes(b"PK" + b"x" * 4000)
+        dest = self.tmp / "ziel" / "kopie.zip"
+        sg.download_file(src.as_uri(), dest, timeout_s=60)
+        self.assertEqual(dest.read_bytes(), src.read_bytes())
+
+    def test_missing_file_url_raises_clear_error(self):
+        with self.assertRaises(RuntimeError) as ctx:
+            sg.download_file((self.tmp / "gibtsnicht.zip").as_uri(), self.tmp / "out.zip", timeout_s=60)
+        self.assertIn("Download fehlgeschlagen", str(ctx.exception))
+
+    def test_urllib_fallback_works_without_curl(self):
+        src = self.tmp / "quelle.bin"
+        src.write_bytes(b"y" * 2048)
+        dest = self.tmp / "ohne_curl.bin"
+        with mock.patch("shutil.which", return_value=None):
+            sg.download_file(src.as_uri(), dest, timeout_s=60)
+        self.assertEqual(dest.read_bytes(), src.read_bytes())
+
+
+class TestCollectRecordsFromRun(TmpMixin, unittest.TestCase):
+    """Nach einem harten Abbruch werden Bilder/Szenen aus den [GS-...]-Logzeilen rekonstruiert."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.gs_out = self.tmp / "gs_out"
+        self.gs_out.mkdir()
+        self.iso = self.tmp / "iso"
+        self.iso.mkdir()
+        self.shots = self.tmp / "out" / "shots"
+
+    def test_records_json_is_used_when_present(self):
+        (self.gs_out / "start_records.json").write_text(json.dumps([
+            {"label": "a", "tag": "start", "shot_file": "start_1.png", "ui_texts": ["Hallo"]},
+        ]), encoding="utf-8")
+        (self.gs_out / "start_1.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 100)
+        recs = sg.collect_records_from_run(self.gs_out, "start", self.iso, self.shots, "")
+        self.assertEqual(len(recs), 1)
+        self.assertTrue(recs[0]["has_image"])
+        self.assertTrue(Path(recs[0]["png_path"]).is_file())
+        self.assertTrue(str(recs[0]["png_path"]).startswith(str(self.shots)))
+
+    def test_corrupt_json_falls_back_to_log_reconstruction(self):
+        (self.gs_out / "start_records.json").write_text("{kaputt", encoding="utf-8")
+        (self.gs_out / "start_7.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 50)
+        log = "irgendwas\n[GS-SHOT] /tmp/x/start_7.png\n"
+        recs = sg.collect_records_from_run(self.gs_out, "start", self.iso, self.shots, log)
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(recs[0]["shot_file"], "start_7.png")
+        self.assertIn("rekonstruiert", recs[0]["active_scene"])
+        self.assertTrue(recs[0]["has_image"])
+
+    def test_failed_scenes_are_reconstructed_from_scene_err_lines(self):
+        log = "[GS-SCENE-ERR] path=res://level3.tscn err=12 (SZENE NICHT GEFUNDEN)\n"
+        recs = sg.collect_records_from_run(self.gs_out, "stichprobe", self.iso, self.shots, log)
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(recs[0]["requested_scene"], "res://level3.tscn")
+        self.assertFalse(recs[0]["has_image"])
+        self.assertEqual(recs[0]["error_code"], 12)
+        self.assertIn("SZENE NICHT GEFUNDEN", recs[0]["error_msg"])
+
+    def test_empty_shot_file_is_not_an_image(self):
+        (self.gs_out / "start_records.json").write_text(json.dumps([
+            {"label": "leer", "tag": "start", "shot_file": "start_9.png"},
+        ]), encoding="utf-8")
+        (self.gs_out / "start_9.png").write_bytes(b"")
+        recs = sg.collect_records_from_run(self.gs_out, "start", self.iso, self.shots, "")
+        self.assertFalse(recs[0]["has_image"])
+        self.assertEqual(recs[0]["png_path"], "")
+
+
+@unittest.skipUnless(_HAS_PILLOW, "Pillow fehlt -> Bildanalyse/-blätter nicht prüfbar")
+class TestImageAnalysis(TmpMixin, unittest.TestCase):
+    def _img(self, name: str, color, size=(320, 200), gradient: bool = False):
+        from PIL import Image
+        p = self.tmp / name
+        im = Image.new("RGB", size, color)
+        if gradient:
+            for x in range(0, size[0]):
+                shade = int(255 * x / max(1, size[0] - 1))
+                for y in range(0, size[1], 4):
+                    im.putpixel((x, y), (shade, shade, shade))
+        im.save(p)
+        return p
+
+    def test_black_image_is_reported_as_black(self):
+        info = sg.analyze_image(self._img("schwarz.png", (0, 0, 0)))
+        self.assertEqual((info["width"], info["height"]), (320, 200))
+        self.assertIn("schwarz", info["visual_note"])
+        self.assertEqual(len(info["_sig"]), 64 * 64)
+
+    def test_single_color_image_is_reported_as_monochrome(self):
+        info = sg.analyze_image(self._img("blau.png", (0, 0, 255)))
+        self.assertIn("einfarbig", info["visual_note"])
+
+    def test_gradient_image_has_no_warning(self):
+        info = sg.analyze_image(self._img("verlauf.png", (0, 0, 0), gradient=True))
+        self.assertEqual(info["visual_note"], "")
+        self.assertLess(info["dark_frac"], 0.5)
+
+    def test_broken_file_returns_empty_dict(self):
+        p = self.tmp / "kaputt.png"
+        p.write_bytes(b"kein bild")
+        self.assertEqual(sg.analyze_image(p), {})
+
+    def test_sig_diff_detects_change(self):
+        a = sg.analyze_image(self._img("a.png", (0, 0, 0)))
+        b = sg.analyze_image(self._img("b.png", (255, 255, 255)))
+        self.assertIsNotNone(sg.sig_diff_pct(a, b))
+        self.assertGreater(sg.sig_diff_pct(a, b), 90.0)
+        self.assertEqual(sg.sig_diff_pct(a, a), 0.0)
+
+
+@unittest.skipUnless(_HAS_PILLOW, "Pillow fehlt -> Kontaktblätter kommen vom Godot-Fallback")
+class TestContactSheets(TmpMixin, unittest.TestCase):
+    def _png(self, name: str, color=(10, 200, 30)):
+        from PIL import Image
+        p = self.tmp / "shots" / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (160, 100), color).save(p)
+        return p
+
+    def _items(self, n: int):
+        return [{"path": str(self._png(f"s{i}.png")), "caption": f"Kachel {i}"} for i in range(1, n + 1)]
+
+    def test_small_run_produces_one_sheet_with_legend(self):
+        out = self.tmp / "out"
+        paths, legend = sg.make_contact_sheets(self._items(3), out, godot_bin="", env={}, work_dir=self.tmp)
+        self.assertEqual(len(paths), 1)
+        self.assertTrue(Path(paths[0]).is_file())
+        self.assertEqual(sorted(legend), [1, 2, 3])
+        self.assertEqual(legend[2]["caption"], "Kachel 2")
+        self.assertEqual(Path(paths[0]).name, "01_kontaktblatt.jpg")
+
+    def test_more_than_nine_images_spawn_multiple_sheets(self):
+        out = self.tmp / "out"
+        paths, legend = sg.make_contact_sheets(self._items(11), out, godot_bin="", env={}, work_dir=self.tmp)
+        self.assertEqual(len(paths), 2)
+        self.assertEqual(sorted(legend), list(range(1, 12)))
+        self.assertEqual([Path(p).name for p in paths], ["01_kontaktblatt.jpg", "02_kontaktblatt.jpg"])
+
+    def test_unreadable_image_does_not_abort_sheet_creation(self):
+        out = self.tmp / "out"
+        broken = self.tmp / "shots" / "kaputt.png"
+        broken.parent.mkdir(parents=True, exist_ok=True)
+        broken.write_bytes(b"nope")
+        items = self._items(2) + [{"path": str(broken), "caption": "kaputt"}]
+        paths, legend = sg.make_contact_sheets(items, out, godot_bin="", env={}, work_dir=self.tmp)
+        self.assertEqual(len(paths), 1)
+        self.assertEqual(len(legend), 3)
+
+
+class TestFuzzSmoke(TmpMixin, unittest.TestCase):
+    """Deterministisches Fuzz-Rauchzeichen: kaputte Eingaben dürfen nicht abstürzen."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        import random
+        self.rnd = random.Random(20261228)  # fester Seed -> reproduzierbar
+
+    def _noise(self, n: int) -> str:
+        alphabet = "abcdefg0123 \t\n\r|`<>[]{}()/_\"'\\äöü✓🮕\x00\x1b"
+        return "".join(self.rnd.choice(alphabet) for _ in range(n))
+
+    def test_log_parser_survives_random_text(self):
+        for _ in range(60):
+            text = self._noise(self.rnd.randint(0, 900))
+            res = sg.parse_godot_log(text, "start")
+            self.assertIsInstance(res, dict)
+            self.assertIsInstance(res.get("errors"), list)
+
+    def test_log_parser_survives_huge_single_line(self):
+        res = sg.parse_godot_log("SCRIPT ERROR: " + self._noise(400000), "start")
+        self.assertIsInstance(res, dict)
+
+    def test_frame_list_parser_survives_random_input(self):
+        for _ in range(200):
+            raw = self._noise(self.rnd.randint(0, 40))
+            frames, bad = sg._parse_frame_list(raw)
+            self.assertTrue(all(isinstance(f, int) for f in frames))
+            self.assertTrue(all(isinstance(b, str) for b in bad))
+
+    def test_sanitize_args_survives_random_values(self):
+        for _ in range(40):
+            args = sg.build_arg_parser().parse_args([
+                "--frames", self._noise(12),
+                "--click-frames", self._noise(10),
+                "--resolution", self._noise(9),
+                "--web-size", self._noise(9),
+            ])
+            warns = sg.sanitize_args(args)
+            self.assertIsInstance(warns, list)
+            self.assertEqual(sg._parse_wxh(args.web_size) is None, False)
+            self.assertTrue(args.resolution == "auto" or sg._parse_wxh(args.resolution) is not None)
+
+    def test_text_helpers_never_emit_raw_angle_brackets(self):
+        for _ in range(100):
+            raw = self._noise(self.rnd.randint(0, 120))
+            self.assertNotIn("<", sg.md_plain(raw))
+            self.assertNotIn(">", sg.md_plain(raw))
+            esc = sg._html_esc(raw)
+            self.assertNotIn("<", esc)
+            self.assertIn("&", esc) if "<" in raw or ">" in raw or "&" in raw else None
+
+    def test_zip_extractor_rejects_random_bytes(self):
+        for i in range(15):
+            p = self.tmp / f"zufall_{i}.zip"
+            p.write_bytes(bytes(self.rnd.getrandbits(8) for _ in range(self.rnd.randint(0, 512))))
+            with self.assertRaises(ValueError):
+                sg.safe_extract_zip(p, self.tmp / f"out_{i}")
+
+
 class TestHealthCheckCoverage(TmpMixin, unittest.TestCase):
     """--check muss Agenten sagen, was für Zusatz-Features fehlt (Templates, Demo-Cache)."""
 

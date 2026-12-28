@@ -59,7 +59,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.4.6"
+VERSION = "1.4.7"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 20.12.2026:
 VERIFIED_FALLBACK_TAGS = {
@@ -151,6 +151,12 @@ def run_proc(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        # Godot/Chromium/dotnet schreiben UTF-8 — aber ein natives Werkzeug kann auch mal
+        # ungültige Bytes oder (auf Windows) eine andere Codepage ausgeben. Mit 'replace'
+        # bleibt das ein lesbarer Log statt eines UnicodeDecodeError, der den ganzen Lauf
+        # abräumt (v1.4.7, gefunden von einem Fuzz-Test).
+        encoding="utf-8",
+        errors="replace",
         **_group_popen_kwargs(),
     )
     _ACTIVE_PGIDS.add(p.pid)
@@ -2177,6 +2183,14 @@ def make_contact_sheets(
     legend: Dict[int, Dict[str, Any]] = {}
     for idx, it in enumerate(items, start=1):
         legend[idx] = it
+
+    # Selbst anlegen: vorher scheiterte das Speichern des Blattes mit FileNotFoundError, wenn der
+    # Zielordner (noch) nicht existierte — der Fehler wurde als "Pillow fehlgeschlagen" verschluckt
+    # und der Bericht behauptete, es gäbe kein Kontaktblatt (v1.4.7).
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        log(f"Zielordner für Kontaktblätter nicht anlegbar ({e}) -> versuche es trotzdem.")
 
     sheet_paths: List[Path] = []
     try:
