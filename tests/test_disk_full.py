@@ -11,6 +11,8 @@ Legt ein kleines tmpfs (RAM-Dateisystem, ~24 MB) an, füllt es und prüft das Ve
 3. `--check --work-dir <voll>` meldet den echten Ordner und die freie Größe.
 4. Ein echter CLI-Lauf bricht mit **rc=2** und einer deutschen Fehlermeldung ab — kein Traceback,
    kein hängender Prozess, Notfallbericht wird geschrieben.
+5. Ein ZIP, das mehr Platz bräuchte, wird **vor** dem Entpacken abgelehnt (Reserve-Prüfung) —
+   das Dateisystem bleibt benutzbar, kein halb entpackter Ordner, keine `.part`-Reste.
 
 Braucht root (tmpfs mounten). Ohne root wird der Test mit `[SKIP]` und Hinweis beendet (Exit 0),
 damit die Suite auf beliebigen Rechnern läuft.
@@ -127,6 +129,38 @@ def main() -> int:
                 p.unlink()
         free_mb = shutil.disk_usage(mnt).free / (1024 ** 2)
         print(f"wieder frei: {free_mb:.0f} MB")
+
+        # ---------- 2b) ZIP-Entpacken bei knappem Platz: vorher ablehnen ----------
+        import zipfile
+        zip_path = base / "gross.zip"
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("project.godot", '[application]\nconfig/name="Zip"\n')
+            zf.writestr("daten.bin", b"\0" * (8 * 1024 * 1024))  # 8 MB entpackt, tmpfs hat 24 MB
+        free_before = shutil.disk_usage(mnt).free
+        zip_dest = mnt / "entpackt"
+        zip_raised = ""
+        try:
+            sg.safe_extract_zip(zip_path, zip_dest)
+        except ValueError as e:
+            zip_raised = str(e)
+        except Exception as e:  # noqa: BLE001
+            zip_raised = f"UNERWARTET {type(e).__name__}: {e}"
+        check(bool(zip_raised) and "UNERWARTET" not in zip_raised,
+              "ZIP-Entpacken wird bei zu wenig Platz sauber abgelehnt (ValueError)", zip_raised[:300])
+        check("Reserve" in zip_raised or "verfügbar" in zip_raised,
+              "Ablehnung nennt Platz/Reserve im Klartext", zip_raised[:300])
+        check(not zip_dest.exists(), "kein halb entpackter Ordner nach der Ablehnung",
+              str(sorted(p.name for p in mnt.iterdir())))
+        check(shutil.disk_usage(mnt).free >= free_before - 1024 * 1024,
+              "Dateisystem bleibt benutzbar (kein Platz verbraucht)",
+              f"frei vorher {free_before / 1024 ** 2:.1f} MB, nachher {shutil.disk_usage(mnt).free / 1024 ** 2:.1f} MB")
+        check(not [p.name for p in mnt.iterdir() if ".part" in p.name],
+              "keine .part-Reste nach abgelehntem Entpacken")
+        for p in list(mnt.iterdir()):
+            if p.is_dir():
+                shutil.rmtree(p, ignore_errors=True)
+            else:
+                p.unlink()
 
         # ---------- 3) --check respektiert --work-dir ----------
         r = subprocess.run([sys.executable, str(SCRIPT), "--check", "--work-dir", str(mnt)],

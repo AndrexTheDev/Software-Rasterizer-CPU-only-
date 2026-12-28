@@ -301,6 +301,16 @@ Der Standard-Ausgabeordner ist persistent (nicht im flüchtigen `/tmp`): auf Lin
 auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `--out` oder `GAME_SIGHT_OUT`
 übersteuerbar.
 
+## Neu in v1.4.9 — ZIP-Entpacken fragt vorher, wie viel Platz da ist
+
+| Bereich | Was v1.4.9 bringt |
+|---|---|
+| **Kein vollgelaufenes Dateisystem durch ein ZIP** | Bisher zählten nur absolute Grenzen (200 000 Einträge, 8 GB). Auf einem Rechner mit 3 GB frei lief ein 4-GB-ZIP mitten in die volle Platte. Jetzt gilt zusätzlich **`(frei − 200 MB Reserve) × 70 %`** — und die Ablehnung kommt **vor** dem ersten Byte: „ZIP ist entpackt 4.0 GB, aber es sind nur 2.0 GB verfügbar …". |
+| **Platz wird beim Entpacken laufend geprüft** | Alle 16 MB: läuft die Platte durch einen parallelen Schreiber voll, bricht Game Sight kontrolliert ab und entfernt den halb entpackten Ordner. |
+| **Klare Meldungen statt Traceback** | Beschädigte Einträge (CRC), Schreibfehler und Ablehnungen nennen den Grund auf Deutsch; es bleibt kein halber/leerer Ordner zurück. |
+| **Echtes Ausführbar-Bit** | `safe_extract_zip` entpackt in 1-MB-Chunks selbst statt per `extractall()` — dadurch bleiben `+x`-Bits aus dem ZIP erhalten (Godot-Projekte mit `.sh`-Startskripten). |
+| **Mehr Tests** | **204 Kern-Tests** (+7), Coverage **45 %**; der Disk-voll-Test prüft auf einem echten 24-MB-`tmpfs` jetzt **16** Punkte (u. a. ZIP-Ablehnung ohne Platzverbrauch). |
+
 ## Neu in v1.4.8 — ein `kill` von außen räumt jetzt auf
 
 | Bereich | Was v1.4.8 bringt |
@@ -461,11 +471,11 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 197 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 40 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
+| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 204 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 40 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (fünf offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + **10 (echter Godot-HTML5-Export im Browser)** + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
 | `csharp-e2e` | Suite-Gruppe 8 (Mono-Godot + `dotnet build` auf der Kopie) |
-| `platform-matrix` | **Windows** bei jedem Push (197 Kern-Tests ohne Engine, **1 Skip**: der POSIX-Signal-Test — inkl. echtem `taskkill /T`-Timeout-Pfad) und **macOS auf Abruf** (`workflow_dispatch`, `macos-13`): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |
+| `platform-matrix` | **Windows** bei jedem Push (204 Kern-Tests ohne Engine, **2 Skips**: Signal-/Ausführbar-Tests sind POSIX-gebunden — inkl. echtem `taskkill /T`-Timeout-Pfad) und **macOS auf Abruf** (`workflow_dispatch`, `macos-13`): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |
 
 Die Ergebnisse werden über `tests/ci_annotate.py` als **Check-Run-Annotation** veröffentlicht. Das ist Absicht: CI-Rohlogs und Artifacts liegen bei GitHub auf Azure-Blob-Storage, das eine Agenten-Sandbox mit Netzwerk-Allowlist (nur `github.com`/`api.github.com`) nicht erreicht. Annotationen sind dagegen per API lesbar:
 

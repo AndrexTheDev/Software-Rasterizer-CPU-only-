@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -180,6 +181,86 @@ class TestZipSafety(TmpMixin, unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:
             sg.safe_extract_zip(zp, self.tmp / "out_kaputt")
         self.assertIn("keine gültige ZIP-Datei", str(ctx.exception))
+
+    # --- v1.4.9: freier Platz zählt mit (Reserve + laufende Prüfung während des Entpackens) ---
+
+    def _fake_disk(self, free_bytes: int):
+        real = shutil.disk_usage(self.tmp)
+        return type("DU", (), {"total": real.total, "used": real.used, "free": free_bytes})()
+
+    def test_budget_shrinks_with_free_space(self):
+        with mock.patch("see_game.shutil.disk_usage", return_value=self._fake_disk(4 * 1024 ** 3)):
+            budget = sg.zip_extract_budget(self.tmp)
+        expected = int((4 * 1024 ** 3 - sg.ZIP_FREE_SPACE_RESERVE) * sg.ZIP_FREE_SPACE_HEADROOM)
+        self.assertEqual(budget, expected)
+        self.assertLess(budget, sg.MAX_ZIP_TOTAL_BYTES)
+        # Weniger frei als die Reserve -> gar kein Budget (kein Entpacken möglich)
+        with mock.patch("see_game.shutil.disk_usage", return_value=self._fake_disk(100 * 1024 ** 2)):
+            self.assertEqual(sg.zip_extract_budget(self.tmp), 0)
+
+    def test_refuses_before_extracting_when_place_is_short(self):
+        zp = self.tmp / "platz.zip"
+        with zipfile.ZipFile(zp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("big.bin", b"\0" * (2 * 1024 * 1024))
+        dest = self.tmp / "out_platz"
+        with mock.patch("see_game.shutil.disk_usage", return_value=self._fake_disk(100 * 1024 ** 2)):
+            with self.assertRaises(ValueError) as ctx:
+                sg.safe_extract_zip(zp, dest)
+        msg = str(ctx.exception)
+        self.assertIn("verfügbar", msg)
+        self.assertIn("Reserve", msg)
+        self.assertFalse(dest.exists(), "leerer Zielordner bleibt nach Ablehnung zurück")
+
+    def test_aborts_when_free_space_drops_while_extracting(self):
+        """Paralleler Schreiber: Platz war bei der Vorprüfung da, ist es beim Entpacken nicht mehr."""
+        zp = self.tmp / "schwund.zip"
+        with zipfile.ZipFile(zp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("huge.bin", b"\0" * (40 * 1024 * 1024))
+        dest = self.tmp / "out_schwund"
+        seq = [self._fake_disk(8 * 1024 ** 3)] + [self._fake_disk(50 * 1024 ** 2)] * 60
+        with mock.patch("see_game.shutil.disk_usage", side_effect=seq):
+            with self.assertRaises(ValueError) as ctx:
+                sg.safe_extract_zip(zp, dest)
+        msg = str(ctx.exception)
+        self.assertIn("Beim Entpacken sind nur noch", msg)
+        self.assertFalse(dest.exists(), "halb entpackter Ordner muss entfernt werden")
+
+    def test_normal_extraction_still_works_with_budget(self):
+        dest = self._extract("budget_ok", [("project.godot", "[application]\n"),
+                                           ("sub/main.tscn", "[gd_scene]\n")])
+        self.assertEqual((dest / "project.godot").read_text(), "[application]\n")
+        self.assertEqual((dest / "sub" / "main.tscn").read_text(), "[gd_scene]\n")
+
+    def test_corrupt_entry_cleans_up_and_is_reported(self):
+        zp = self.tmp / "crc.zip"
+        with zipfile.ZipFile(zp, "w", compression=zipfile.ZIP_STORED) as zf:
+            zf.writestr("daten.bin", b"A" * 2000)
+        raw = bytearray(zp.read_bytes())
+        raw[40] ^= 0xFF  # ein Datenbyte kaputt -> CRC-Fehler beim Lesen
+        zp.write_bytes(bytes(raw))
+        dest = self.tmp / "out_crc"
+        with self.assertRaises(ValueError) as ctx:
+            sg.safe_extract_zip(zp, dest)
+        self.assertIn("beschädigt", str(ctx.exception))
+        self.assertFalse(dest.exists())
+
+    def test_human_size_messages(self):
+        self.assertEqual(sg._human_gb(10), "10 Byte")
+        self.assertEqual(sg._human_gb(1536), "1.5 KB")
+        self.assertEqual(sg._human_gb(5 * 1024 ** 2), "5.0 MB")
+        self.assertEqual(sg._human_gb(3 * 1024 ** 3), "3.0 GB")
+
+    def test_executable_bit_from_zip_is_kept(self):
+        if os.name == "nt":
+            self.skipTest("Windows kennt kein Ausführbar-Bit")
+        zp = self.tmp / "exe.zip"
+        with zipfile.ZipFile(zp, "w") as zf:
+            info = zipfile.ZipInfo("run.sh")
+            info.external_attr = (0o755 << 16)
+            zf.writestr(info, "#!/bin/sh\necho hi\n")
+        dest = self.tmp / "out_exe"
+        sg.safe_extract_zip(zp, dest)
+        self.assertTrue(os.access(dest / "run.sh", os.X_OK))
 
     def test_oversized_archive_is_rejected(self):
         zp = self.tmp / "gross.zip"

@@ -3,6 +3,34 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.9] — 2026-12-28
+
+### Behoben
+- **ZIP-Entpacken ignorierte den freien Platz.** Geprüft wurden nur absolute Grenzen (200 000 Einträge,
+  8 GB entpackt). Auf einer Maschine mit z. B. 3 GB freiem Platz lief ein 4-GB-ZIP also mitten in die
+  volle Platte (halbe Bäume, ENOSPC). Jetzt gilt zusätzlich `(freier Platz − 200 MB Reserve) × 70 %`,
+  und die Ablehnung kommt **vor** dem ersten geschriebenen Byte: „ZIP ist entpackt 4.0 GB, aber es sind
+  nur 2.0 GB verfügbar …".
+- **Während des Entpackens wird der Platz erneut geprüft** (alle 16 MB). Läuft die Platte durch einen
+  *parallelen* Schreiber voll, bricht Game Sight kontrolliert ab und **entfernt den halb entpackten
+  Ordner** — vorher blieb ein unbrauchbarer Rest liegen.
+- **Beschädigte Einträge** (CRC/Struktur) und Schreibfehler liefern jetzt eine deutsche Klarmeldung
+  (`ZIP ist beschädigt …`) statt eines rohen Tracebacks, und der halbe Baum wird entfernt.
+  Auch bei einer Ablehnung bleibt kein leerer Zielordner zurück.
+
+### Geändert
+- `safe_extract_zip` entpackt selbst (1-MB-Chunks) statt `extractall()`: so zählt die **echte** Byte-Zahl
+  (ein ZIP-Header darf über die Größe lügen) und das Ausführbar-Bit aus dem ZIP bleibt erhalten
+  (`extractall` hat es verworfen).
+- Neue Option `max_total_bytes` (Standard: automatisch) für Tests und enge Umgebungen.
+
+### Hinzugefügt
+- **7 neue Kern-Tests** (197 → 204): Budget-Berechnung aus dem freien Platz, Ablehnung *vor* dem Entpacken,
+  Abbruch bei schrumpfendem Platz mitten im Entpacken, normales Entpacken, kaputter Eintrag (CRC) mit
+  Aufräumen, Größen-Texte (`10 Byte`/`1.5 KB`), Ausführbar-Bit.
+- **Disk-voll-Test** prüft auf einem echten 24-MB-`tmpfs` zusätzlich: ZIP-Ablehnung ohne Platzverbrauch,
+  kein halb entpackter Ordner, keine `.part`-Reste (11 → 16 Prüfungen).
+
 ## [1.4.8] — 2026-12-28
 
 ### Behoben

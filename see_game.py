@@ -59,7 +59,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.4.8"
+VERSION = "1.4.9"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 20.12.2026:
 VERIFIED_FALLBACK_TAGS = {
@@ -492,13 +492,65 @@ def _make_writable(root: Path) -> None:
 
 MAX_ZIP_ENTRIES = 200_000
 MAX_ZIP_TOTAL_BYTES = 8 * 1024 ** 3  # 8 GB entpackt
+ZIP_FREE_SPACE_HEADROOM = 0.7  # höchstens 70 % des freien Platzes für ein entpacktes ZIP belegen
+ZIP_FREE_SPACE_RESERVE = 200 * 1024 ** 2  # diese Reserve bleibt beim Entpacken immer frei
+ZIP_FREE_CHECK_EVERY = 16 * 1024 ** 2  # alle 16 MB wird der freie Platz erneut geprüft
 
 
-def safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
+def zip_extract_budget(dest_dir: Path, max_total_bytes: Optional[int] = None) -> int:
+    """Wieviel Bytes dürfen entpackt werden? Absolute Grenze **und** Anteil am freien Platz.
+
+    Die absolute Grenze allein reicht nicht: auf einer Maschine mit 3 GB freiem Platz füllt ein
+    ZIP, das 4 GB entpackt, mitten im Entpacken die Platte (halbe Bäume, ENOSPC). Deshalb gilt
+    zusätzlich: `(freier Platz − Reserve) × ZIP_FREE_SPACE_HEADROOM`, nie über die absolute Grenze.
+    """
+    cap = MAX_ZIP_TOTAL_BYTES if max_total_bytes is None else int(max_total_bytes)
+    try:
+        free = shutil.disk_usage(dest_dir).free
+    except OSError:
+        return cap
+    usable = max(0, free - ZIP_FREE_SPACE_RESERVE)
+    return int(min(cap, usable * ZIP_FREE_SPACE_HEADROOM))
+
+
+def _human_gb(num_bytes: float) -> str:
+    """Menschenlesbare Größe — auch für winzige Werte (ein Testbudget von 10 Byte darf nicht „0.0 MB“ heißen)."""
+    if num_bytes >= 1024 ** 3:
+        return f"{num_bytes / 1024 ** 3:.1f} GB"
+    if num_bytes >= 1024 ** 2:
+        return f"{num_bytes / 1024 ** 2:.1f} MB"
+    if num_bytes >= 1024:
+        return f"{num_bytes / 1024:.1f} KB"
+    return f"{int(num_bytes)} Byte"
+
+
+def _apply_zip_mode(target: Path, info: "zipfile.ZipInfo") -> None:
+    """Ausführbar-Bit u. a. aus dem ZIP übernehmen — `extractall` machte das nicht (POSIX only, defensiv)."""
+    if os.name == "nt":
+        return
+    try:
+        mode = (info.external_attr >> 16) & 0o777
+        if mode and mode & 0o111:
+            target.chmod(target.stat().st_mode | mode)
+    except OSError:
+        return
+
+
+def safe_extract_zip(zip_path: Path, dest_dir: Path, max_total_bytes: Optional[int] = None) -> None:
     if dest_dir.exists():
         shutil.rmtree(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest_res = dest_dir.resolve()
+    try:
+        _safe_extract_zip_into(zip_path, dest_dir, dest_res, max_total_bytes)
+    except ValueError:
+        # Auch bei einer Ablehnung *vor* dem Entpacken bleibt kein leerer Zielordner zurück.
+        shutil.rmtree(dest_dir, ignore_errors=True)
+        raise
+
+
+def _safe_extract_zip_into(zip_path: Path, dest_dir: Path, dest_res: Path,
+                           max_total_bytes: Optional[int] = None) -> None:
     try:
         zf_handle = zipfile.ZipFile(zip_path)
     except zipfile.BadZipFile as e:
@@ -510,6 +562,14 @@ def safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
         total = sum(max(0, i.file_size) for i in infos)
         if total > MAX_ZIP_TOTAL_BYTES:
             raise ValueError(f"ZIP ist entpackt zu groß ({total / 1024 ** 3:.1f} GB > {MAX_ZIP_TOTAL_BYTES / 1024 ** 3:.0f} GB) — Abbruch.")
+        budget = zip_extract_budget(dest_dir, max_total_bytes)
+        if total > budget:
+            raise ValueError(
+                f"ZIP ist entpackt {_human_gb(total)}, aber es sind nur {_human_gb(budget)} "
+                f"verfügbar (freier Platz − {_human_gb(ZIP_FREE_SPACE_RESERVE)} Reserve, davon "
+                f"{ZIP_FREE_SPACE_HEADROOM:.0%}, bzw. Schutzgrenze) — Abbruch, bevor die Platte "
+                f"volläuft. Bitte Platz schaffen und erneut versuchen."
+            )
         for info in infos:
             if "\\" in info.filename:
                 # Unter Windows würde "..\..\x" ausbrechen; unter Linux entstehen nur kaputte Dateinamen.
@@ -517,7 +577,45 @@ def safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
             mp = (dest_dir / info.filename).resolve()
             if mp != dest_res and dest_res not in mp.parents:
                 raise ValueError(f"Unsicherer Pfad im ZIP (Zip-Slip verhindert): {info.filename}")
-        zf.extractall(dest_dir)
+        # Selbst entpacken statt extractall(): so wird die *echte* Byte-Zahl laufend geprüft
+        # (ein ZIP-Header darf über die Größe lügen) und ein halber Baum wieder entfernt.
+        written = 0
+        # Der Header darf über die Größe lügen — deshalb zählt die *echte* Byte-Zahl und der
+        # freie Platz wird während des Entpackens erneut geprüft (parallele Schreiber!).
+        next_free_check = ZIP_FREE_CHECK_EVERY
+        try:
+            for info in infos:
+                target = dest_dir / info.filename
+                if info.is_dir():
+                    target.mkdir(parents=True, exist_ok=True)
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(info) as src, open(target, "wb") as dst:
+                    while True:
+                        chunk = src.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        written += len(chunk)
+                        dst.write(chunk)
+                        if written >= next_free_check:
+                            next_free_check = written + ZIP_FREE_CHECK_EVERY
+                            free_now = shutil.disk_usage(dest_dir).free
+                            if free_now < ZIP_FREE_SPACE_RESERVE:
+                                raise ValueError(
+                                    f"Beim Entpacken sind nur noch {_human_gb(free_now)} frei "
+                                    f"(Reserve {_human_gb(ZIP_FREE_SPACE_RESERVE)}) — Abbruch mitten im "
+                                    f"Entpacken, halb entpackter Ordner wurde entfernt. Bitte Platz schaffen."
+                                )
+                _apply_zip_mode(target, info)
+        except ValueError:
+            shutil.rmtree(dest_dir, ignore_errors=True)
+            raise
+        except zipfile.BadZipFile as e:
+            shutil.rmtree(dest_dir, ignore_errors=True)
+            raise ValueError(f"ZIP ist beschädigt (CRC/Struktur): {zip_path} ({e})") from e
+        except OSError as e:
+            shutil.rmtree(dest_dir, ignore_errors=True)
+            raise ValueError(f"ZIP konnte nicht entpackt werden ({e}) — halb entpackter Ordner wurde entfernt.") from e
     files_written = [p for p in dest_dir.rglob("*") if p.is_file()]
     if not files_written:
         raise ValueError(f"ZIP enthält keine Dateien (nur Ordner/leer): {zip_path}")
