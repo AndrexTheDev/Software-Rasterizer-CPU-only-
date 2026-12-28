@@ -301,6 +301,14 @@ Der Standard-Ausgabeordner ist persistent (nicht im flüchtigen `/tmp`): auf Lin
 auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `--out` oder `GAME_SIGHT_OUT`
 übersteuerbar.
 
+## Neu in v1.4.15 — `--check` kennt jetzt die Sperre, und tote Schalter fallen auf
+
+| Bereich | Was v1.4.15 bringt |
+|---|---|
+| **`--check` zeigt die Ausgabeordner-Sperre** | `Ausgabeordner-Sperre OK /var/tmp/x frei` oder `FEHLT … ist von PID 1234 belegt (seit …) → dieser Lauf würde mit Exit-Code 4 abbrechen`. Eine tote PID gilt als frei; auch als Komponente in `--json-check`. |
+| **Tote Schalter fallen auf** | Ein Test prüft, dass **jeder** in Quelltext, README, CHANGELOG und QA-Bericht genannte Schalter-Namen (mit zwei Bindestrichen) existiert (Fremd-Flags von Godot/Chromium/git/curl/dotnet/npm/gh sind explizit gelistet). Er hat sofort einen echten Fehler gefunden: die Meldung bei zu wenig Platz empfahl einen Schalter „no-copy", den es nie gab — jetzt steht dort `--work-dir` (den gibt es wirklich). |
+| **Mehr Tests** | **254 Kern-Tests** (+6), Coverage **48 %**; zusätzlich prüft ein Test, dass die wichtigen Schalter in `--help` auftauchen. |
+
 ## Neu in v1.4.14 — der lokale Webserver ist jetzt selbst getestet
 
 | Bereich | Was v1.4.14 bringt |
@@ -516,11 +524,11 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 248 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 40 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
+| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 254 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 40 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (fünf offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + **10 (echter Godot-HTML5-Export im Browser)** + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
 | `csharp-e2e` | Suite-Gruppe 8 (Mono-Godot + `dotnet build` auf der Kopie) |
-| `platform-matrix` | **Windows** bei jedem Push (248 Kern-Tests ohne Engine, **Sonderdatei-/Shell-Tests sind POSIX-gebunden** — inkl. echtem `taskkill /T`-Timeout-Pfad) und **macOS auf Abruf** (`workflow_dispatch`, `macos-13`): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |
+| `platform-matrix` | **Windows** bei jedem Push (254 Kern-Tests ohne Engine, **Sonderdatei-/Shell-Tests sind POSIX-gebunden** — inkl. echtem `taskkill /T`-Timeout-Pfad) und **macOS auf Abruf** (`workflow_dispatch`, `macos-13`): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |
 
 Die Ergebnisse werden über `tests/ci_annotate.py` als **Check-Run-Annotation** veröffentlicht. Das ist Absicht: CI-Rohlogs und Artifacts liegen bei GitHub auf Azure-Blob-Storage, das eine Agenten-Sandbox mit Netzwerk-Allowlist (nur `github.com`/`api.github.com`) nicht erreicht. Annotationen sind dagegen per API lesbar:
 

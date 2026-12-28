@@ -3,6 +3,25 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.15] — 2026-12-28
+
+### Behoben
+- **Verweis auf einen nicht existierenden Schalter**: Die Meldung „Projekt größer als der freie Platz" (v1.4.11)
+  empfahl einen Schalter namens „no-copy", den es nie gab. Sie verweist jetzt auf echte Möglichkeiten
+  („Platz schaffen oder mit `--work-dir` auf ein größeres Laufwerk ausweichen").
+
+### Hinzugefügt
+- **`--check` meldet die Ausgabeordner-Sperre** (aus v1.4.10): `Ausgabeordner-Sperre OK /var/tmp/x frei` bzw.
+  `FEHLT … ist von PID 1234 belegt (seit …) -> dieser Lauf würde mit Exit-Code 4 abbrechen`. Auch in
+  `--json-check` als Komponente enthalten; eine tote PID gilt als frei. Der Health-Check bleibt bei `rc=0`
+  (nur Hinweis, kein Abbruch).
+- **Invarianten-Test gegen tote Schalter-Erwähnungen**: `TestFlagMentions` prüft, dass **jeder** in
+  `see_game.py`, `README.md`, `CHANGELOG.md` und `TESTBERICHT_QA.md` genannte Schalter-Namen (mit zwei Bindestrichen) entweder eine echte
+  Option ist oder explizit als Fremd-Flag (Godot/Chromium/git/curl/dotnet/npm/gh/Test-Runner) gelistet.
+  Genau dieser Test hat den Verweis auf „no-copy" gefunden; ein zweiter Test prüft, dass die wichtigen Schalter
+  in `--help` stehen.
+- **6 neue Kern-Tests** (248 → 254).
+
 ## [1.4.14] — 2026-12-28
 
 ### Hinzugefügt

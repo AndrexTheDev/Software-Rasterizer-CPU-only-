@@ -60,7 +60,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.4.14"
+VERSION = "1.4.15"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 20.12.2026:
 VERIFIED_FALLBACK_TAGS = {
@@ -735,7 +735,7 @@ def copy_project_to(src_dir: Path, dst_dir: Path, out_dir: Optional[Path] = None
                 f"Das Projekt ist {_human_gb(needed)} groß, aber es sind nur {_human_gb(budget)} "
                 f"kopierbar (freier Platz − {_human_gb(ZIP_FREE_SPACE_RESERVE)} Reserve, davon "
                 f"{COPY_FREE_SPACE_HEADROOM:.0%}) — Abbruch, bevor die Platte volläuft. "
-                f"Bitte Platz schaffen oder --no-copy nutzen."
+                f"Bitte Platz schaffen oder mit --work-dir auf ein größeres Laufwerk ausweichen."
             )
 
     shutil.copytree(src_dir, dst_dir, ignore=_ignore, symlinks=False)
@@ -4605,6 +4605,21 @@ def run_check() -> int:
             results.append(("Festplatte (work-dir)", True, f"{work} ({free_gb:.1f} GB frei)"))
     except Exception as e:
         results.append(("Festplatte (work-dir)", False, str(e)))
+
+    # Läuft gerade ein anderer Lauf in den Ausgabeordner? (v1.4.10 sperrt ihn)
+    try:
+        out_for_check = Path(getattr(_GS_ARGS, "out", "") or "").expanduser()
+        lock_path = out_for_check / LOCK_FILE_NAME
+        info = read_run_lock(lock_path) if lock_path.exists() else None
+        if info and _pid_alive(info.get("pid")):
+            results.append(("Ausgabeordner-Sperre", False,
+                            f"{out_for_check} ist von PID {info.get('pid')} belegt (seit {info.get('started', '?')}) "
+                            f"-> dieser Lauf würde mit Exit-Code {EXIT_ALREADY_RUNNING} abbrechen; "
+                            f"entweder warten oder --allow-parallel/anderes --out nutzen"))
+        else:
+            results.append(("Ausgabeordner-Sperre", True, f"{out_for_check} frei"))
+    except Exception as e:
+        results.append(("Ausgabeordner-Sperre", False, f"nicht prüfbar: {e}"))
 
     try:
         work = safe_work_root(_check_work_root())
