@@ -53,12 +53,16 @@ jobs:
         run: |
           set -o pipefail
           python -m pip install --quiet coverage
-          python -m coverage run --source=see_game -m unittest discover -s tests -p "test_core.py" -v 2>&1 | tee -a "$CI_LOG"
-      - name: Coverage der Engine-freien Tests (Schwelle 40 % — verhindert Rückschritte)
+          # COVERAGE_PROCESS_START + parallel=true messen auch die Kindprozesse mit: ein großer Teil
+          # der Tests startet see_game.py als eigenen Prozess (CLI-Vertrag, --dry-run, Fehlerpfade).
+          export COVERAGE_PROCESS_START="$PWD/.coveragerc"
+          python -m coverage run -m unittest discover -s tests -p "test_core.py" -v 2>&1 | tee -a "$CI_LOG"
+      - name: Coverage der Engine-freien Tests (Schwelle 55 % — verhindert Rückschritte)
         if: always()
         run: |
           set -o pipefail
-          python -m coverage report --omit="tests/*" --fail-under=40 2>&1 | tee -a "$CI_LOG" | tail -n 45
+          python -m coverage combine 2>&1 | tail -n 3
+          python -m coverage report --omit="tests/*" --fail-under=55 2>&1 | tee -a "$CI_LOG" | tail -n 45
       - name: Suite-Gruppen 1 + 1b (Unit + CLI-Vertrag)
         run: |
           set -o pipefail

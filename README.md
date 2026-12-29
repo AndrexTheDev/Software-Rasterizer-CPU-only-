@@ -301,6 +301,15 @@ Der Standard-Ausgabeordner ist persistent (nicht im flüchtigen `/tmp`): auf Lin
 auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `--out` oder `GAME_SIGHT_OUT`
 übersteuerbar.
 
+## Neu in v1.4.20 — die Coverage-Zahl sagt jetzt die Wahrheit (51 % → 61 %)
+
+| Bereich | Was v1.4.20 bringt |
+|---|---|
+| **Kindprozesse werden mitgemessen** | Ein großer Teil der Tests startet `see_game.py` als eigenen Prozess — `coverage run` sah davon nichts. Mit `.coveragerc` (`parallel = true`) und `COVERAGE_PROCESS_START` plus `coverage combine` zählen die CLI-Wege mit: **51 % → 61 %**. Die CI-Schwelle steigt entsprechend von 40 % auf **55 %**. |
+| **14 neue Tests für die Entscheidungswege** | Genau die Stellen, an denen Game Sight sagt, **warum** ein Lauf nicht geht: `--dry-run --json-summary` (inkl. Invariante „Exit-Code 0 nur ohne Probleme"), grüner Godot-Dry-Run, `--repo` mit lokalem Repository inklusive **Pfad-Escape-Schutz** und Alternativ-Vorschlag bei fehlendem Unterordner, `--zip`-Quelle, `--list-projects` (verschachtelt und ehrlich leer), `find_chromium_binary` (nur ausführbare Dateien). |
+| **Die Messung selbst ist getestet** | Drei Tests halten fest, dass `.coveragerc` Subprozesse misst, die CI `COVERAGE_PROCESS_START` setzt und `coverage combine` aufruft und die Schwelle nicht unter 50 % fällt. |
+| **Mehr Tests** | **296 Kern-Tests** (+17), Coverage **61 %**. |
+
 ## Neu in v1.4.19 — der gemeinsame Cache hält parallele Läufe aus
 
 | Bereich | Was v1.4.19 bringt |
@@ -558,7 +567,7 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 279 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 40 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
+| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 296 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 55 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (fünf offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
 | `godot-compat` | **älteste unterstützte Godot-Version (4.3-stable)** auf einer offiziellen Demo + Tag-Tabelle gegen die echten Release-Tags (`tests/check_godot_tags.py`) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + **10 (echter Godot-HTML5-Export im Browser)** + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |

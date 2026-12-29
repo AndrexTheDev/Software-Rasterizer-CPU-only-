@@ -1,0 +1,13 @@
+# Coverage-Konfiguration (v1.4.20)
+#
+# `parallel = true` + `COVERAGE_PROCESS_START` messen auch die **Kindprozesse** mit. Das ist hier
+# entscheidend: ein großer Teil der Kern-Tests startet `see_game.py` als eigenen Prozess (CLI-Vertrag,
+# `--dry-run`, `--list-projects`, Fehlerpfade). Ohne diese Einstellung zählte nur der Elternprozess —
+# die Abdeckung der eigentlichen Kommandozeilen-Wege war damit unsichtbar (gemessen 51 % statt ~60 %).
+[run]
+source = see_game
+parallel = true
+
+[report]
+omit =
+    tests/*
