@@ -3,6 +3,29 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.18] — 2026-12-28
+
+### Behoben
+- **`kill_active_children` konnte eine fremde Prozessgruppe abschießen.** Gemerkt wurde nur die PID
+  des Kindes. PIDs werden aber wiederverwendet: Endet das Kind, bevor der Abbruch-Handler läuft (oder
+  vergeht zwischen zwei Läufen genug Zeit), gehört dieselbe PID einem beliebigen anderen Prozess — und
+  `killpg(pid, SIGKILL)` trifft dann dessen **ganze Gruppe** (Editor, Browser, fremder Build). Jetzt
+  wird zu jeder PID die Startzeit aus `/proc/<pid>/stat` (Feld 22) gespeichert und vor dem Töten
+  verglichen; passt sie nicht mehr, wird der Eintrag verworfen und **nichts** getötet.
+- **Zwei gleichzeitige Läufe im selben `--work-dir` teilten sich ein HOME.** `isolated_home` lag fest
+  unter dem Arbeitsordner, also schrieben beide Läufe in dieselbe Godot-Editor-Konfiguration
+  (`editor_settings-4.x.tres`), dieselben XDG-Caches und dasselbe `TMPDIR` — mit sporadischen,
+  schwer reproduzierbaren Fehlern. Jetzt bekommt **jeder Lauf sein eigenes** HOME
+  (`run_…/isolated_home`); der geteilte Godot-Download-Cache bleibt bewusst geteilt (er wird per
+  SHA-512 geprüft). Das Chromium-CLI-Profil hat zusätzlich PID + Nanosekunden im Namen, statt nur die
+  Sekunde — zwei Läufe in derselben Sekunde konnten sich vorher ein Profil teilen.
+
+### Hinzugefügt
+- **8 neue Kern-Tests** (260 → **268**): Startzeit-Identität, „recycelte PID wird nicht gekillt"
+  (echter Kindprozess, absichtlich falsche Startzeit), „eigene Gruppe wird gekillt", keine
+  PID-Leichen nach `run_proc`, eigenes HOME pro Lauf, rückwärtskompatibler Default, `DISPLAY` wird
+  nie durchgereicht.
+
 ## [1.4.17] — 2026-12-28
 
 ### Behoben

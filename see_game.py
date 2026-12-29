@@ -60,7 +60,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.4.17"
+VERSION = "1.4.18"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -135,8 +135,42 @@ def log(msg: str) -> None:
     print(f"[GameSight] {scrub_secrets(str(msg))}", flush=True)
 
 
-_ACTIVE_PGIDS: "set[int]" = set()
+# Laufende Kind-Prozessgruppen: PID -> Startzeit-Ticks aus /proc/<pid>/stat (Linux) bzw. None.
+# Nur die PID zu merken reicht nicht: PIDs werden wiederverwendet, und `killpg` auf eine
+# recycelte PID träfe eine **fremde** Prozessgruppe (v1.4.18).
+_ACTIVE_PGIDS: "Dict[int, Optional[int]]" = {}
 _IS_WINDOWS = os.name == "nt"
+
+
+def _proc_start_ticks(pid: int) -> Optional[int]:
+    """Startzeit eines Prozesses in Clock-Ticks (Feld 22 aus /proc/<pid>/stat); None, wenn unlesbar.
+
+    Damit lässt sich eine PID eindeutig identifizieren: nach dem Ende des Kindes kann dieselbe
+    PID an einen beliebigen anderen Prozess gehen — die Startzeit passt dann nicht mehr.
+    """
+    if _IS_WINDOWS:
+        return None
+    try:
+        with open(f"/proc/{int(pid)}/stat", "rb") as fh:
+            data = fh.read(4096)
+    except (OSError, ValueError, TypeError):
+        return None
+    # Der Kommandoname (Feld 2) steht in Klammern und darf Leerzeichen/Klammern enthalten.
+    try:
+        rest = data[data.rindex(b")") + 2:].split()
+        return int(rest[19])
+    except (ValueError, IndexError):
+        return None
+
+
+def _same_process(pid: int, start_ticks: Optional[int]) -> bool:
+    """Ist die PID noch **unser** Kindprozess? (Ohne Startzeit-Angabe: im Zweifel ja.)"""
+    if start_ticks is None:
+        return True
+    current = _proc_start_ticks(pid)
+    if current is None:
+        return True  # Prozess weg oder /proc nicht lesbar -> killpg scheitert harmlos
+    return current == start_ticks
 
 
 def _group_popen_kwargs() -> Dict[str, Any]:
@@ -198,13 +232,19 @@ def install_abort_handlers() -> List[int]:
 
 
 def kill_active_children() -> None:
-    """Beendet alle noch laufenden Kind-Prozessgruppen (z. B. bei Strg-C)."""
-    for pid in list(_ACTIVE_PGIDS):
+    """Beendet alle noch laufenden Kind-Prozessgruppen (z. B. bei Strg-C).
+
+    Eine PID, die inzwischen einem **anderen** Prozess gehört (PID-Wiederverwendung), wird
+    übersprungen — sonst würde ein Abbruch eine fremde Prozessgruppe mit `SIGKILL` treffen.
+    """
+    for pid, start_ticks in list(_ACTIVE_PGIDS.items()):
+        _ACTIVE_PGIDS.pop(pid, None)
+        if not _same_process(pid, start_ticks):
+            continue
         try:
             _kill_process_group(pid, hard=True)
         except Exception:
             continue
-        _ACTIVE_PGIDS.discard(pid)
 
 
 def platform_support_note(platform: Optional[str] = None, os_name: Optional[str] = None) -> str:
@@ -246,7 +286,7 @@ def run_proc(
         errors="replace",
         **_group_popen_kwargs(),
     )
-    _ACTIVE_PGIDS.add(p.pid)
+    _ACTIVE_PGIDS[p.pid] = _proc_start_ticks(p.pid)
     timed_out = False
     try:
         out, err = p.communicate(timeout=timeout_s)
@@ -265,7 +305,7 @@ def run_proc(
             out, err = p.communicate(timeout=10)
         except Exception:
             out, err = "", "(Prozess wurde beendet)"
-    _ACTIVE_PGIDS.discard(p.pid)
+    _ACTIVE_PGIDS.pop(p.pid, None)
     out = out or ""
     err = err or ""
     if redact:
@@ -567,9 +607,17 @@ def release_run_lock(lock_path: Optional[Path]) -> None:
         return
 
 
-def make_isolated_env(work_base: Path, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+def make_isolated_env(work_base: Path, extra: Optional[Dict[str, str]] = None,
+                      home_dir: Optional[Path] = None) -> Dict[str, str]:
+    """Umgebung für Godot/Chromium/dotnet mit eigenem HOME.
+
+    `home_dir` sollte der **Lauf-eigene** Ordner sein (`run_…/isolated_home`): teilen sich zwei
+    gleichzeitige Läufe im selben `--work-dir` ein HOME, schreiben beide in dieselbe
+    Godot-Editor-Konfiguration und dieselben Caches — das führt zu kaputten Einstellungen und
+    sporadischen Fehlern (v1.4.18).
+    """
     env = os.environ.copy()
-    home = work_base / "isolated_home"
+    home = Path(home_dir) if home_dir else work_base / "isolated_home"
     for sub in ("", ".config", ".local/share", ".cache"):
         p = (Path(str(home) + "/" + sub)) if sub else home
         p.mkdir(parents=True, exist_ok=True)
@@ -1477,7 +1525,8 @@ def ensure_godot_binary(args: argparse.Namespace, minor: Optional[str], work_bas
     return str(exe_path), f"heruntergeladen von GitHub Releases ({tag}{' Mono/.NET' if mono else ''}){suffix}"
 
 
-def ensure_dotnet_sdk(args: argparse.Namespace, work_base: Path) -> Tuple[str, Dict[str, str], str]:
+def ensure_dotnet_sdk(args: argparse.Namespace, work_base: Path,
+                      home_dir: Optional[Path] = None) -> Tuple[str, Dict[str, str], str]:
     """
     Liefert (dotnet_binary, extra_env, hinweis). Bevorzugt vorhandenes System-dotnet,
     sonst gecachtes SDK unter work_base/dotnet_sdk, sonst Installation ohne Root nach dort
@@ -1541,7 +1590,7 @@ def ensure_dotnet_sdk(args: argparse.Namespace, work_base: Path) -> Tuple[str, D
         return "", dict(denv_common), "Konnte dotnet-install.sh nicht von Microsoft laden."
 
     bash_bin = shutil.which("bash") or "/bin/bash"
-    env_install = make_isolated_env(work_base, denv_common)
+    env_install = make_isolated_env(work_base, denv_common, home_dir=home_dir)
     log(f"Installiere .NET SDK ({channel}) rootless nach {cached_root} (Download ca. 200 MB, nur bei C#-Projekten ohne dotnet) ...")
     rc, out, err, to = run_proc(
         [bash_bin, str(script_path), "--channel", channel, "--install-dir", str(cached_root)],
@@ -2787,7 +2836,7 @@ def inspect_godot(
     denv: Dict[str, str] = {}
     dotnet_exe = ""
     if pg["has_csharp"]:
-        dotnet_exe, denv, dn_note = ensure_dotnet_sdk(args, work_base)
+        dotnet_exe, denv, dn_note = ensure_dotnet_sdk(args, work_base, home_dir=run_dir / "isolated_home")
         csharp_info["dotnet_note"] = dn_note
         csharp_info["dotnet_exe"] = dotnet_exe
         log(dn_note)
@@ -2796,7 +2845,7 @@ def inspect_godot(
             # Relevante Umgebungsvariablen für dotnet (build) UND godot (hostfxr) kombinieren:
             denv["PATH"] = env_path_add + os.pathsep + denv.get("PATH", os.environ.get("PATH", ""))
 
-    env = make_isolated_env(work_base, denv)
+    env = make_isolated_env(work_base, denv, home_dir=run_dir / "isolated_home")
     # PATH muss für Godot (damit es 'dotnet' findet) und für Subprozess-aufrufe stimmen:
     if dotnet_exe:
         dp_dir = str(Path(dotnet_exe).resolve().parent)
@@ -3309,8 +3358,9 @@ def inspect_web(
     args: argparse.Namespace,
     out_dir: Path,
     work_base: Path,
+    run_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    env = make_isolated_env(work_base)
+    env = make_isolated_env(work_base, home_dir=(Path(run_dir) / "isolated_home") if run_dir else None)
     log_dir = out_dir / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     shots_dir = out_dir / "shots"
@@ -3717,7 +3767,7 @@ def inspect_web(
                 )
             else:
                 for i, budget in enumerate((2000, 6000), start=1):
-                    prof = work_base / f"chrome_prof_{i}_{int(time.time())}"
+                    prof = work_base / f"chrome_prof_{i}_{os.getpid()}_{time.time_ns()}"
                     prof.mkdir(parents=True, exist_ok=True)
                     fp = shots_dir / f"cli_{i:02d}.png"
                     cmd = [
@@ -5279,7 +5329,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 log(f"Nutze Godot-Projektordner in Kopie: {godot_iso}")
             res = inspect_godot(godot_iso, args, out_dir, work_base, run_dir)
         else:
-            res = inspect_web(iso, args, out_dir, work_base)
+            res = inspect_web(iso, args, out_dir, work_base, run_dir)
 
         elapsed = time.time() - t_start
         summary = write_reports(out_dir, args, src_info, res, elapsed)

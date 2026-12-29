@@ -19,10 +19,10 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 |---|---|---|
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
-| Grüne Prüfungen in CI | – | ✅ **641 Prüfungen** (v1.4.17) — Lint 290 (260 Kern-Tests, Coverage **50 %** mit Schwelle 40 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Godot-Kompatibilität 13 (echter Lauf mit 4.3-stable + 12 Tag-Prüfungen), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 260/260 (9 POSIX-Skips)** |
-| Echte Defekte gefunden | – | **14 — alle behoben** (+3 Härtungen) |
+| Grüne Prüfungen in CI | – | ✅ **657 Prüfungen** (v1.4.18) — Lint 298 (268 Kern-Tests, Coverage **50 %** mit Schwelle 40 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Godot-Kompatibilität 13 (echter Lauf mit 4.3-stable + 12 Tag-Prüfungen), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 268/268 (9 POSIX-Skips)** |
+| Echte Defekte gefunden | – | **16 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
-| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **260** (v1.4.17) |
+| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **268** (v1.4.18) |
 
 ---
 
@@ -271,6 +271,24 @@ Summe v1.4.5: **493 Prüfungen** (223 Linux-Jobs + 270 Plattform-Matrix) — plu
 Hinweis zur Reproduzierbarkeit: Die macOS-Läufe hingen mehrfach >15 Minuten in der Runner-Warteschlange und wurden
 von GitHub **abgebrochen** (`cancelled`) — das ist Infrastruktur, kein Testfehler; der Windows-Leg läuft in ~30 s.
 Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workflow run ci.yml`), Windows bei jedem Push.
+
+**CI-Nachweis v1.4.18** (Lauf `52630219996`, alle Jobs grün; `platform-macos` weiterhin nur auf Abruf):
+
+| Job | Ergebnis |
+|---|---|
+| `lint-and-core` | **268** Kern-Tests OK, Coverage **50 %** (Schwelle 40 % greift), Suite 1+1b **14/14**, Disk-voll-Test **16/16** |
+| `godot-e2e` | Suite **39/39** (5 offizielle Demos), Härtetests **13/13** |
+| `godot-compat` | **12/12 Tag-Prüfungen OK** + **1/1 echter Lauf mit Godot 4.3-stable** |
+| `web-e2e` | Suite **14/14** (echter Godot-HTML5-Export), Härtetests **6/6** |
+| `csharp-e2e` | Suite **6/6** |
+| `platform-windows` | **268/268 OK, 9 übersprungen** (POSIX-Sonderdatei-/Signal-Tests) |
+
+Summe v1.4.18: **657 Prüfungen** (298 + 52 + 13 + 20 + 6 + 268).
+
+**Fünfzehnter und sechzehnter echter Befund (v1.4.18):** `kill_active_children` tötete über eine
+wiederverwendete PID eine **fremde** Prozessgruppe (jetzt Startzeit-Vergleich über `/proc/<pid>/stat`),
+und zwei gleichzeitige Läufe im selben `--work-dir` teilten sich HOME samt Godot-Editor-Konfiguration
+(jetzt eigenes `run_…/isolated_home`, Chromium-Profil mit PID + Nanosekunden).
 
 **CI-Nachweis v1.4.17** (Lauf `52618722060`, alle Jobs grün; `platform-macos` weiterhin nur auf Abruf):
 

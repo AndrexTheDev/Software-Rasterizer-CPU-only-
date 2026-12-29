@@ -925,7 +925,7 @@ class TestSignalAbort(TmpMixin, unittest.TestCase):
             "sg.install_abort_handlers()\n"
             "try:\n"
             "    p = subprocess.Popen(['sh', '-c', 'echo $$ > ' + pidfile + '; sleep 30'], **sg._group_popen_kwargs())\n"
-            "    sg._ACTIVE_PGIDS.add(p.pid)\n"
+            "    sg._ACTIVE_PGIDS[p.pid] = sg._proc_start_ticks(p.pid)\n"
             "    time.sleep(1.0)\n"
             "    os.kill(os.getpid(), signal.SIGTERM)\n"
             "    time.sleep(30)\n"
@@ -2867,6 +2867,98 @@ class TestHealthCheckCoverage(TmpMixin, unittest.TestCase):
         self.assertIn("Godot-Demos (Cache)", r.stdout)
         self.assertIn("fetch_export_templates.py", r.stdout)
         self.assertIn("fetch_godot_demo.py", r.stdout)
+
+
+class TestProcessGroupIdentity(TmpMixin, unittest.TestCase):
+    """v1.4.18: `kill_active_children` darf nur **unsere** Kindprozessgruppen treffen.
+
+    PIDs werden wiederverwendet. Wer nur die PID merkt, killt beim Abbruch irgendwann eine fremde
+    Prozessgruppe (z. B. den Browser des Nutzers). Deshalb wird zusätzlich die Startzeit aus
+    `/proc/<pid>/stat` gemerkt und vor dem `killpg` verglichen.
+    """
+
+    def _sleeper(self):
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             **sg._group_popen_kwargs())
+        self.addCleanup(self._reap, p)
+        time.sleep(0.3)
+        return p
+
+    @staticmethod
+    def _reap(p):
+        try:
+            sg._kill_process_group(p.pid, hard=True)
+        except Exception:
+            pass
+        try:
+            p.wait(timeout=10)
+        except Exception:
+            pass
+
+    def test_start_ticks_identify_a_process(self):
+        if os.name == "nt":
+            self.skipTest("kein /proc auf Windows")
+        own = sg._proc_start_ticks(os.getpid())
+        if own is None:
+            self.skipTest("kein /proc verfügbar")
+        self.assertIsInstance(own, int)
+        self.assertEqual(sg._proc_start_ticks(os.getpid()), own, "Startzeit ist stabil")
+        self.assertIsNone(sg._proc_start_ticks(999999999))
+
+    def test_recycled_pid_is_not_killed(self):
+        """Startzeit passt nicht -> der (fremde) Prozess bleibt am Leben."""
+        if os.name == "nt":
+            self.skipTest("killpg-Semantik ist POSIX")
+        sleeper = self._sleeper()
+        ticks = sg._proc_start_ticks(sleeper.pid)
+        if ticks is None:
+            self.skipTest("kein /proc verfügbar")
+        sg._ACTIVE_PGIDS[sleeper.pid] = ticks + 12345      # simulierte Wiederverwendung
+        try:
+            sg.kill_active_children()
+        finally:
+            self.assertNotIn(sleeper.pid, sg._ACTIVE_PGIDS, "Eintrag muss trotzdem verschwinden")
+        self.assertIsNone(sleeper.poll(), "fremde PID darf NICHT gekillt werden")
+
+    def test_own_process_group_is_killed(self):
+        if os.name == "nt":
+            self.skipTest("killpg-Semantik ist POSIX")
+        sleeper = self._sleeper()
+        ticks = sg._proc_start_ticks(sleeper.pid)
+        sg._ACTIVE_PGIDS[sleeper.pid] = ticks
+        sg.kill_active_children()
+        self.assertIsNotNone(sleeper.wait(timeout=15), "eigene Gruppe muss beendet werden")
+        self.assertNotIn(sleeper.pid, sg._ACTIVE_PGIDS)
+
+    def test_run_proc_leaves_no_entry_behind(self):
+        sg.run_proc([sys.executable, "-c", "print('hi')"], timeout_s=60)
+        self.assertEqual(sg._ACTIVE_PGIDS, {}, "nach dem Lauf darf keine PID zurückbleiben")
+
+
+class TestPerRunIsolation(TmpMixin, unittest.TestCase):
+    """v1.4.18: Zwei Läufe im selben --work-dir dürfen sich kein HOME teilen."""
+
+    def test_home_dir_is_used(self):
+        home = self.tmp / "run_x" / "isolated_home"
+        env = sg.make_isolated_env(self.tmp, home_dir=home)
+        self.assertEqual(env["HOME"], str(home))
+        self.assertEqual(env["XDG_CONFIG_HOME"], str(home / ".config"))
+        self.assertTrue((home / ".cache").is_dir())
+
+    def test_two_runs_get_different_homes(self):
+        env_a = sg.make_isolated_env(self.tmp, home_dir=self.tmp / "run_a" / "isolated_home")
+        env_b = sg.make_isolated_env(self.tmp, home_dir=self.tmp / "run_b" / "isolated_home")
+        self.assertNotEqual(env_a["HOME"], env_b["HOME"])
+
+    def test_default_home_stays_backwards_compatible(self):
+        env = sg.make_isolated_env(self.tmp)
+        self.assertEqual(env["HOME"], str(self.tmp / "isolated_home"))
+
+    def test_work_dir_wins_over_hostile_home(self):
+        env = sg.make_isolated_env(self.tmp)          # HOME des Nutzers darf nie durchsickern
+        self.assertNotEqual(env["HOME"], os.environ.get("HOME"))
+        self.assertNotIn("DISPLAY", env)
 
 
 class TestReportFuzz(ReportFixtureMixin, unittest.TestCase):
