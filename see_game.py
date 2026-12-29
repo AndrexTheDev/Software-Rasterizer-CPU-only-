@@ -60,7 +60,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.4.18"
+VERSION = "1.4.19"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -605,6 +605,105 @@ def release_run_lock(lock_path: Optional[Path]) -> None:
         return
     except OSError:
         return
+
+
+CACHE_LOCK_TIMEOUT_S = 900.0   # so lange warten parallele Läufe auf ein großes Download-Ergebnis
+CACHE_LOCK_STALE_S = 3600.0    # älter gilt als Karteileiche (ein Lauf lädt nie stundenlang)
+
+
+class CacheLock:
+    """Sperrdatei für **gemeinsam genutzte** Caches (Godot-Download, rootless .NET-SDK).
+
+    Zwei gleichzeitige Läufe mit demselben `--work-dir` luden bisher in **dieselbe** ZIP-Datei und
+    entpackten in **denselben** Ordner: ein Lauf konnte dem anderen gerade die halbe Binary unter den
+    Füßen wegräumen (`rmtree` vor dem Entpacken). Die Sperre serialisiert nur das Befüllen des Caches;
+    ist der Cache fertig, laufen alle Läufe ohne Sperre weiter.
+
+    Es wird nie blockiert, wenn es nicht sein muss: nach `timeout_s` wird ohne Sperre weitergearbeitet
+    (ein Cache ist ein Beschleuniger, kein Grund für einen hängenden Lauf). Karteileichen toter
+    Prozesse werden übernommen.
+    """
+
+    def __init__(self, path: Path, timeout_s: float = CACHE_LOCK_TIMEOUT_S,
+                 stale_s: float = CACHE_LOCK_STALE_S, poll_s: float = 0.2):
+        self.path = Path(path)
+        self.timeout_s = float(timeout_s)
+        self.stale_s = float(stale_s)
+        self.poll_s = max(0.01, float(poll_s))
+        self.acquired = False
+        self.waited_s = 0.0
+
+    def _payload(self) -> Dict[str, Any]:
+        return {
+            "pid": os.getpid(),
+            "host": platform.node() or "?",
+            "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "purpose": "cache",
+        }
+
+    def _is_stale(self, info: Optional[Dict[str, Any]]) -> bool:
+        if info is None:
+            # Kaputt/leer: erst nach einer Weile übernehmen (jemand schreibt sie evtl. gerade).
+            try:
+                return (time.time() - self.path.stat().st_mtime) >= LOCK_STALE_SECONDS
+            except OSError:
+                return False
+        host = info.get("host")
+        if host and host != (platform.node() or "?"):
+            return False  # fremder Rechner (Netzlaufwerk) -> im Zweifel respektieren
+        if info.get("pid") is not None and not _pid_alive(info.get("pid")):
+            return True
+        try:
+            return (time.time() - self.path.stat().st_mtime) >= self.stale_s
+        except OSError:
+            return False
+
+    def acquire(self) -> bool:
+        t0 = time.time()
+        while True:
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            except FileExistsError:
+                info = read_run_lock(self.path)
+                if self._is_stale(info):
+                    log(f"Cache-Sperre {self.path.name} ist eine Karteileiche (PID {info.get('pid') if info else '?'}) — wird übernommen.")
+                    try:
+                        self.path.unlink()
+                    except OSError:
+                        pass
+                    continue
+                if (time.time() - t0) >= self.timeout_s:
+                    self.waited_s = time.time() - t0
+                    log(f"Warnung: Cache-Sperre {self.path.name} blieb {self.timeout_s:.1f} s belegt "
+                        f"(PID {info.get('pid') if info else '?'}) — fahre ohne Sperre fort.")
+                    return False
+                time.sleep(self.poll_s)
+                continue
+            except OSError:
+                # Kein Schreibrecht im Cache-Ordner: dann eben ohne Sperre (nie hart scheitern).
+                return False
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(self._payload(), fh, ensure_ascii=False)
+            self.acquired = True
+            self.waited_s = time.time() - t0
+            return True
+
+    def release(self) -> None:
+        if not self.acquired:
+            return
+        self.acquired = False
+        try:
+            self.path.unlink()
+        except OSError:
+            return
+
+    def __enter__(self) -> "CacheLock":
+        self.acquire()
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.release()
 
 
 def make_isolated_env(work_base: Path, extra: Optional[Dict[str, str]] = None,
@@ -1391,16 +1490,60 @@ def verify_download_checksum(zip_path: Path, sums: Dict[str, str]) -> str:
 
 
 def download_file(url: str, dest: Path, timeout_s: float = 180) -> None:
+    """Lädt `url` nach `dest` — erst in eine `.part`-Datei, dann atomar umbenennen.
+
+    Warum: zwei gleichzeitige Läufe (oder ein abgebrochener Download) schrieben bisher direkt in die
+    Zieldatei. Die halbfertige ZIP-Datei sah danach wie ein gültiger Cache-Eintrag aus (v1.4.19).
+    """
+    dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    curl = shutil.which("curl")
-    if curl:
-        rc, out, err, to = run_proc([curl, "-fSL", "--retry", "2", url, "-o", str(dest)], timeout_s=timeout_s)
-        if rc == 0 and dest.exists() and dest.stat().st_size > 1024:
-            return
-        raise RuntimeError(f"Download fehlgeschlagen für {url} (curl rc={rc}, timeout={to}): {err[-300:]}")
-    req = urllib.request.Request(url, headers={"User-Agent": "GameSight/1.0"})
-    with urllib.request.urlopen(req, timeout=timeout_s) as r, open(dest, "wb") as f:
-        shutil.copyfileobj(r, f)
+    part = dest.with_name(f"{dest.name}.part{os.getpid()}")
+    try:
+        curl = shutil.which("curl")
+        if curl:
+            rc, out, err, to = run_proc([curl, "-fSL", "--retry", "2", url, "-o", str(part)], timeout_s=timeout_s)
+            if rc == 0 and part.exists() and part.stat().st_size > 1024:
+                os.replace(part, dest)
+                return
+            raise RuntimeError(f"Download fehlgeschlagen für {url} (curl rc={rc}, timeout={to}): {err[-300:]}")
+        req = urllib.request.Request(url, headers={"User-Agent": "GameSight/1.0"})
+        with urllib.request.urlopen(req, timeout=timeout_s) as r, open(part, "wb") as f:
+            shutil.copyfileobj(r, f)
+        if part.stat().st_size <= 1024:
+            raise RuntimeError(f"Download zu klein für {url} ({part.stat().st_size} Bytes)")
+        os.replace(part, dest)
+    finally:
+        if part.exists():
+            try:
+                part.unlink()
+            except OSError:
+                pass
+
+
+def unpack_zip_atomic(zf_path: Path, dest_dir: Path) -> None:
+    """Entpackt ein ZIP sicher (Zip-Slip-Schutz) in einen Temp-Ordner und ersetzt dann `dest_dir`.
+
+    Ein paralleler Lauf sieht so **nie** einen halb gefüllten Ordner: entweder der alte Stand oder
+    der vollständige neue.
+    """
+    zf_path = Path(zf_path)
+    dest_dir = Path(dest_dir)
+    staging = dest_dir.with_name(f".tmp_{dest_dir.name}_{os.getpid()}_{int(time.time() * 1000)}")
+    try:
+        staging.mkdir(parents=True, exist_ok=False)
+        with zipfile.ZipFile(zf_path) as z:
+            root = staging.resolve()
+            for info in z.infolist():
+                mp = (staging / info.filename).resolve()
+                if mp != root and root not in mp.parents:
+                    raise RuntimeError(f"Unsicherer Pfad im Godot-Archiv: {info.filename}")
+            z.extractall(staging)
+        if dest_dir.exists():
+            shutil.rmtree(dest_dir)
+        os.replace(staging, dest_dir)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 def ensure_godot_binary(args: argparse.Namespace, minor: Optional[str], work_base: Path, mono: bool = False) -> Tuple[str, str]:
@@ -1473,56 +1616,60 @@ def ensure_godot_binary(args: argparse.Namespace, minor: Optional[str], work_bas
                 continue
             return str(cand_bin), f"Cache ({tag}{'_mono (.NET)' if mono else ''})"
 
-    log(f"Lade Godot {tag}{' (.NET/Mono)' if mono else ''} von GitHub herunter (Cache: {cache_dir}) ...")
+    # Gemeinsamer Cache: nur **ein** Lauf lädt/entpackt gleichzeitig (v1.4.19). Vorher konnte ein
+    # zweiter Lauf den Ordner dem ersten unter den Füßen wegräumen (`rmtree` vor dem Entpacken).
     zip_url = f"https://github.com/godotengine/godot/releases/download/{tag}/{zip_base}.zip"
     zf_path = cache_dir / f"{zip_base}.zip"
-    download_file(zip_url, zf_path, timeout_s=300)
-    # Supply-Chain-Schutz: Download gegen die offizielle SHA512-SUMS.txt der Release prüfen.
-    # (Die Prüfsummenliste selbst wird ebenfalls über HTTPS geladen — Restrisiko bleibt, ist aber
-    # deutlich kleiner als ein ungeprüftes Binary, und erkennt CDN-/Proxy-Manipulationen.)
-    sums = fetch_release_sums(tag, zf_path)
-    checksum_state = verify_download_checksum(zf_path, sums)
-    if checksum_state.startswith("verified"):
-        log(f"Godot-Download per SHA-512 verifiziert ({zf_path.name}).")
-    else:
-        log(f"HINWEIS: Godot-Download NICHT verifizierbar ({checksum_state.split(':', 1)[1]}).")
-    if bin_dir.exists():
-        shutil.rmtree(bin_dir)
-    bin_dir.mkdir(parents=True, exist_ok=True)
-    dest_res = bin_dir.resolve()
-    with zipfile.ZipFile(zf_path) as z:
-        for info in z.infolist():
-            mp = (bin_dir / info.filename).resolve()
-            if mp != dest_res and dest_res not in mp.parents:
-                raise RuntimeError(f"Unsicherer Pfad im Godot-Archiv: {info.filename}")
-        z.extractall(bin_dir)
+    lock = CacheLock(cache_dir / f".{tag}{'_mono' if mono else ''}.cache.lock")
+    lock.acquire()
     try:
-        zf_path.unlink()
-    except Exception:
-        pass
-    exe_path = None
-    for p in cand_paths[:2] + [bin_dir / zip_base / inner_bin_name, bin_dir / inner_bin_name]:
-        if p.exists() and p.is_file():
-            exe_path = p
-            break
-    if exe_path is None:
-        for p in bin_dir.rglob(inner_bin_name):
-            if p.is_file() and (not mono or (p.parent / "GodotSharp").is_dir()):
+        # Doppelprüfung: ein paralleler Lauf kann den Cache in der Wartezeit fertig gefüllt haben.
+        for cand_bin in cand_paths:
+            if cand_bin.exists() and cand_bin.is_file() and (not mono or (cand_bin.parent / "GodotSharp").is_dir()):
+                log(f"Godot {tag} war nach dem Warten auf einen parallelen Lauf bereits im Cache "
+                    f"({lock.waited_s:.1f} s Wartezeit).")
+                return str(cand_bin), f"Cache ({tag}{'_mono (.NET)' if mono else ''}), parallel gefüllt"
+        log(f"Lade Godot {tag}{' (.NET/Mono)' if mono else ''} von GitHub herunter (Cache: {cache_dir}) ...")
+        download_file(zip_url, zf_path, timeout_s=300)
+        # Supply-Chain-Schutz: Download gegen die offizielle SHA512-SUMS.txt der Release prüfen.
+        # (Die Prüfsummenliste selbst wird ebenfalls über HTTPS geladen — Restrisiko bleibt, ist aber
+        # deutlich kleiner als ein ungeprüftes Binary, und erkennt CDN-/Proxy-Manipulationen.)
+        sums = fetch_release_sums(tag, zf_path)
+        checksum_state = verify_download_checksum(zf_path, sums)
+        if checksum_state.startswith("verified"):
+            log(f"Godot-Download per SHA-512 verifiziert ({zf_path.name}).")
+        else:
+            log(f"HINWEIS: Godot-Download NICHT verifizierbar ({checksum_state.split(':', 1)[1]}).")
+        unpack_zip_atomic(zf_path, bin_dir)
+        try:
+            zf_path.unlink()
+        except Exception:
+            pass
+        exe_path = None
+        for p in cand_paths[:2] + [bin_dir / zip_base / inner_bin_name, bin_dir / inner_bin_name]:
+            if p.exists() and p.is_file():
                 exe_path = p
                 break
-    if exe_path is None:
-        raise RuntimeError(f"Keine Godot-Binary ({inner_bin_name}) nach dem Entpacken in {bin_dir} gefunden.")
-    exe_path.chmod(0o755)
-    try:
-        (bin_dir / ".verified_sha512.json").write_text(
-            json.dumps({"file": zf_path.name, "checksum": checksum_state, "tag": tag,
-                        "sums_source": "SHA512-SUMS.txt der GitHub-Release"}, indent=2),
-            encoding="utf-8",
-        )
-    except Exception:
-        pass
-    suffix = " (SHA-512 verifiziert)" if checksum_state.startswith("verified") else " (ohne Prüfsumme!)"
-    return str(exe_path), f"heruntergeladen von GitHub Releases ({tag}{' Mono/.NET' if mono else ''}){suffix}"
+        if exe_path is None:
+            for p in bin_dir.rglob(inner_bin_name):
+                if p.is_file() and (not mono or (p.parent / "GodotSharp").is_dir()):
+                    exe_path = p
+                    break
+        if exe_path is None:
+            raise RuntimeError(f"Keine Godot-Binary ({inner_bin_name}) nach dem Entpacken in {bin_dir} gefunden.")
+        exe_path.chmod(0o755)
+        try:
+            (bin_dir / ".verified_sha512.json").write_text(
+                json.dumps({"file": zf_path.name, "checksum": checksum_state, "tag": tag,
+                            "sums_source": "SHA512-SUMS.txt der GitHub-Release"}, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+        suffix = " (SHA-512 verifiziert)" if checksum_state.startswith("verified") else " (ohne Prüfsumme!)"
+        return str(exe_path), f"heruntergeladen von GitHub Releases ({tag}{' Mono/.NET' if mono else ''}){suffix}"
+    finally:
+        lock.release()
 
 
 def ensure_dotnet_sdk(args: argparse.Namespace, work_base: Path,
@@ -1591,11 +1738,24 @@ def ensure_dotnet_sdk(args: argparse.Namespace, work_base: Path,
 
     bash_bin = shutil.which("bash") or "/bin/bash"
     env_install = make_isolated_env(work_base, denv_common, home_dir=home_dir)
-    log(f"Installiere .NET SDK ({channel}) rootless nach {cached_root} (Download ca. 200 MB, nur bei C#-Projekten ohne dotnet) ...")
-    rc, out, err, to = run_proc(
-        [bash_bin, str(script_path), "--channel", channel, "--install-dir", str(cached_root)],
-        cwd=work_base, env=env_install, timeout_s=420, log_file=work_base / "dotnet_install.log",
-    )
+    # Gemeinsamer SDK-Cache: zwei Läufe dürfen nicht gleichzeitig in denselben Ordner installieren
+    # (dotnet-install.sh schreibt hunderte Dateien; ein zweiter Lauf sähe ein halbes SDK, v1.4.19).
+    lock = CacheLock(work_base / ".dotnet_sdk.cache.lock")
+    lock.acquire()
+    try:
+        if cached_exe.exists() and cached_exe.is_file():
+            rc_c, out_c, err_c, _ = run_proc([str(cached_exe), "--version"], timeout_s=25, env=env_install)
+            if rc_c == 0:
+                ver_c = (out_c + " " + err_c).strip().splitlines()[0]
+                return wrap(str(cached_exe), cached_root,
+                            f"Rootless .NET SDK aus Cache ({ver_c}, parallel installiert, {cached_root})")
+        log(f"Installiere .NET SDK ({channel}) rootless nach {cached_root} (Download ca. 200 MB, nur bei C#-Projekten ohne dotnet) ...")
+        rc, out, err, to = run_proc(
+            [bash_bin, str(script_path), "--channel", channel, "--install-dir", str(cached_root)],
+            cwd=work_base, env=env_install, timeout_s=420, log_file=work_base / "dotnet_install.log",
+        )
+    finally:
+        lock.release()
     if rc != 0 or not cached_exe.exists():
         tail = (out + "\n" + err)[-500:]
         return "", dict(denv_common), f"Rootless .NET SDK Installation schlug fehl (rc={rc}, timeout={to}): {tail}"

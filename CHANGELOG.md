@@ -3,6 +3,37 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.19] — 2026-12-28
+
+### Behoben
+- **Zwei gleichzeitige Läufe konnten sich den Godot-Cache zerstören.** Beide luden in **dieselbe**
+  ZIP-Datei (`godot_cache/Godot_v…zip`) und entpackten in **denselben** Ordner — inklusive
+  `shutil.rmtree(bin_dir)` vor dem Entpacken. Fiel der zweite Lauf genau in dieses Fenster, sah er
+  eine halb entpackte oder gerade gelöschte Binary (und lud 100 MB erneut). Jetzt serialisiert eine
+  **Cache-Sperre** nur das Befüllen; nach dem Warten wird erneut geprüft, ob ein paralleler Lauf
+  inzwischen fertig ist.
+- **Halbe Downloads sahen wie gültige Cache-Einträge aus.** `download_file` schrieb direkt in die
+  Zieldatei: brach ein Download ab (Strg-C, Timeout, volle Platte), blieb eine abgeschnittene ZIP-Datei
+  liegen. Jetzt wird in `<name>.part<pid>` geladen und erst nach Erfolg atomar umbenannt
+  (`os.replace`); bei Fehlern wird die Teil-Datei entfernt und ein vorhandener Cache bleibt unberührt.
+- **Entpacken war nicht atomar.** Neues `unpack_zip_atomic()` entpackt in einen Temp-Ordner
+  (`.tmp_…`) und ersetzt dann den Zielordner in einem Schritt — ein paralleler Lauf sieht entweder
+  den alten oder den vollständigen neuen Stand, nie etwas dazwischen. Zip-Slip-Schutz unverändert.
+- **Gleiches Problem beim rootless .NET-SDK:** zwei Läufe installierten gleichzeitig nach
+  `dotnet_sdk/` (hunderte Dateien) — jetzt ebenfalls hinter der Cache-Sperre, mit erneuter Prüfung
+  nach dem Warten.
+
+### Hinzugefügt
+- **`CacheLock`** — Sperrdatei für gemeinsam genutzte Caches (PID/Host/Zeit im Inhalt,
+  Karteileichen toter Prozesse werden übernommen, ein unlesbarer Rest erst nach 10 s). Blockiert
+  **nie** ewig: nach 900 s wird mit Warnung ohne Sperre weitergearbeitet — ein Cache ist ein
+  Beschleuniger, kein Grund für einen hängenden Lauf. Ohne Schreibrecht: ebenfalls ohne Sperre.
+- **11 neue Kern-Tests** (268 → **279**): Sperre anlegen/freigeben, zweiter Besitzer wartet und gibt
+  auf, tote PID wird übernommen, lebende respektiert, kaputte Sperre erst nach 10 s, Freigabe auch
+  bei Ausnahme; atomarer Download (keine `.part`-Reste, alter Stand bleibt bei Fehler), atomares
+  Entpacken (Zip-Slip, vollständiger Ersatz, keine `.tmp_`-Reste) und **zwei echte Threads**, die
+  zusammen einen Cache füllen.
+
 ## [1.4.18] — 2026-12-28
 
 ### Behoben
