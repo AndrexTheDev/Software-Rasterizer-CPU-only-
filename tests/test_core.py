@@ -2997,13 +2997,16 @@ class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
         r = self._run("--project", str(web), "--dry-run", "--engine", "web", "--json-summary",
                       "--out", str(self.tmp / "out"), "--work-dir", str(self.tmp / "work"))
         data = self._json_from(r.stdout)
+        # Oracle: dieselbe Umgebung, dieselbe Suche — der Test darf nicht raten, was installiert ist.
         try:
             import importlib.util
             has_pw = importlib.util.find_spec("playwright") is not None
         except Exception:
             has_pw = False
-        if has_pw:
+        has_browser = bool(sg.find_chromium_binary(None)) or has_pw
+        if has_browser:
             self._assert_rc_matches(r.returncode, data)
+            self.assertEqual(data["problems"], [], data["problems"])
         else:
             self.assertEqual(r.returncode, 1, data["problems"])
             self.assertTrue(any("Browser" in p for p in data["problems"]), data["problems"])
