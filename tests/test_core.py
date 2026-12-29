@@ -2869,6 +2869,71 @@ class TestHealthCheckCoverage(TmpMixin, unittest.TestCase):
         self.assertIn("fetch_godot_demo.py", r.stdout)
 
 
+class TestReportFuzz(ReportFixtureMixin, unittest.TestCase):
+    """v1.4.17: Ein unbrauchbares Feld in `res` darf nie den **ganzen** Bericht kosten.
+
+    Die Screenshots liegen beim Absturz schon auf der Platte — ohne Bericht findet sie ein
+    Agent aber nicht mehr. Jede Mutation muss deshalb durchlaufen und drei Dateien erzeugen.
+    """
+
+    HOSTILE = {
+        "project_meta=None": {"project_meta": None},
+        "project_meta=Text": {"project_meta": "spiel"},
+        "records=None": {"records": None},
+        "records mit None": {"records": [None, {"has_image": False}, 7]},
+        "png_path=Zahl": {"records": [{"has_image": True, "png_path": 5}]},
+        "scene_errors=Text": {"records": [{"tag": "stichprobe", "scene_errors": "boom"}]},
+        "runs=None": {"runs": None},
+        "runs ohne log_analysis": {"runs": [{"tag": "start", "log_analysis": None}]},
+        "runs errors ohne Schluessel": {"runs": [{"tag": "start", "log_analysis": {"errors": [{}, {"message": None}]}}]},
+        "import_info=None": {"import_info": None},
+        "csharp_info=None": {"csharp_info": None},
+        "warnings_report=None": {"warnings_report": None},
+        "js_errors=[None]": {"js_errors": [None]},
+        "tool_problems=Text": {"tool_problems": "kaputt"},
+        "work_base=Zahl": {"work_base": 7},
+        "render_method_used=None": {"render_method_used": None},
+        "unserialisierbar": {"irgendwas": object()},
+    }
+
+    def test_hostile_res_never_crashes(self):
+        for name, patch in self.HOSTILE.items():
+            with self.subTest(mutation=name):
+                self.out = self.tmp / ("out_" + name.replace("=", "_").replace(" ", "_").replace("[", "").replace("]", ""))
+                self.write(patch)
+                self.assertTrue((self.out / "BERICHT_FUER_AGENTEN.md").is_file(), name)
+                self.assertTrue((self.out / "galerie.html").is_file(), name)
+                data = self.json()          # report.json muss gültiges JSON sein
+                self.assertIsInstance(data, dict, name)
+                self.assertEqual(data["version"], sg.VERSION)
+
+    def test_corrections_are_reported_honestly(self):
+        """Korrigierte Rohdaten müssen im Bericht stehen — nicht stillschweigend verschwinden."""
+        summary = self.write({"project_meta": None, "records": None, "runs": None})
+        md = self.md()
+        self.assertIn("unbrauchbare Rohdaten", md)
+        self.assertTrue(summary["report_notes"])
+        self.assertIn("project_meta", " ".join(summary["report_notes"]))
+
+    def test_elapsed_and_env_are_sanitised(self):
+        res, src, elapsed, notes = sg.sanitize_report_input(
+            {"project_meta": None, "env_for_tools": "PATH=/bin", "records": []},
+            {"original_path": 123},
+            1.0,
+        )
+        self.assertEqual(elapsed, 1.0)
+        self.assertNotIn("env_for_tools", res, "kaputte Umgebung muss verworfen werden (sonst leerer PATH)")
+        self.assertEqual(src["original_path"], "123")
+        self.assertTrue(notes)
+
+    def test_non_finite_elapsed_becomes_zero(self):
+        for value in ("viel", None, float("inf"), float("nan")):
+            with self.subTest(value=value):
+                _res, _src, elapsed, notes = sg.sanitize_report_input({"records": []}, {}, value)
+                self.assertEqual(elapsed, 0.0)
+                self.assertTrue(notes)
+
+
 class TestGodotTagTable(unittest.TestCase):
     """v1.4.16: Die Offline-Fallback-Tabelle ist die Notlösung, wenn `git ls-remote` scheitert —
     dann darf sie keinen Tippfehler enthalten, sonst bricht der Download im schlechtesten Moment."""
