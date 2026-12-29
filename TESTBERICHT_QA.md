@@ -19,10 +19,10 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 |---|---|---|
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
-| Grüne Prüfungen in CI | – | ✅ **679 Prüfungen** (v1.4.19) — Lint 309 (279 Kern-Tests, Coverage **51 %** mit Schwelle 40 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Godot-Kompatibilität 13 (echter Lauf mit 4.3-stable + 12 Tag-Prüfungen), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 279/279 (9 POSIX-Skips)** |
+| Grüne Prüfungen in CI | – | ✅ **715 Prüfungen** (v1.4.20) — Lint 327 (297 Kern-Tests, Coverage **62 %** mit Schwelle 55 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Godot-Kompatibilität 13 (echter Lauf mit 4.3-stable + 12 Tag-Prüfungen), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 297/297 (9 POSIX-Skips)** |
 | Echte Defekte gefunden | – | **17 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
-| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **279** (v1.4.19) |
+| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **297** (v1.4.20) |
 
 ---
 
@@ -271,6 +271,26 @@ Summe v1.4.5: **493 Prüfungen** (223 Linux-Jobs + 270 Plattform-Matrix) — plu
 Hinweis zur Reproduzierbarkeit: Die macOS-Läufe hingen mehrfach >15 Minuten in der Runner-Warteschlange und wurden
 von GitHub **abgebrochen** (`cancelled`) — das ist Infrastruktur, kein Testfehler; der Windows-Leg läuft in ~30 s.
 Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workflow run ci.yml`), Windows bei jedem Push.
+
+**CI-Nachweis v1.4.20** (Lauf `52637068891`, alle Jobs grün; `platform-macos` weiterhin nur auf Abruf):
+
+| Job | Ergebnis |
+|---|---|
+| `lint-and-core` | **297** Kern-Tests OK, Coverage **62 %** (Kindprozesse mitgemessen, Schwelle 55 % greift), Suite 1+1b **14/14**, Disk-voll-Test **16/16** |
+| `godot-e2e` | Suite **39/39** (5 offizielle Demos), Härtetests **13/13** |
+| `godot-compat` | **12/12 Tag-Prüfungen OK** + **1/1 echter Lauf mit Godot 4.3-stable** |
+| `web-e2e` | Suite **14/14** (echter Godot-HTML5-Export), Härtetests **6/6** |
+| `csharp-e2e` | Suite **6/6** |
+| `platform-windows` | **297/297 OK, 9 übersprungen** (POSIX-Sonderdatei-/Signal-Tests) |
+
+Summe v1.4.20: **715 Prüfungen** (327 + 52 + 13 + 20 + 6 + 297).
+
+**Korrektur an der QA-Methodik (v1.4.20):** Die bisher berichtete Coverage (48–51 %) war zu niedrig,
+weil Kindprozesse nicht mitgemessen wurden — obwohl gerade die CLI-Tests `see_game.py` als eigenen
+Prozess starten. Mit `.coveragerc` (`parallel = true`) + `COVERAGE_PROCESS_START` + `coverage combine`
+sind es **62 %**; die CI-Schwelle steigt von 40 % auf **55 %**. Zusätzlich 17 neue Kern-Tests, davon
+14 für die Entscheidungswege der CLI (`--dry-run --json-summary`, `--repo` mit lokalem Repo inkl.
+Pfad-Escape, `--zip`, `--list-projects`, Browser-Suche).
 
 **CI-Nachweis v1.4.19** (Lauf `52632785824`, alle Jobs grün; `platform-macos` weiterhin nur auf Abruf):
 

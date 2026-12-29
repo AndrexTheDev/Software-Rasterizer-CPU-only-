@@ -3,6 +3,35 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.20] — 2026-12-28
+
+### Behoben (in der Qualitätssicherung, nicht im Produkt)
+- **Die Coverage-Zahl war falsch niedrig — die Kindprozesse wurden nicht mitgemessen.** Ein großer
+  Teil der Kern-Tests startet `see_game.py` als eigenen Prozess (CLI-Vertrag, `--dry-run`,
+  `--list-projects`, Fehlerpfade). `coverage run` zählt aber nur den Elternprozess; die tatsächlich
+  getesteten Kommandozeilen-Wege waren in der Zahl unsichtbar (51 %). Mit `.coveragerc`
+  (`parallel = true`) und `COVERAGE_PROCESS_START` werden auch die Kinder gemessen:
+  **51 % → 62 %**, und die CI-Schwelle steigt von 40 % auf **55 %**.
+
+### Hinzugefügt
+- **14 neue Kern-Tests für die Entscheidungswege der CLI** (279 → **297**) — genau die Stellen, an
+  denen Game Sight einem Agenten sagt, **warum** ein Lauf nicht geht:
+  - `--dry-run --json-summary`: maschinenlesbares JSON, und die Invariante „Exit-Code 0 **nur** ohne
+    Probleme" (stimmt bei Godot ohne `project.godot`, Web ohne Einstiegspunkt, fehlendem Browser);
+  - vollständig grüner Godot-Dry-Run (mit `DISPLAY` und vorhandenem `--godot-bin`) meldet 0 Probleme;
+  - `--repo` mit **lokalem** Repository (`file://`): Klon, Unterprojekt-Auswahl, **Pfad-Escape**
+    (`--project ../…`) wird blockiert, fehlender Unterordner nennt die vorhandenen Alternativen;
+  - `--zip` als Quelle, `--list-projects` mit verschachtelten Projekten und der ehrlichen
+    „(keine)"-Ausgabe;
+  - `find_chromium_binary`: ausführbare Datei wird akzeptiert, nicht-ausführbare nicht.
+- **`web_browser_status()`** (neu, testbar): entscheidet „kein Browser" bzw. „Browser: …" ohne echten
+  Browser. Nötig, weil die CI-Runner echte Chromium-Builds mitbringen — ein Test, der auf „kein
+  Browser installiert" baut, ist dort falsch. Die CLI-Tests nehmen die Umgebung jetzt als **Oracle**
+  statt zu raten; die Entscheidung selbst wird direkt (umgebungsunabhängig) geprüft.
+- **3 Tests für die Messung selbst** (`TestCoverageWiring`): `.coveragerc` muss Subprozesse messen,
+  die CI muss `COVERAGE_PROCESS_START` exportieren und `coverage combine` aufrufen, und die Schwelle
+  darf nicht unter 50 % fallen — sonst wäre die Zahl wieder blind.
+
 ## [1.4.19] — 2026-12-28
 
 ### Behoben

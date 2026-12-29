@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import os
 import shutil
 import signal
@@ -2867,6 +2868,237 @@ class TestHealthCheckCoverage(TmpMixin, unittest.TestCase):
         self.assertIn("Godot-Demos (Cache)", r.stdout)
         self.assertIn("fetch_export_templates.py", r.stdout)
         self.assertIn("fetch_godot_demo.py", r.stdout)
+
+
+class TestCoverageWiring(unittest.TestCase):
+    """v1.4.20: Die Coverage-Messung selbst darf nicht still kaputtgehen.
+
+    Ein großer Teil der Tests startet `see_game.py` als eigenen Prozess. Ohne
+    `COVERAGE_PROCESS_START` + `parallel = true` zählt nur der Elternprozess — die Zahl sähe dann
+    nach 51 % aus, obwohl die CLI-Wege getestet sind. Diese Tests halten die Verdrahtung fest.
+    """
+
+    def test_coveragerc_measures_subprocesses(self):
+        text = (REPO_ROOT / ".coveragerc").read_text(encoding="utf-8")
+        self.assertIn("parallel = true", text)
+        self.assertIn("source = see_game", text)
+
+    def test_ci_exports_process_start_and_combines(self):
+        text = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("COVERAGE_PROCESS_START", text)
+        self.assertIn("coverage combine", text)
+
+    def test_coverage_gate_is_not_trivial(self):
+        text = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        m = re.search(r"--fail-under=(\d+)", text)
+        self.assertIsNotNone(m, "Coverage-Schwelle fehlt im CI")
+        self.assertGreaterEqual(int(m.group(1)), 50, "Schwelle zu niedrig — Rückschritte blieben unbemerkt")
+
+
+class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
+    """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
+
+    Diese Pfade sagen einem Agenten, **warum** ein Lauf nicht möglich ist — sie müssen stimmen,
+    sonst führt eine falsche Zusage („Projektstart ist möglich“) direkt in einen Fehllauf.
+    """
+
+    def _run(self, *args, cwd=None, env=None):
+        return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
+                              timeout=240, cwd=str(cwd) if cwd else None, check=False, env=env)
+
+    def _assert_rc_matches(self, rc: int, data: dict) -> None:
+        """Ehrlichkeits-Invariante: Exit-Code 0 nur, wenn keine Probleme gemeldet wurden."""
+        self.assertEqual(rc, 0 if data["problems_count"] == 0 else 1,
+                         f"problems={data['problems']}")
+
+    def _godot(self, name="game", sub=""):
+        p = self.tmp / sub / name if sub else self.tmp / name
+        p.mkdir(parents=True, exist_ok=True)
+        (p / "project.godot").write_text("[application]\nconfig/name=\"Game\"\n", encoding="utf-8")
+        return p
+
+    @staticmethod
+    def _json_from(stdout: str) -> dict:
+        return json.loads(stdout[stdout.index("{"):])
+
+    # ---- --dry-run --json-summary ----
+    def test_dry_run_json_summary_is_machine_readable(self):
+        p = self._godot()
+        r = self._run("--project", str(p), "--dry-run", "--json-summary", "--out", str(self.tmp / "out"),
+                      "--work-dir", str(self.tmp / "work"))
+        data = self._json_from(r.stdout)
+        self.assertEqual(data["mode"], "dry-run")
+        self.assertIn(data["engine"], ("godot", "web"))
+        self.assertIn("problems", data)
+        self.assertIn("hints", data)
+        self.assertEqual(data["source_info"]["source_type"], "local_project")
+        # Ehrlichkeits-Invariante: Exit-Code und Problemzahl müssen zusammenpassen.
+        self.assertEqual(r.returncode, 0 if data["problems_count"] == 0 else 1, data["problems"])
+
+    def test_dry_run_godot_clean_when_environment_is_ready(self):
+        """Mit DISPLAY und vorhandenem --godot-bin darf der Dry-Run 0 Probleme melden (rc 0)."""
+        if os.name == "nt":
+            self.skipTest("DISPLAY/Xvfb-Logik ist POSIX")
+        p = self._godot()
+        fake = self.tmp / "godot_fake"
+        fake.write_text("#!/bin/sh\necho 4.7.2.stable\n", encoding="utf-8")
+        fake.chmod(0o755)
+        env = {**os.environ, "DISPLAY": ":99"}
+        env.pop("GODOT_BIN", None)
+        r = self._run("--project", str(p), "--dry-run", "--json-summary", "--no-home-search",
+                      "--godot-bin", str(fake), "--out", str(self.tmp / "out"),
+                      "--work-dir", str(self.tmp / "work"), env=env)
+        data = self._json_from(r.stdout)
+        self.assertEqual(data["problems"], [])
+        self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-600:])
+
+    def test_dry_run_godot_without_project_reports_problem(self):
+        empty = self.tmp / "leer"
+        empty.mkdir()
+        r = self._run("--project", str(empty), "--dry-run", "--engine", "godot",
+                      "--out", str(self.tmp / "out"), "--work-dir", str(self.tmp / "work"))
+        self.assertEqual(r.returncode, 1, r.stdout[-400:])
+        self.assertIn("KEIN Godot-Projekt", r.stdout)
+
+    def test_dry_run_web_without_entry_reports_problem(self):
+        empty = self.tmp / "leer2"
+        empty.mkdir()
+        r = self._run("--project", str(empty), "--dry-run", "--engine", "web",
+                      "--out", str(self.tmp / "out"), "--work-dir", str(self.tmp / "work"))
+        self.assertEqual(r.returncode, 1, r.stdout[-400:])
+        self.assertIn("Einstiegspunkt", r.stdout)
+
+    def test_dry_run_web_page_is_detected(self):
+        web = self.tmp / "webspiel"
+        web.mkdir()
+        (web / "index.html").write_text("<!doctype html><title>Spiel</title>", encoding="utf-8")
+        r = self._run("--project", str(web), "--dry-run", "--engine", "web", "--json-summary",
+                      "--out", str(self.tmp / "out"), "--work-dir", str(self.tmp / "work"))
+        data = self._json_from(r.stdout)
+        self.assertEqual(data["engine"], "web")
+        self._assert_rc_matches(r.returncode, data)
+
+    def test_web_browser_status_decides_deterministically(self):
+        """Die Entscheidung „kein Browser" hängt nicht davon ab, was auf dem Runner installiert ist."""
+        problem, hint = sg.web_browser_status("", False)
+        self.assertIn("Kein Browser verfügbar", problem)
+        self.assertEqual(hint, "")
+        problem, hint = sg.web_browser_status("/usr/bin/chromium", False)
+        self.assertEqual(problem, "")
+        self.assertIn("/usr/bin/chromium", hint)
+        problem, hint = sg.web_browser_status("", True)
+        self.assertEqual((problem, hint), ("", ""), "Playwright allein ist kein Problem und kein Hinweis")
+
+    def test_dry_run_web_reports_browser_situation(self):
+        """Im echten Dry-Run taucht die Browser-Lage auf — als Problem oder als Hinweis, nie als Schweigen."""
+        web = self.tmp / "webspiel2"
+        web.mkdir()
+        (web / "index.html").write_text("<!doctype html>", encoding="utf-8")
+        r = self._run("--project", str(web), "--dry-run", "--engine", "web", "--json-summary",
+                      "--out", str(self.tmp / "out"), "--work-dir", str(self.tmp / "work"))
+        data = self._json_from(r.stdout)
+        # Oracle: dieselbe Umgebung, dieselbe Suche — der Test darf nicht raten, was installiert ist.
+        try:
+            import importlib.util
+            has_pw = importlib.util.find_spec("playwright") is not None
+        except Exception:
+            has_pw = False
+        has_browser = bool(sg.find_chromium_binary(None)) or has_pw
+        if has_browser:
+            self._assert_rc_matches(r.returncode, data)
+            self.assertEqual(data["problems"], [], data["problems"])
+        else:
+            self.assertEqual(r.returncode, 1, data["problems"])
+            self.assertTrue(any("Browser" in p for p in data["problems"]), data["problems"])
+
+    # ---- --repo / --zip ----
+    def _local_repo(self) -> Path:
+        repo = self.tmp / "repo"
+        repo.mkdir()
+        (repo / "project.godot").write_text("[application]\nconfig/name=\"Repo\"\n", encoding="utf-8")
+        sub = repo / "unterprojekt"
+        sub.mkdir()
+        (sub / "project.godot").write_text("[application]\nconfig/name=\"Sub\"\n", encoding="utf-8")
+        env = {**os.environ, "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.com",
+               "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@example.com"}
+        for cmd in (["git", "init", "-q", "-b", "main"], ["git", "add", "-A"],
+                    ["git", "commit", "-q", "-m", "init"]):
+            r = subprocess.run(cmd, cwd=str(repo), capture_output=True, text=True, env=env, timeout=120)
+            if r.returncode != 0:
+                self.skipTest(f"git nicht nutzbar: {r.stderr[-200:]}")
+        return repo
+
+    def test_repo_clone_from_local_url(self):
+        repo = self._local_repo()
+        r = self._run("--repo", repo.as_uri(), "--dry-run", "--json-summary", "--no-home-search",
+                      "--out", str(self.tmp / "out"), "--work-dir", str(self.tmp / "work"))
+        data = self._json_from(r.stdout)          # Klon muss geklappt haben, sonst gäbe es kein JSON
+        self.assertEqual(data["source_info"]["source_type"], "repo")
+        self.assertEqual(data["engine"], "godot")
+        self._assert_rc_matches(r.returncode, data)
+
+    def test_project_path_escape_in_repo_is_blocked(self):
+        repo = self._local_repo()
+        r = self._run("--repo", repo.as_uri(), "--project", "../ausserhalb", "--dry-run",
+                      "--no-home-search", "--out", str(self.tmp / "out"), "--work-dir", str(self.tmp / "work"))
+        self.assertEqual(r.returncode, 2, (r.stdout + r.stderr)[-600:])
+        self.assertIn("Pfad-Escape", r.stdout + r.stderr)
+
+    def test_missing_subdir_in_repo_names_alternatives(self):
+        repo = self._local_repo()
+        r = self._run("--repo", repo.as_uri(), "--project", "gibtsnicht", "--dry-run",
+                      "--no-home-search", "--out", str(self.tmp / "out"), "--work-dir", str(self.tmp / "work"))
+        self.assertEqual(r.returncode, 2, (r.stdout + r.stderr)[-600:])
+        self.assertIn("Unterordner", r.stdout + r.stderr)
+        self.assertIn("unterprojekt", r.stdout + r.stderr)
+
+    def test_zip_source_is_used(self):
+        proj = self._godot("zipproj")
+        zpath = self.tmp / "quelle.zip"
+        with zipfile.ZipFile(zpath, "w") as z:
+            z.write(proj / "project.godot", "project.godot")
+        r = self._run("--zip", str(zpath), "--dry-run", "--json-summary", "--no-home-search",
+                      "--out", str(self.tmp / "out"), "--work-dir", str(self.tmp / "work"))
+        data = self._json_from(r.stdout)
+        self.assertEqual(data["source_info"]["source_type"], "zip")
+        self.assertEqual(data["engine"], "godot")
+        self._assert_rc_matches(r.returncode, data)
+
+    # ---- --list-projects ----
+    def test_list_projects_finds_nested_projects(self):
+        self._godot("a")
+        self._godot("b", sub="tief/verschachtelt")
+        r = self._run("--project", str(self.tmp), "--list-projects", "--no-home-search",
+                      "--out", str(self.tmp / "out"), "--work-dir", str(self.tmp / "work"))
+        self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-600:])
+        self.assertIn("Godot-Projekte", r.stdout)
+        self.assertIn("a", r.stdout)
+        self.assertIn("b", r.stdout)
+
+    def test_list_projects_reports_nothing_honestly(self):
+        leer = self.tmp / "wirklich_leer"
+        leer.mkdir()
+        r = self._run("--project", str(leer), "--list-projects", "--no-home-search",
+                      "--out", str(self.tmp / "out"), "--work-dir", str(self.tmp / "work"))
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("(keine)", r.stdout)
+
+    # ---- Browser-Suche ----
+    def test_find_chromium_binary_accepts_executable(self):
+        if os.name == "nt":
+            self.skipTest("chmod/X_OK ist POSIX")
+        fake = self.tmp / "mein_chrome"
+        fake.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake.chmod(0o755)
+        self.assertEqual(sg.find_chromium_binary(str(fake)), str(fake.resolve()))
+
+    def test_find_chromium_binary_ignores_non_executable(self):
+        if os.name == "nt":
+            self.skipTest("chmod/X_OK ist POSIX")
+        fake = self.tmp / "kein_chrome"
+        fake.write_text("nur Text", encoding="utf-8")
+        fake.chmod(0o644)
+        self.assertNotEqual(sg.find_chromium_binary(str(fake)), str(fake.resolve()))
 
 
 class TestCacheLock(TmpMixin, unittest.TestCase):
