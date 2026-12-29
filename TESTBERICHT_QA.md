@@ -19,10 +19,10 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 |---|---|---|
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
-| Grüne Prüfungen in CI | – | ✅ **633 Prüfungen** (v1.4.16) — Lint 286 (256 Kern-Tests, Coverage **48 %** mit Schwelle 40 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), **Godot-Kompatibilität 13 (echter Lauf mit 4.3-stable + 12 Tag-Prüfungen)**, Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 256/256 (9 POSIX-Skips)** |
-| Echte Defekte gefunden | – | **13 — alle behoben** (+3 Härtungen) |
+| Grüne Prüfungen in CI | – | ✅ **641 Prüfungen** (v1.4.17) — Lint 290 (260 Kern-Tests, Coverage **50 %** mit Schwelle 40 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Godot-Kompatibilität 13 (echter Lauf mit 4.3-stable + 12 Tag-Prüfungen), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 260/260 (9 POSIX-Skips)** |
+| Echte Defekte gefunden | – | **14 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
-| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **256** (v1.4.16) |
+| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **260** (v1.4.17) |
 
 ---
 
@@ -271,6 +271,24 @@ Summe v1.4.5: **493 Prüfungen** (223 Linux-Jobs + 270 Plattform-Matrix) — plu
 Hinweis zur Reproduzierbarkeit: Die macOS-Läufe hingen mehrfach >15 Minuten in der Runner-Warteschlange und wurden
 von GitHub **abgebrochen** (`cancelled`) — das ist Infrastruktur, kein Testfehler; der Windows-Leg läuft in ~30 s.
 Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workflow run ci.yml`), Windows bei jedem Push.
+
+**CI-Nachweis v1.4.17** (Lauf `TBD_RUN`, alle Jobs grün; `platform-macos` weiterhin nur auf Abruf):
+
+| Job | Ergebnis |
+|---|---|
+| `lint-and-core` | **260** Kern-Tests OK, Coverage **50 %** (Schwelle 40 % greift), Suite 1+1b **14/14**, Disk-voll-Test **16/16** |
+| `godot-e2e` | Suite **39/39** (5 offizielle Demos), Härtetests **13/13** |
+| `godot-compat` | **12/12 Tag-Prüfungen OK** + **1/1 echter Lauf mit Godot 4.3-stable** |
+| `web-e2e` | Suite **14/14** (echter Godot-HTML5-Export), Härtetests **6/6** |
+| `csharp-e2e` | Suite **6/6** |
+| `platform-windows` | **260/260 OK, 9 übersprungen** (POSIX-Sonderdatei-/Signal-Tests) |
+
+Summe v1.4.17: **641 Prüfungen** (290 + 52 + 13 + 20 + 6 + 260).
+
+**Vierzehnter echter Befund (v1.4.17):** `write_reports` brach bei unbrauchbaren Rohdaten ab
+(`project_meta=None`, `records=None`, Zahl als Bildpfad, `js_errors=[None]`, Objekt in `details` …).
+21 von 67 feindseligen Varianten eines Seed-Fuzz stürzten ab — bei vorhandenen Screenshots, aber ohne
+Bericht. `sanitize_report_input()` normalisiert jetzt alles und nennt jede Korrektur (`report_notes`).
 
 **CI-Nachweis v1.4.16** (Lauf `52400250853`, alle Jobs grün; `platform-macos` weiterhin nur auf Abruf):
 

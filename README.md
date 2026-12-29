@@ -301,6 +301,14 @@ Der Standard-Ausgabeordner ist persistent (nicht im flüchtigen `/tmp`): auf Lin
 auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `--out` oder `GAME_SIGHT_OUT`
 übersteuerbar.
 
+## Neu in v1.4.17 — ein kaputtes Feld kostet nie mehr den ganzen Bericht
+
+| Bereich | Was v1.4.17 bringt |
+|---|---|
+| **Bericht überlebt unbrauchbare Rohdaten** | `write_reports` prüfte die Laufdaten nicht: `project_meta=None`, `records=None`, eine Zahl als Bildpfad, `js_errors=[None]`, `import_info=None` oder ein fremdes Objekt in `details` beendeten den Bericht mit `AttributeError`/`TypeError`/`KeyError`. Ergebnis war der schlechteste Zustand überhaupt: **Screenshots liegen auf der Platte, aber es gibt keinen Bericht, der sie nennt.** Ein Fuzz mit 67 feindseligen Varianten stürzte in **21** davon ab — jetzt in **0**. |
+| **Korrekturen werden genannt** | Neue Funktion `sanitize_report_input()` normalisiert alles vor dem Schreiben (Diktate, Listen, Texte, Pfade, Laufzeit inkl. `NaN`/`inf`, Werkzeug-Umgebung). Jede Korrektur steht im Bericht („Der Bericht enthielt unbrauchbare Rohdaten …") und in `report.json` unter `report_notes` — nichts wird stillschweigend geschluckt. |
+| **Mehr Tests** | **260 Kern-Tests** (+4), Coverage **50 %** (vorher 48 %): `TestReportFuzz` prüft 17 feindselige Varianten als Subtests und dass jeder Lauf drei Dateien erzeugt. |
+
 ## Neu in v1.4.16 — die Godot-Versionen werden jetzt wirklich geprüft
 
 | Bereich | Was v1.4.16 bringt |
@@ -532,7 +540,7 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 256 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 40 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
+| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 260 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 40 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (fünf offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
 | `godot-compat` | **älteste unterstützte Godot-Version (4.3-stable)** auf einer offiziellen Demo + Tag-Tabelle gegen die echten Release-Tags (`tests/check_godot_tags.py`) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + **10 (echter Godot-HTML5-Export im Browser)** + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |

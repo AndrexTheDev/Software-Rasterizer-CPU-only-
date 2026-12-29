@@ -60,7 +60,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.4.16"
+VERSION = "1.4.17"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -3864,6 +3864,209 @@ def remove_stale_outputs(out_dir: Path, keep_shots: "set[Path]", keep_sheets: "s
     return removed
 
 
+# ---------------------------------------------------------------------------
+# Berichtsdaten entschärfen (v1.4.17)
+# ---------------------------------------------------------------------------
+# `res` und `src_info` kommen aus dem Lauf selbst. Ein einzelnes unbrauchbares Feld
+# (None statt Diktat, Zahl statt Pfad, Zeichenkette statt Liste) darf nicht den
+# **gesamten** Bericht kosten: dann gäbe es kein Markdown, kein report.json, keine Galerie
+# — obwohl die Screenshots längst auf der Platte liegen. Alles wird deshalb vor dem
+# Schreiben normalisiert; jede Korrektur erscheint als Hinweis im Bericht.
+_RECORD_STR_FIELDS = (
+    "gruppe", "anlass", "label", "active_scene", "requested_scene", "web_title", "web_body_text",
+    "cam_note", "error_msg", "klick_ergebnis", "rendering", "tag", "source", "suchbegriff",
+)
+_SOURCE_STR_FIELDS = ("source_type", "original_path", "found_at", "repo_url", "zip", "url", "ref", "demo")
+
+
+def _r_str(value: Any) -> str:
+    """Macht aus beliebigen Werten einen harmlosen Text (nie eine Ausnahme)."""
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "ja" if value else "nein"
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, Path):
+        return str(value)
+    return f"[unbrauchbarer Wert: {type(value).__name__}]"
+
+
+def _r_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "ja", "yes", "ok")
+    return bool(value)
+
+
+def _r_dict(value: Any) -> Dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _r_str_list(value: Any) -> List[str]:
+    if isinstance(value, str):
+        return [value] if value else []
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [x for x in (_r_str(v) for v in value) if x]
+
+
+def _r_obj_list(value: Any, text_key: str = "message") -> List[Dict[str, Any]]:
+    """Liste von Diktaten; ein Text/None an dieser Stelle wird zu einem Diktat mit `text_key`."""
+    if isinstance(value, (str, int, float)):
+        return [{text_key: _r_str(value)}]
+    if not isinstance(value, (list, tuple)):
+        return []
+    out: List[Dict[str, Any]] = []
+    for item in value:
+        if isinstance(item, dict):
+            out.append(dict(item))
+        elif item is not None:
+            out.append({text_key: _r_str(item)})
+    return out
+
+
+def _clean_record(rec: Any, note: Any) -> Dict[str, Any]:
+    if not isinstance(rec, dict):
+        note("Ein Eintrag der Aufnahme-Datensätze war kein Diktat und wird als „nicht aufgenommen“ geführt.")
+        return {"has_image": False, "error_msg": f"Ungültiger Datensatz ({type(rec).__name__}) verworfen"}
+    rec = dict(rec)
+    png = rec.get("png_path")
+    if png is not None and not isinstance(png, (str, Path)):
+        note("Ein Bildpfad war kein Pfad — der Datensatz gilt als „nicht aufgenommen“.")
+        rec["png_path"] = ""
+        rec["has_image"] = False
+    if png is not None:
+        rec["png_path"] = _r_str(png)
+    rec["has_image"] = _r_bool(rec.get("has_image"))
+    for key in _RECORD_STR_FIELDS:
+        if key in rec and not isinstance(rec[key], str):
+            rec[key] = _r_str(rec[key])
+    if "ui_texts" in rec:
+        rec["ui_texts"] = _r_str_list(rec["ui_texts"])
+    if "scene_errors" in rec:
+        rec["scene_errors"] = _r_obj_list(rec["scene_errors"])
+    if "image_stats" in rec:
+        rec["image_stats"] = _r_dict(rec["image_stats"])
+    return rec
+
+
+def _clean_run(run: Any, note: Any) -> Dict[str, Any]:
+    if not isinstance(run, dict):
+        note("Ein Lauf-Eintrag (z. B. Start/Klick) war kein Diktat und wurde verworfen.")
+        return {"tag": "", "log_analysis": {}}
+    run = dict(run)
+    for key in ("tag", "label", "scene", "requested_scene"):
+        if key in run and not isinstance(run[key], str):
+            run[key] = _r_str(run[key])
+    la = run.get("log_analysis")
+    if la is not None and not isinstance(la, dict):
+        note("Die Log-Auswertung eines Laufs war kein Diktat und wurde verworfen.")
+        la = {}
+    la = dict(la or {})
+    if la:
+        la["errors"] = _r_obj_list(la.get("errors"))
+        for err in la["errors"]:
+            for key in ("kind", "message", "location"):
+                err[key] = _r_str(err.get(key))
+            try:
+                err["count"] = int(err.get("count", 1))
+            except (TypeError, ValueError):
+                err["count"] = 1
+            err["segments"] = _r_str_list(err.get("segments"))
+        la["missing_resources"] = _r_str_list(la.get("missing_resources"))
+    run["log_analysis"] = la
+    return run
+
+
+def sanitize_report_input(
+    res: Any, src_info: Any, elapsed_s: Any
+) -> Tuple[Dict[str, Any], Dict[str, Any], float, List[str]]:
+    """Normalisiert die Rohdaten eines Laufs so, dass `write_reports` nie daran scheitert."""
+    notes: List[str] = []
+
+    def note(msg: str) -> None:
+        if msg not in notes:
+            notes.append(msg)
+
+    if not isinstance(res, dict):
+        note("Das Lauf-Ergebnis war kein Diktat — der Bericht wird leer aufgebaut.")
+        res = {}
+    else:
+        res = dict(res)
+    if not isinstance(src_info, dict):
+        note("Die Quell-Information war kein Diktat — die Quelle wird als unbekannt gemeldet.")
+        src_info = {}
+    else:
+        src_info = dict(src_info)
+
+    try:
+        elapsed = float(elapsed_s)
+        if elapsed != elapsed or elapsed in (float("inf"), float("-inf")):
+            raise ValueError("keine endliche Zahl")
+    except (TypeError, ValueError):
+        note("Die Laufzeit war keine sinnvolle Zahl — im Bericht steht 0 s.")
+        elapsed = 0.0
+
+    # Diktate, auf die sich der Bericht verlässt:
+    for key in ("project_meta", "import_info", "csharp_info", "dry_run_info", "render_info"):
+        value = res.get(key)
+        if key not in res:
+            res[key] = {}
+        elif not isinstance(value, dict):
+            if value is None:
+                note(f"Feld „{key}“ war leer (None) — der Bericht arbeitet ohne diese Angaben.")
+            else:
+                note(f"Feld „{key}“ hatte einen unbrauchbaren Typ ({type(value).__name__}) und wurde verworfen.")
+            res[key] = {}
+    if res.get("env_for_tools") is not None and not isinstance(res.get("env_for_tools"), dict):
+        note("Die Werkzeug-Umgebung war kein Diktat — sie wird neu gebaut.")
+        res.pop("env_for_tools", None)
+
+    wb = res.get("work_base")
+    if wb is not None and not isinstance(wb, (str, Path)):
+        note("Der Arbeitsordner war kein Pfad — es wird der System-Temp-Ordner genutzt.")
+        res["work_base"] = None
+
+    for key in ("godot_bin", "godot_version_str", "render_method_used", "browser_backend",
+                "resolution_used", "engine"):
+        if not isinstance(res.get(key), str):
+            res[key] = _r_str(res.get(key))
+    # Diese Listen liest der Bericht immer — fehlende Schlüssel wären ein KeyError.
+    for key in ("warnings_report", "http_errors", "request_failures", "tool_problems"):
+        res[key] = _r_str_list(res.get(key))
+    for key in ("js_errors", "console_errors"):
+        res[key] = _r_obj_list(res.get(key), "text" if key == "console_errors" else "message")
+
+    recs = res.get("records")
+    if recs is None:
+        if "records" in res:
+            note("Die Aufnahme-Datensätze waren leer (None) — der Lauf gilt als „nichts aufgenommen“.")
+        res["records"] = []
+    elif not isinstance(recs, (list, tuple)):
+        note("Die Aufnahme-Datensätze waren keine Liste — der Lauf gilt als „nichts aufgenommen“.")
+        res["records"] = []
+    else:
+        res["records"] = [_clean_record(r, note) for r in recs]
+    runs = res.get("runs")
+    if runs is not None and not isinstance(runs, (list, tuple)):
+        note("Die Lauf-Einträge waren keine Liste — Start/Klick-Läufe fehlen im Bericht.")
+        runs = []
+    res["runs"] = [_clean_run(r, note) for r in _r_obj_list(runs, "tag")]
+
+    for key in _SOURCE_STR_FIELDS:
+        if key in src_info and not isinstance(src_info[key], str):
+            src_info[key] = _r_str(src_info[key])
+    if "copy_skipped_entries" in src_info:
+        src_info["copy_skipped_entries"] = _r_str_list(src_info["copy_skipped_entries"])
+
+    res["__report_notes__"] = notes
+    return res, src_info, elapsed, notes
+
+
 def write_reports(
     out_dir: Path,
     args: argparse.Namespace,
@@ -3872,8 +4075,11 @@ def write_reports(
     elapsed_s: float,
 ) -> Dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
-    engine = res.get("engine", args.engine)
-    records_all: List[Dict[str, Any]] = res.get("records", [])
+    res, src_info, elapsed_s, _notes = sanitize_report_input(res, src_info, elapsed_s)
+    engine = res.get("engine") or getattr(args, "engine", "godot") or "godot"
+    if engine not in ("godot", "web"):
+        engine = getattr(args, "engine", None) if getattr(args, "engine", None) in ("godot", "web") else "godot"
+    records_all: List[Dict[str, Any]] = res["records"]
     with_img = [r for r in records_all if r.get("has_image") and r.get("png_path") and Path(r["png_path"]).exists()]
     without_img = [r for r in records_all if r not in with_img]
     # Alte Einzelbilder aus früheren Läufen im selben Ordner entfernen (nur wenn dieser Lauf Bilder hat).
@@ -3930,14 +4136,19 @@ def write_reports(
             return
         all_problems.append({"category": cat, "message": msg[:400], "location": (loc or "")[:240]})
 
-    warnings_list: List[str] = list(res.get("warnings_report", []))
-    pg = res.get("project_meta", {})
+    warnings_list: List[str] = list(res["warnings_report"])
+    if _notes:
+        warnings_list.append(
+            "Der Bericht enthielt unbrauchbare Rohdaten (" + str(len(_notes)) + " Korrektur(en), z. B. "
+            + _notes[0] + "). Der Bericht wurde trotzdem geschrieben — Details unter `report_notes`."
+        )
+    pg = res["project_meta"]
     if pg.get("low_processor_mode"):
         warnings_list.append(
             "Im Projekt ist 'application/run/low_processor_mode=true' eingetragen (typisch für UI-Tools!). "
             "Godot würde dann im Leerlauf keine neuen Frames zeichnen. Die Game-Sight-Probe hat dies im Testlauf automatisch deaktiviert (OS.set_low_processor_usage_mode(false))."
         )
-    if engine == "godot" and str(pg.get("rendering_method", "")) != "gl_compatibility" and res.get("render_method_used", "").find("gl_compatibility") >= 0:
+    if engine == "godot" and str(pg.get("rendering_method", "")) != "gl_compatibility" and str(res["render_method_used"]).find("gl_compatibility") >= 0:
         warnings_list.append(
             f"Das Projekt ist ursprünglich für '{pg.get('rendering_method')}' konfiguriert. Damit es ohne echte GPU zuverlässig auf CPU (llvmpipe) rendert, "
             f"rendert Game Sight standardmäßig mit 'gl_compatibility' (OpenGL 3.3 / Mesa llvmpipe). Einzelne moderne Shader oder Beleuchtung können sich deshalb vom Zielrenderer unterscheiden."
@@ -3946,12 +4157,14 @@ def write_reports(
     # Haupt- und Klicklauf-Fehler deduplizieren:
     run_errs: Dict[str, Dict[str, Any]] = {}
     if engine == "godot":
-        for run in res.get("runs", []):
+        for run in res["runs"]:
             tname = run.get("tag", "")
-            la = run.get("log_analysis", {})
+            la = run.get("log_analysis") or {}
             for e in la.get("errors", []):
-                k = e["kind"] + "|" + e["message"][:180] + "|" + e.get("location", "")
-                label_e = f"[Lauf '{tname}'] {e['kind']}: {e['message']}"
+                kind_e = e.get("kind") or "Fehler"
+                msg_e = e.get("message") or ""
+                k = kind_e + "|" + msg_e[:180] + "|" + (e.get("location") or "")
+                label_e = f"[Lauf '{tname}'] {kind_e}: {msg_e}"
                 if k not in run_errs:
                     run_errs[k] = {"message": label_e, "loc": e.get("location", ""), "count": e.get("count", 1), "segs": list(e.get("segments", []))}
                 else:
@@ -3965,34 +4178,34 @@ def write_reports(
             segs = [s for s in v["segs"] if s not in ("__start_oder_hauptszene__", "")]
             seg_note = f" (Log-Abschnitt: {', '.join(segs[:2])})" if segs else ""
             add_prob("Fehler im laufenden Spiel (Start/Klick)", v["message"] + seg_note, v["loc"])
-        for im_err in (res.get("import_info", {}).get("errors") or [])[:18]:
-            add_prob("Fehler beim Import (--headless --import)", im_err.get("message", ""), im_err.get("location", ""))
-        for mr in (res.get("import_info", {}).get("missing_resources") or [])[:10]:
+        for im_err in _r_obj_list(res["import_info"].get("errors"))[:18]:
+            add_prob("Fehler beim Import (--headless --import)", _r_str(im_err.get("message")), _r_str(im_err.get("location")))
+        for mr in _r_str_list(res["import_info"].get("missing_resources"))[:10]:
             add_prob("Beim Import nicht gefundene Ressource", mr)
-        for ce in (res.get("csharp_info", {}).get("errors") or [])[:25]:
+        for ce in _r_obj_list(res["csharp_info"].get("errors"))[:25]:
             add_prob("C#-Kompilierfehler (dotnet build auf Kopie)", ce.get("msg", ""), ce.get("file", ""))
     elif engine == "web":
         seen_msg = set()
-        for e in res.get("js_errors", []):
+        for e in res["js_errors"]:
             m = e.get("message", "")
             if m and m not in seen_msg:
                 seen_msg.add(m)
                 add_prob("JavaScript-Fehler (uncaught / pageerror)", m)
-        for e in res.get("console_errors", []):
+        for e in res["console_errors"]:
             m = e.get("text", "")
             # 'Failed to load resource' oft schon in http_errors:
             if m and m not in seen_msg:
                 seen_msg.add(m)
                 add_prob("Browser-Konsole: console.error", m, e.get("location", ""))
-        for h in res.get("http_errors", []):
+        for h in res["http_errors"]:
             add_prob("HTTP-Fehler / fehlende Datei (404 usw.)", h)
-        for rf in (res.get("request_failures", []) or [])[:20]:
+        for rf in res["request_failures"][:20]:
             add_prob("Netzwerk-Anfrage fehlgeschlagen", rf)
     else:
-        for w in res.get("warnings_report", []):
+        for w in res["warnings_report"]:
             add_prob("Vorbereitung / Quelle", w)
 
-    for tp in (res.get("tool_problems") or []):
+    for tp in res["tool_problems"]:
         add_prob("Game Sight konnte nicht aufnehmen (Umgebung/Werkzeug)", tp)
 
     # Per-Szene Stichproben-Zusammenfassung (auch für scene_errors aus Batch):
@@ -4004,9 +4217,9 @@ def write_reports(
                 "loaded": bool(r.get("has_image")),
                 "active_scene": r.get("active_scene", ""),
                 "kachel": rec_to_num.get(id(r), 0),
-                "ui_texts": [str(x).replace("\n", " ") for x in (r.get("ui_texts", []) or [])[:8]],
+                "ui_texts": [str(x).replace("\n", " ") for x in (r.get("ui_texts") or [])[:8]],
                 "error_msg": r.get("error_msg", "") if not r.get("has_image") else "",
-                "errors": r.get("scene_errors", [])[:6],
+                "errors": (r.get("scene_errors") or [])[:6],
                 "cam_note": r.get("cam_note", ""),
             }
             scene_table.append(entry)
@@ -4020,7 +4233,8 @@ def write_reports(
         "engine": engine,
         "out_dir": str(out_dir.resolve()),
         "source_info": src_info,
-        "source_hint_orig_path": src_info.get("original_path") or src_info.get("found_at") or src_info.get("repo_url") or src_info.get("zip") or "automatisch gesucht",
+        "source_hint_orig_path": _r_str(src_info.get("original_path") or src_info.get("found_at") or src_info.get("repo_url") or src_info.get("zip")) or "automatisch gesucht",
+        "report_notes": list(res.get("__report_notes__") or []),
         "godot_binary": res.get("godot_bin", ""),
         "godot_version": res.get("godot_version_str", ""),
         "render_method": res.get("render_method_used") or f"Browser ({res.get('browser_backend', '')})",
@@ -4053,7 +4267,7 @@ def write_reports(
         return _md(text, max_len).replace("|", "/")
 
     md: List[str] = []
-    _proj_name_md = md_plain(res.get("project_meta", {}).get("name") or Path(proj_summary["source_hint_orig_path"]).name, 120)
+    _proj_name_md = md_plain(res["project_meta"].get("name") or Path(_r_str(proj_summary["source_hint_orig_path"]) or "Projekt").name, 120)
     md.append(f"# Game Sight — Sichtungsbericht ({_proj_name_md})")
     md.append("")
     md.append(f"- **Engine:** {('Godot ' + res.get('godot_version_str', '') if engine == 'godot' else ('Web/HTML5 (' + res.get('browser_backend', '') + ')'))}")
@@ -4173,8 +4387,8 @@ def write_reports(
             if s.get("cam_note"):
                 md.append(f"    - Kamera-Hinweis: {_md(s['cam_note'], 200)}")
             for se in s["errors"][:5]:
-                loc_s = f" ({_md(se['location'], 120)})" if se.get("location") else ""
-                md.append(f"    - Fehler in diesem Abschnitt: `{_md(se['message'], 200)}`{loc_s}")
+                loc_s = f" ({_md(se.get('location'), 120)})" if se.get("location") else ""
+                md.append(f"    - Fehler in diesem Abschnitt: `{_md(se.get('message'), 200)}`{loc_s}")
         md.append("")
     if all_problems:
         # Nach Kategorie gruppieren, Anzahl sichtbar machen
@@ -4247,7 +4461,7 @@ def write_reports(
     atomic_write_text(md_path, "\n".join(md) + "\n")
 
     # ---- report.json ----
-    atomic_write_text(out_dir / "report.json", json.dumps(proj_summary, ensure_ascii=False, indent=2))
+    atomic_write_text(out_dir / "report.json", json.dumps(proj_summary, ensure_ascii=False, indent=2, default=_r_str))
 
     # ---- galerie.html (selbst-enthalten, ohne externes CSS/JS/Bilder -> funktioniert im Offline-Vorschau-iframe!) ----
     html: List[str] = []

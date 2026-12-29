@@ -3,6 +3,29 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.17] — 2026-12-28
+
+### Behoben
+- **Ein unbrauchbares Feld in den Laufdaten kostete den gesamten Bericht.** `write_reports` las die
+  Rohdaten ungeprüft: `project_meta=None` (oder ein Text statt Diktat), `records=None`, eine Zahl als
+  Bildpfad, `js_errors=[None]`, `import_info=None`, `warnings_report=None`, ein nicht-serialisierbares
+  Objekt in `details` — jede dieser Varianten beendete den Bericht mit `AttributeError`, `TypeError`
+  oder `KeyError`. Genau dann existierten **Screenshots auf der Platte, aber kein Markdown, kein
+  `report.json`, keine Galerie** — ein Agent findet die Bilder so nicht mehr. Ein Seed-Fuzz mit
+  67 feindseligen Varianten stürzte in 21 davon ab; jetzt überleben alle 67.
+
+### Hinzugefügt
+- **`sanitize_report_input()`** normalisiert `res`, `src_info` und `elapsed_s` **vor** dem Schreiben:
+  Diktate, Listen von Diktaten, Textfelder, Bildpfade, Laufzeit (auch `NaN`/`inf` → 0 s) und die
+  Werkzeug-Umgebung (eine kaputte Umgebung wird verworfen, damit kein leerer `PATH` entsteht).
+- **Jede Korrektur wird genannt**, nicht verschwiegen: der Bericht enthält den Hinweis
+  „Der Bericht enthielt unbrauchbare Rohdaten (N Korrektur(en) …)" und `report.json` den Schlüssel
+  `report_notes`.
+- **`report.json` schreibt notfalls mit `default=_r_str`** — ein fremdes Objekt in `details` macht den
+  maschinenlesbaren Bericht nicht mehr unmöglich.
+- **4 neue Kern-Tests** (`TestReportFuzz`: 17 feindselige Varianten als Subtests, Ehrlichkeits-Check,
+  `elapsed`/`env_for_tools`-Bereinigung), 256 → **260**.
+
 ## [1.4.16] — 2026-12-28
 
 ### Hinzugefügt
