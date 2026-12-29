@@ -2869,6 +2869,144 @@ class TestHealthCheckCoverage(TmpMixin, unittest.TestCase):
         self.assertIn("fetch_godot_demo.py", r.stdout)
 
 
+class TestCacheLock(TmpMixin, unittest.TestCase):
+    """v1.4.19: Der gemeinsame Godot-/dotnet-Cache wird nur von einem Lauf gleichzeitig gefüllt.
+
+    Vorher luden zwei Läufe in dieselbe ZIP-Datei und entpackten in denselben Ordner — ein Lauf
+    konnte dem anderen die halbe Binary unter den Füßen wegräumen.
+    """
+
+    def test_lock_creates_and_releases(self):
+        path = self.tmp / "cache" / ".godot.lock"
+        lock = sg.CacheLock(path, timeout_s=1.0)
+        self.assertTrue(lock.acquire())
+        self.assertTrue(path.is_file())
+        info = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(info["pid"], os.getpid())
+        self.assertIn("host", info)
+        lock.release()
+        self.assertFalse(path.exists())
+
+    def test_second_owner_waits_and_gives_up(self):
+        path = self.tmp / ".lock"
+        a = sg.CacheLock(path, timeout_s=1.0)
+        self.assertTrue(a.acquire())
+        try:
+            b = sg.CacheLock(path, timeout_s=0.3, poll_s=0.05)
+            self.assertFalse(b.acquire(), "belegte Sperre darf nicht doppelt vergeben werden")
+            self.assertGreaterEqual(b.waited_s, 0.3)
+        finally:
+            a.release()
+        c = sg.CacheLock(path, timeout_s=1.0)
+        self.assertTrue(c.acquire(), "nach dem Freigeben muss sie wieder verfügbar sein")
+        c.release()
+
+    def test_dead_owner_is_taken_over(self):
+        path = self.tmp / ".lock"
+        payload = {"pid": 999999999, "host": sg.platform.node() or "?", "started": "gestern", "purpose": "cache"}
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        lock = sg.CacheLock(path, timeout_s=0.5)
+        self.assertTrue(lock.acquire(), "Karteileiche eines toten Prozesses muss übernommen werden")
+        lock.release()
+
+    def test_live_owner_is_respected(self):
+        path = self.tmp / ".lock"
+        payload = {"pid": os.getpid(), "host": sg.platform.node() or "?", "started": "jetzt"}
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        lock = sg.CacheLock(path, timeout_s=0.25, poll_s=0.05)
+        self.assertFalse(lock.acquire())
+
+    def test_corrupt_lock_taken_over_only_when_old(self):
+        path = self.tmp / ".lock"
+        path.write_text("{ kaputt", encoding="utf-8")
+        fresh = sg.CacheLock(path, timeout_s=0.3, poll_s=0.05)
+        self.assertFalse(fresh.acquire(), "frisch geschriebene (kaputte) Sperre nicht sofort übernehmen")
+        old = time.time() - (sg.LOCK_STALE_SECONDS + 5)
+        os.utime(path, (old, old))
+        aged = sg.CacheLock(path, timeout_s=0.5)
+        self.assertTrue(aged.acquire(), "alte kaputte Sperre ist eine Karteileiche")
+        aged.release()
+
+    def test_context_manager_releases_on_error(self):
+        path = self.tmp / ".lock"
+        with self.assertRaises(RuntimeError):
+            with sg.CacheLock(path, timeout_s=1.0):
+                self.assertTrue(path.exists())
+                raise RuntimeError("Abbruch mitten im Download")
+        self.assertFalse(path.exists(), "Sperre muss auch bei einer Ausnahme verschwinden")
+
+
+class TestAtomicCacheFiles(TmpMixin, unittest.TestCase):
+    """v1.4.19: Download und Entpacken hinterlassen nie halbe Zustände im Cache."""
+
+    def _zip(self, name="godot.zip", member="Godot_v4.7/bin", payload=b"x" * 2000, evil=None):
+        path = self.tmp / name
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr(member, payload)
+            if evil:
+                z.writestr(evil, b"boese")
+        return path
+
+    def test_download_is_atomic_and_leaves_no_part_file(self):
+        src = self.tmp / "quelle.bin"
+        src.write_bytes(b"y" * 3000)
+        dest = self.tmp / "ziel" / "datei.bin"
+        sg.download_file(src.as_uri(), dest, timeout_s=60)
+        self.assertEqual(dest.read_bytes(), b"y" * 3000)
+        leftovers = [p.name for p in dest.parent.iterdir() if ".part" in p.name]
+        self.assertEqual(leftovers, [], "keine .part-Reste")
+
+    def test_failed_download_keeps_old_file(self):
+        dest = self.tmp / "ziel.bin"
+        dest.write_bytes(b"alt")
+        with self.assertRaises(Exception):
+            sg.download_file((self.tmp / "gibtsnicht.bin").as_uri(), dest, timeout_s=30)
+        self.assertEqual(dest.read_bytes(), b"alt", "ein fehlgeschlagener Download darf den Cache nicht zerstören")
+        self.assertEqual([p.name for p in self.tmp.iterdir() if ".part" in p.name], [])
+
+    def test_unpack_replaces_directory_completely(self):
+        dest = self.tmp / "entpackt"
+        dest.mkdir()
+        (dest / "alt.txt").write_text("alt", encoding="utf-8")
+        sg.unpack_zip_atomic(self._zip(), dest)
+        self.assertFalse((dest / "alt.txt").exists(), "alter Stand muss verschwinden")
+        self.assertEqual((dest / "Godot_v4.7" / "bin").read_bytes(), b"x" * 2000)
+        self.assertEqual([p.name for p in self.tmp.iterdir() if p.name.startswith(".tmp_")], [])
+
+    def test_unpack_rejects_zip_slip(self):
+        dest = self.tmp / "entpackt2"
+        with self.assertRaises(RuntimeError):
+            sg.unpack_zip_atomic(self._zip("boese.zip", evil="../ausserhalb.txt"), dest)
+        self.assertFalse((self.tmp / "ausserhalb.txt").exists())
+        self.assertFalse(dest.exists(), "bei Abbruch darf kein halber Zielordner bleiben")
+
+    def test_two_threads_serialised_by_lock_fill_cache_once(self):
+        """Zwei echte Threads, echte Sperre, echtes Entpacken — der Zielordner ist danach vollständig."""
+        zf = self._zip()
+        dest = self.tmp / "cache_dir"
+        lock_path = self.tmp / ".cache.lock"
+        errors = []
+        done = []
+
+        def worker():
+            try:
+                with sg.CacheLock(lock_path, timeout_s=30.0, poll_s=0.02):
+                    sg.unpack_zip_atomic(zf, dest)
+                    done.append(1)
+            except Exception as exc:      # pragma: no cover - soll nie passieren
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=60)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(done), 2)
+        self.assertEqual((dest / "Godot_v4.7" / "bin").read_bytes(), b"x" * 2000)
+        self.assertFalse(lock_path.exists())
+
+
 class TestProcessGroupIdentity(TmpMixin, unittest.TestCase):
     """v1.4.18: `kill_active_children` darf nur **unsere** Kindprozessgruppen treffen.
 

@@ -301,6 +301,16 @@ Der Standard-Ausgabeordner ist persistent (nicht im flüchtigen `/tmp`): auf Lin
 auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `--out` oder `GAME_SIGHT_OUT`
 übersteuerbar.
 
+## Neu in v1.4.19 — der gemeinsame Cache hält parallele Läufe aus
+
+| Bereich | Was v1.4.19 bringt |
+|---|---|
+| **Kein zerschossener Godot-Cache** | Zwei Läufe mit demselben `--work-dir` luden in **dieselbe** ZIP-Datei und entpackten in **denselben** Ordner (inklusive `rmtree` davor). Ein Lauf konnte dem anderen die Binary unter den Füßen wegräumen. Jetzt serialisiert eine **Cache-Sperre** nur das Befüllen — danach wird erneut geprüft, ob der andere Lauf schon fertig ist. Gilt genauso für das rootless .NET-SDK. |
+| **Downloads sind atomar** | Geladen wird nach `<name>.part<pid>`, erst nach Erfolg folgt `os.replace`. Ein abgebrochener Download hinterlässt keine abgeschnittene ZIP-Datei mehr, die später wie ein gültiger Cache-Eintrag aussieht. |
+| **Entpacken ist atomar** | `unpack_zip_atomic()` entpackt in einen `.tmp_…`-Ordner und ersetzt dann den Zielordner in einem Schritt — Mitleser sehen entweder den alten oder den vollständigen neuen Stand. |
+| **Die Sperre blockiert nie ewig** | Karteileichen toter Prozesse werden übernommen; nach 900 s Wartezeit geht es mit Warnung ohne Sperre weiter. Ein Cache ist ein Beschleuniger, kein Grund für einen hängenden Lauf. |
+| **Mehr Tests** | **279 Kern-Tests** (+11), Coverage **51 %** — inklusive zwei echter Threads, die zusammen einen Cache füllen. |
+
 ## Neu in v1.4.18 — parallele Läufe stören sich nicht mehr
 
 | Bereich | Was v1.4.18 bringt |
@@ -548,7 +558,7 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 268 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 40 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
+| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 279 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 40 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (fünf offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
 | `godot-compat` | **älteste unterstützte Godot-Version (4.3-stable)** auf einer offiziellen Demo + Tag-Tabelle gegen die echten Release-Tags (`tests/check_godot_tags.py`) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + **10 (echter Godot-HTML5-Export im Browser)** + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
