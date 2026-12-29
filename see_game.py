@@ -3358,6 +3358,23 @@ class GameSightHTTPHandler(SimpleHTTPRequestHandler):
         super().end_headers()
 
 
+def web_browser_status(chrome_bin: str, playwright_found: bool) -> Tuple[str, str]:
+    """Entscheidet, ob der Web-Modus ohne Browser ist — testbar ohne echten Browser.
+
+    Rückgabe: (problem, hint) — genau einer der beiden ist gesetzt, oder beide leer (dann ist der
+    Browser nur über Playwright nutzbar, ohne dass es etwas zu melden gäbe).
+    """
+    if not chrome_bin and not playwright_found:
+        return (
+            "Kein Browser verfügbar (Python-Paket 'playwright' fehlt UND kein Chromium/Chrome-Binary) — "
+            "der Web-Modus kann so keine Screenshots erzeugen.",
+            "",
+        )
+    if chrome_bin:
+        return "", f"Browser für Web-Modus: {chrome_bin}"
+    return "", ""
+
+
 def find_chromium_binary(explicit: Optional[str] = None) -> str:
     cands: List[Path] = []
     if explicit:
@@ -5327,13 +5344,11 @@ def run_dry_run(args: argparse.Namespace, work_base: Path, out_dir: Path) -> int
                 pw_found = _ilu.find_spec("playwright") is not None
             except Exception:
                 pw_found = False
-            if not chrome_bin and not pw_found:
-                problems.append(
-                    "Kein Browser verfügbar (Python-Paket 'playwright' fehlt UND kein Chromium/Chrome-Binary) — "
-                    "der Web-Modus kann so keine Screenshots erzeugen."
-                )
-            elif chrome_bin:
-                hints.append(f"Browser für Web-Modus: {chrome_bin}")
+            _problem, _hint = web_browser_status(chrome_bin, pw_found)
+            if _problem:
+                problems.append(_problem)
+            if _hint:
+                hints.append(_hint)
 
         for h in hints:
             log(f"Hinweis: {h}")

@@ -2978,21 +2978,33 @@ class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
         self.assertEqual(data["engine"], "web")
         self._assert_rc_matches(r.returncode, data)
 
-    def test_dry_run_missing_chrome_is_reported(self):
+    def test_web_browser_status_decides_deterministically(self):
+        """Die Entscheidung „kein Browser" hängt nicht davon ab, was auf dem Runner installiert ist."""
+        problem, hint = sg.web_browser_status("", False)
+        self.assertIn("Kein Browser verfügbar", problem)
+        self.assertEqual(hint, "")
+        problem, hint = sg.web_browser_status("/usr/bin/chromium", False)
+        self.assertEqual(problem, "")
+        self.assertIn("/usr/bin/chromium", hint)
+        problem, hint = sg.web_browser_status("", True)
+        self.assertEqual((problem, hint), ("", ""), "Playwright allein ist kein Problem und kein Hinweis")
+
+    def test_dry_run_web_reports_browser_situation(self):
+        """Im echten Dry-Run taucht die Browser-Lage auf — als Problem oder als Hinweis, nie als Schweigen."""
         web = self.tmp / "webspiel2"
         web.mkdir()
         (web / "index.html").write_text("<!doctype html>", encoding="utf-8")
-        r = self._run("--project", str(web), "--dry-run", "--engine", "web", "--chrome",
-                      str(self.tmp / "gibtsnicht"), "--json-summary",
+        r = self._run("--project", str(web), "--dry-run", "--engine", "web", "--json-summary",
                       "--out", str(self.tmp / "out"), "--work-dir", str(self.tmp / "work"))
         data = self._json_from(r.stdout)
-        # Ohne Playwright und ohne echtes Chromium muss das ein Problem sein — nicht "geht schon".
         try:
             import importlib.util
             has_pw = importlib.util.find_spec("playwright") is not None
         except Exception:
             has_pw = False
-        if not has_pw:
+        if has_pw:
+            self._assert_rc_matches(r.returncode, data)
+        else:
             self.assertEqual(r.returncode, 1, data["problems"])
             self.assertTrue(any("Browser" in p for p in data["problems"]), data["problems"])
 
