@@ -11,10 +11,10 @@ bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https:
   `--list-projects`, Fehlerpfade). `coverage run` zählt aber nur den Elternprozess; die tatsächlich
   getesteten Kommandozeilen-Wege waren in der Zahl unsichtbar (51 %). Mit `.coveragerc`
   (`parallel = true`) und `COVERAGE_PROCESS_START` werden auch die Kinder gemessen:
-  **51 % → 61 %**, und die CI-Schwelle steigt von 40 % auf **55 %**.
+  **51 % → 62 %**, und die CI-Schwelle steigt von 40 % auf **55 %**.
 
 ### Hinzugefügt
-- **14 neue Kern-Tests für die Entscheidungswege der CLI** (279 → **296**) — genau die Stellen, an
+- **14 neue Kern-Tests für die Entscheidungswege der CLI** (279 → **297**) — genau die Stellen, an
   denen Game Sight einem Agenten sagt, **warum** ein Lauf nicht geht:
   - `--dry-run --json-summary`: maschinenlesbares JSON, und die Invariante „Exit-Code 0 **nur** ohne
     Probleme" (stimmt bei Godot ohne `project.godot`, Web ohne Einstiegspunkt, fehlendem Browser);
@@ -24,6 +24,10 @@ bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https:
   - `--zip` als Quelle, `--list-projects` mit verschachtelten Projekten und der ehrlichen
     „(keine)"-Ausgabe;
   - `find_chromium_binary`: ausführbare Datei wird akzeptiert, nicht-ausführbare nicht.
+- **`web_browser_status()`** (neu, testbar): entscheidet „kein Browser" bzw. „Browser: …" ohne echten
+  Browser. Nötig, weil die CI-Runner echte Chromium-Builds mitbringen — ein Test, der auf „kein
+  Browser installiert" baut, ist dort falsch. Die CLI-Tests nehmen die Umgebung jetzt als **Oracle**
+  statt zu raten; die Entscheidung selbst wird direkt (umgebungsunabhängig) geprüft.
 - **3 Tests für die Messung selbst** (`TestCoverageWiring`): `.coveragerc` muss Subprozesse messen,
   die CI muss `COVERAGE_PROCESS_START` exportieren und `coverage combine` aufrufen, und die Schwelle
   darf nicht unter 50 % fallen — sonst wäre die Zahl wieder blind.
