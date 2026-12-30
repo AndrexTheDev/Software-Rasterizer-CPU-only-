@@ -19,7 +19,7 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 |---|---|---|
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
-| Grüne Prüfungen in CI | – | ✅ **727 Prüfungen** (v1.4.21) — Lint 333 (303 Kern-Tests, Coverage **62 %** mit Schwelle 55 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Godot-Kompatibilität 13 (echter Lauf mit 4.3-stable + 12 Tag-Prüfungen), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 303/303 (9 POSIX-Skips)** |
+| Grüne Prüfungen in CI | – | ✅ **727 Prüfungen** (v1.4.21) — Lint 333 (303 Kern-Tests, Coverage **61 %** mit Schwelle 55 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Godot-Kompatibilität 13 (echter Lauf mit 4.3-stable + 12 Tag-Prüfungen), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 303/303 (16 POSIX-Skips)** |
 | Echte Defekte gefunden | – | **17 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
 | Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **303** (v1.4.21) |
@@ -272,16 +272,16 @@ Hinweis zur Reproduzierbarkeit: Die macOS-Läufe hingen mehrfach >15 Minuten in 
 von GitHub **abgebrochen** (`cancelled`) — das ist Infrastruktur, kein Testfehler; der Windows-Leg läuft in ~30 s.
 Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workflow run ci.yml`), Windows bei jedem Push.
 
-**CI-Nachweis v1.4.21** (Lauf `TBD_RUN`, alle Jobs grün; `platform-macos` weiterhin nur auf Abruf):
+**CI-Nachweis v1.4.21** (Lauf `52737643987`, alle Jobs grün; `platform-macos` weiterhin nur auf Abruf):
 
 | Job | Ergebnis |
 |---|---|
-| `lint-and-core` | **303** Kern-Tests OK, Coverage **62 %** (Kindprozesse mitgemessen, Schwelle 55 % greift), Suite 1+1b **14/14**, Disk-voll-Test **16/16** |
+| `lint-and-core` | **303** Kern-Tests OK, Coverage **61 %** (Kindprozesse mitgemessen, Schwelle 55 % greift), Suite 1+1b **14/14**, Disk-voll-Test **16/16** |
 | `godot-e2e` | Suite **39/39** (5 offizielle Demos), Härtetests **13/13** |
 | `godot-compat` | **12/12 Tag-Prüfungen OK** + **1/1 echter Lauf mit Godot 4.3-stable** |
 | `web-e2e` | Suite **14/14** (echter Godot-HTML5-Export), Härtetests **6/6** |
 | `csharp-e2e` | Suite **6/6** |
-| `platform-windows` | **303/303 OK, 9 übersprungen** (POSIX-Sonderdatei-/Signal-Tests) |
+| `platform-windows` | **303/303 OK, 16 übersprungen** (POSIX-Sonderdatei-, Signal- und chmod/DISPLAY-Tests) |
 
 Summe v1.4.21: **727 Prüfungen** (333 + 52 + 13 + 20 + 6 + 303).
 
