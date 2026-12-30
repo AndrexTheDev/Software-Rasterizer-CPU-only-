@@ -272,15 +272,15 @@ Hinweis zur Reproduzierbarkeit: Die macOS-Läufe hingen mehrfach >15 Minuten in 
 von GitHub **abgebrochen** (`cancelled`) — das ist Infrastruktur, kein Testfehler; der Windows-Leg läuft in ~30 s.
 Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workflow run ci.yml`), Windows bei jedem Push.
 
-**CI-Nachweis v1.4.24 (Lauf `TBD_RUN`):** Die macOS-Kern-Suite ist jetzt eine Composite Action
+**CI-Nachweis v1.4.24 (Lauf `52824156408`):** Die macOS-Kern-Suite ist jetzt eine Composite Action
 (`.github/actions/core-suite`), die von beiden Jobs in `ci.yml` **und** vom neuen wöchentlichen
 Workflow `macos-weekly.yml` (montags 05:17 UTC) benutzt wird. Damit veraltet die macOS-Ampel nicht
 mehr: der jüngste grüne Lauf des Wochen-Workflows ist automatisch der Beleg.
 
 | Job | Ergebnis |
 |---|---|
-| `lint-and-core` | **324** Kern-Tests OK, Coverage **61 %** (Schwelle 55 %), Suite 1+1b **14/14**, Disk-voll **16/16** |
-| `platform-windows` | **324/324 OK, 16 übersprungen** |
+| `lint-and-core` | **324** Kern-Tests OK (Ran 324 in 19,1 s), Coverage **61 %** (Schwelle 55 %), Suite 1+1b **14/14**, Disk-voll **16/16** |
+| `platform-windows` | **324/324 OK, 16 übersprungen** (mit `pyyaml`, also inklusive der Verdrahtungstests; `[FAIL]-Zeilen: 0`) |
 | `macos-weekly` / `platform-macos-arm` | **324/324 OK (2 Skips)** + Suite **14/14** — über die gemeinsame Action, identischer Ablauf wie auf Linux |
 
 Nebenbei wurde ein echter Melde-Fehler gefunden und behoben: `tests/ci_annotate.py` zählte jede
