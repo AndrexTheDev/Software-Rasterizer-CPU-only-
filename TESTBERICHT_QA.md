@@ -279,6 +279,7 @@ Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workf
 | Pflichtspur `macos-15-intel` (Job `163531025978`) | **324/324 Kern-Tests OK, 2 übersprungen** in 61,1 s · Suite 1+1b **14/14** (1 Skip) · `[FAIL]-Zeilen: 0` |
 | Bonus-Job `macos-13` | **nie zugeteilt** — stand nach dem Start um 19:55:47 UTC weiter auf `queued`, während die Pflichtspur längst grün war |
 | Folge | Der **Gesamtstatus des Laufs blieb `queued`** (bis zu 45 min Timeout) → die Ampel „auf macOS zuletzt grün" war nicht sofort ablesbar. Deshalb ist `macos-13` in v1.4.25 aus dem Wochenlauf entfernt (bleibt nur im CI-Workflow auf Abruf). |
+| **Nachweis der Korrektur** | Neuer Lauf `52830506593` (nur noch `macos-15-intel`, Job `163538757831`): **325/325 Kern-Tests OK (2 Skips)** in 56,7 s, Suite **14/14**, `[FAIL]-Zeilen: 0` — **Gesamtstatus `success` nach 82 Sekunden** (20:09:23 → 20:10:45 UTC). Vorher blieb derselbe Ablauf bis zu 45 Minuten „in Arbeit". |
 
 **CI-Nachweis v1.4.24 (Lauf `52824156408`):** Die macOS-Kern-Suite ist jetzt eine Composite Action
 (`.github/actions/core-suite`), die von beiden Jobs in `ci.yml` **und** vom neuen wöchentlichen
