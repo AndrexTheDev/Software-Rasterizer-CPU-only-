@@ -3,6 +3,27 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.23] — 2026-12-30
+
+### Geändert (CI, kein Produktcode)
+- **Zweiter macOS-Job auf dem anderen Runner-Pool** (`macos-14`/arm64, zusätzlich zu `macos-13`/x86).
+  Beide bleiben **nur auf Abruf** aktiv. Grund: ein echter Dispatch-Versuch am 30.12.2026 zeigte das
+  Problem schwarz auf weiß — Lauf `52744170830` startete um 11:51:46 UTC, um 12:09:47 waren **alle
+  anderen Jobs grün**, der macOS-Job aber weiterhin `queued`. Nach über 18 Minuten Wartezeit wurde er
+  abgebrochen. Zwei unabhängige Warteschlangen verdoppeln die Chance, überhaupt eine belastbare
+  Antwort zu bekommen; ein grüner Lauf aus *einem* Pool genügt als Nachweis.
+- **`macos-14` gibt es für dieses Repository nicht**: GitHub lehnt den Job in derselben Sekunde ab mit
+  *„The configuration 'macos-14-arm64-us-default' is not supported"*. Der zweite Job läuft deshalb auf
+  **`macos-15-intel`** (x86, eigene Warteschlange).
+- **Erster bestätigter grüner macOS-Lauf** (30.12.2026, Lauf `52749792143`, Job `platform-macos-arm`):
+  **313/313 Kern-Tests OK (2 übersprungen)** in 79 s, Suite-Gruppe 1+1b **14/14**, Health-Check grün.
+  Die engine-freie Logik ist damit auch auf macOS belegt — bisher stand dort nur „zuletzt grün" ohne
+  belastbare Wiederholung. `macos-13` stand im selben Lauf nach über 7 Minuten weiter auf `queued`;
+  beide Jobs bleiben nur auf Abruf aktiv, ein grüner Lauf genügt als Nachweis.
+
+### Nicht geändert
+- Produktverhalten, Tests und Prüfungen sind unverändert (**313** Kern-Tests, **757** Prüfungen).
+
 ## [1.4.22] — 2026-12-28
 
 ### Hinzugefügt

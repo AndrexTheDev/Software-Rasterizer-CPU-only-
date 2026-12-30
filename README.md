@@ -301,6 +301,15 @@ Der Standard-Ausgabeordner ist persistent (nicht im flüchtigen `/tmp`): auf Lin
 auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `--out` oder `GAME_SIGHT_OUT`
 übersteuerbar.
 
+## Neu in v1.4.23 — macOS erstmals grün bestätigt (313/313)
+
+| Bereich | Was v1.4.23 bringt |
+|---|---|
+| **Zweiter macOS-Job** | Zusätzlich zu `macos-13` (chronisch überlastet) läuft die Kern-Suite auf `macos-15-intel` — beide **nur auf Abruf**. Zwei unabhängige Warteschlangen; ein grüner Lauf aus einem der beiden genügt als Nachweis. |
+| **Warum** | Ein echter Dispatch am 30.12.2026: Lauf `52744170830` startete 11:51:46 UTC — um 12:09:47 waren **alle anderen Jobs grün**, der macOS-Job stand nach 18 Minuten immer noch auf `queued` (dann abgebrochen). Der Engpass ist die GitHub-Runner-Zuteilung, nicht der Code. |
+| **Erster bestätigter macOS-Lauf** | Job `platform-macos-arm` auf `macos-15-intel`, Lauf `52749792143`: **313/313 Kern-Tests OK (2 Skips)** in 79 s, Suite 1+1b **14/14**, Health-Check grün. Die engine-freie Logik ist damit auch auf macOS belegt. |
+| **Warum nicht `macos-14`** | GitHub lehnt es für dieses Repository sofort ab (*„The configuration 'macos-14-arm64-us-default' is not supported"*) — arm64 gibt es hier nicht. `macos-15-intel` ist x86 wie `macos-13`, hat aber eine eigene, offenbar verfügbare Warteschlange. |
+
 ## Neu in v1.4.22 — parallele Läufe: im echten Betrieb bewiesen
 
 | Bereich | Was v1.4.22 bringt |

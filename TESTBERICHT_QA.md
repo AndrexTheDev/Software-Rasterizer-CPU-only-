@@ -19,7 +19,7 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 |---|---|---|
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
-| Grüne Prüfungen in CI | – | ✅ **757 Prüfungen** (v1.4.22) — Lint 343 (313 Kern-Tests, Coverage **61 %** mit Schwelle 55 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Godot-Kompatibilität 23 (echter Lauf mit 4.3-stable, **3 parallele Läufe** mit 10 Prüfungen, 12 Tag-Prüfungen), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 313/313 (16 POSIX-Skips)** |
+| Grüne Prüfungen in CI | – | ✅ **757 Prüfungen bei jedem Push + 327 im macOS-Leg (auf Abruf, bestätigt)** (v1.4.23) — Lint 343 (313 Kern-Tests, Coverage **61 %** mit Schwelle 55 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Godot-Kompatibilität 23 (echter Lauf mit 4.3-stable, **3 parallele Läufe** mit 10 Prüfungen, 12 Tag-Prüfungen), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 313/313 (16 POSIX-Skips)**, **macOS 313/313 (2 Skips) + Suite 14/14** |
 | Echte Defekte gefunden | – | **17 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
 | Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **313** (v1.4.22) |
@@ -271,6 +271,28 @@ Summe v1.4.5: **493 Prüfungen** (223 Linux-Jobs + 270 Plattform-Matrix) — plu
 Hinweis zur Reproduzierbarkeit: Die macOS-Läufe hingen mehrfach >15 Minuten in der Runner-Warteschlange und wurden
 von GitHub **abgebrochen** (`cancelled`) — das ist Infrastruktur, kein Testfehler; der Windows-Leg läuft in ~30 s.
 Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workflow run ci.yml`), Windows bei jedem Push.
+
+**macOS — erster bestätigter grüner Lauf (30.12.2026):** Job `platform-macos-arm`
+(`macos-15-intel`) in Lauf `52749792143`:
+
+| Schritt | Ergebnis |
+|---|---|
+| Kern-Suite (`tests/test_core.py`) | **313/313 OK, 2 übersprungen** in 79 s |
+| Suite-Gruppe 1 + 1b | **14/14 OK**, 1 übersprungen |
+| Health-Check (`--check` + `--json-check`) | durchgelaufen |
+
+Damit ist die engine-freie Logik auch auf **macOS** belegt (bisher stand dort nur „zuletzt grün" ohne
+belastbare Wiederholung). Zwei Erkenntnisse aus dem Versuch:
+
+1. **`macos-14` ist für dieses Repository nicht verfügbar** — GitHub lehnt den Job in derselben
+   Sekunde ab: *„The configuration 'macos-14-arm64-us-default' is not supported"*. Der zweite Job läuft
+   deshalb auf `macos-15-intel` (x86, eigene Warteschlange).
+2. Der **`macos-13`-Pool bleibt unzuverlässig**: derselbe Lauf, gleiche Minute — `macos-13` stand
+   nach über 7 Minuten noch auf `queued`, während `macos-15-intel` längst fertig war. Beide Jobs
+   bleiben nur auf Abruf aktiv; **ein** grüner Lauf aus einem der beiden genügt als Nachweis.
+
+Nur der **Rendering**-Teil (Godot/Web/C#) bleibt Linux vorbehalten — dafür braucht es Xvfb + Mesa
+llvmpipe, und das ist auf macOS-Runnern nicht verfügbar.
 
 **CI-Nachweis v1.4.22** (Lauf `52740521721`, alle Jobs grün; `platform-macos` weiterhin nur auf Abruf):
 
