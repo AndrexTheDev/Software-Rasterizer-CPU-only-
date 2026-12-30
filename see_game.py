@@ -60,7 +60,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.4.20"
+VERSION = "1.4.21"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -259,6 +259,32 @@ def platform_support_note(platform: Optional[str] = None, os_name: Optional[str]
         return ("macOS ist NICHT getestet: für Godot fehlt der virtuelle Bildschirm (Xvfb/Mesa llvmpipe). "
                 "Der Web-Modus kann funktionieren. Empfehlung: Linux-Container für volle Funktion.")
     return ""
+
+
+def current_rss_mb() -> Optional[float]:
+    """Aktueller Speicherverbrauch des Prozesses (RSS) in MB — `None`, wenn nicht messbar.
+
+    Warum: „läuft lange stabil" war eine Behauptung. Mit dieser Zahl kann ein Agent (und der
+    Health-Check) sehen, ob ein Lauf Speicher frisst — auf Linux über `/proc/self/status`,
+    sonst über `resource.getrusage` (dort ist es der Spitzenwert).
+    """
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("VmRSS:"):
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        return int(parts[1]) / 1024.0
+    except (OSError, ValueError):
+        pass
+    try:
+        import resource
+
+        raw = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+        # Linux/macOS melden hier KB, macOS historisch Bytes.
+        return raw / (1024.0 * 1024.0) if sys.platform == "darwin" else raw / 1024.0
+    except Exception:
+        return None
 
 
 def run_proc(
@@ -5126,6 +5152,19 @@ def run_check() -> int:
             results.append(("Godot im Cache", False, "noch kein Binary geladen -> wird beim ersten Godot-Lauf geholt"))
     except Exception as e:
         results.append(("Godot im Cache", False, str(e)))
+
+    try:
+        rss = current_rss_mb()
+        if rss is None:
+            results.append(("Speicher (RSS)", True, "nicht messbar auf dieser Plattform"))
+        elif rss >= 2048.0:
+            results.append(("Speicher (RSS)", False,
+                            f"{rss:.0f} MB — sehr hoch; ein Lauf braucht normalerweise < 500 MB "
+                            f"(parallele Läufe beenden oder --work-dir prüfen)"))
+        else:
+            results.append(("Speicher (RSS)", True, f"{rss:.0f} MB aktuell verbraucht"))
+    except Exception as e:
+        results.append(("Speicher (RSS)", True, f"nicht prüfbar: {e}"))
 
     print(f"{'Komponente':<28} {'Status':<8} Info")
     print("-" * 90)

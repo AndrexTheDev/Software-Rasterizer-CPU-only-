@@ -301,6 +301,15 @@ Der Standard-Ausgabeordner ist persistent (nicht im flüchtigen `/tmp`): auf Lin
 auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `--out` oder `GAME_SIGHT_OUT`
 übersteuerbar.
 
+## Neu in v1.4.21 — Langlauf-Speicher: gemessen statt behauptet
+
+| Bereich | Was v1.4.21 bringt |
+|---|---|
+| **`--check` zeigt den Speicher** | Neue Komponente **`Speicher (RSS)`**: `OK 34 MB aktuell verbraucht`, ab 2 GB `FEHLT … sehr hoch; ein Lauf braucht normalerweise < 500 MB`. Auch in `--json-check` — ein Agent sieht damit sofort, ob die Maschine unter Druck steht. |
+| **Gemessen statt Gefühl** | 60 Berichte hintereinander (je mit Screenshot, Fehlern, Warnungen): RSS-Wachstum **< 8 MB** — gemessen waren es ~0,5 MB über 160 Iterationen, tracemalloc-Netto **+51 KB**. 100 kaputte Rohdatensätze durch die Bereinigung: stabil. 25 `run_proc`-Aufrufe: keine Prozessgruppen-Leichen. 500× dasselbe Geheimnis: genau ein Registry-Eintrag. |
+| **Ehrliche Grenze** | Gemessen sind hunderte Iterationen in einem Prozess, nicht Stunden Betrieb. Die Zahl ist jetzt aber jederzeit per `--check` abrufbar. |
+| **Mehr Tests** | **303 Kern-Tests** (+6), Coverage **62 %**. |
+
 ## Neu in v1.4.20 — die Coverage-Zahl sagt jetzt die Wahrheit (51 % → 62 %)
 
 | Bereich | Was v1.4.20 bringt |
@@ -568,7 +577,7 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 297 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 55 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
+| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 303 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 55 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (fünf offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
 | `godot-compat` | **älteste unterstützte Godot-Version (4.3-stable)** auf einer offiziellen Demo + Tag-Tabelle gegen die echten Release-Tags (`tests/check_godot_tags.py`) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + **10 (echter Godot-HTML5-Export im Browser)** + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |

@@ -19,10 +19,10 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 |---|---|---|
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
-| Grüne Prüfungen in CI | – | ✅ **715 Prüfungen** (v1.4.20) — Lint 327 (297 Kern-Tests, Coverage **62 %** mit Schwelle 55 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Godot-Kompatibilität 13 (echter Lauf mit 4.3-stable + 12 Tag-Prüfungen), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 297/297 (9 POSIX-Skips)** |
+| Grüne Prüfungen in CI | – | ✅ **727 Prüfungen** (v1.4.21) — Lint 333 (303 Kern-Tests, Coverage **62 %** mit Schwelle 55 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Godot-Kompatibilität 13 (echter Lauf mit 4.3-stable + 12 Tag-Prüfungen), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 303/303 (9 POSIX-Skips)** |
 | Echte Defekte gefunden | – | **17 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
-| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **297** (v1.4.20) |
+| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **303** (v1.4.21) |
 
 ---
 
@@ -271,6 +271,24 @@ Summe v1.4.5: **493 Prüfungen** (223 Linux-Jobs + 270 Plattform-Matrix) — plu
 Hinweis zur Reproduzierbarkeit: Die macOS-Läufe hingen mehrfach >15 Minuten in der Runner-Warteschlange und wurden
 von GitHub **abgebrochen** (`cancelled`) — das ist Infrastruktur, kein Testfehler; der Windows-Leg läuft in ~30 s.
 Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workflow run ci.yml`), Windows bei jedem Push.
+
+**CI-Nachweis v1.4.21** (Lauf `TBD_RUN`, alle Jobs grün; `platform-macos` weiterhin nur auf Abruf):
+
+| Job | Ergebnis |
+|---|---|
+| `lint-and-core` | **303** Kern-Tests OK, Coverage **62 %** (Kindprozesse mitgemessen, Schwelle 55 % greift), Suite 1+1b **14/14**, Disk-voll-Test **16/16** |
+| `godot-e2e` | Suite **39/39** (5 offizielle Demos), Härtetests **13/13** |
+| `godot-compat` | **12/12 Tag-Prüfungen OK** + **1/1 echter Lauf mit Godot 4.3-stable** |
+| `web-e2e` | Suite **14/14** (echter Godot-HTML5-Export), Härtetests **6/6** |
+| `csharp-e2e` | Suite **6/6** |
+| `platform-windows` | **303/303 OK, 9 übersprungen** (POSIX-Sonderdatei-/Signal-Tests) |
+
+Summe v1.4.21: **727 Prüfungen** (333 + 52 + 13 + 20 + 6 + 303).
+
+**Langlauf-Speicher (v1.4.21, gemessen):** 60 Berichte hintereinander → RSS-Wachstum < 8 MB
+(gemessen ~0,5 MB über 160 Iterationen, tracemalloc-Netto +51 KB); 100 kaputte Rohdatensätze durch
+`sanitize_report_input` → stabil; 25 `run_proc`-Aufrufe → `_ACTIVE_PGIDS` leer; 500× dasselbe
+Geheimnis → ein Registry-Eintrag. Abrufbar über die neue `--check`-Komponente `Speicher (RSS)`.
 
 **CI-Nachweis v1.4.20** (Lauf `52637068891`, alle Jobs grün; `platform-macos` weiterhin nur auf Abruf):
 

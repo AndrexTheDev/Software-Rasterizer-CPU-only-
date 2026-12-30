@@ -2870,6 +2870,105 @@ class TestHealthCheckCoverage(TmpMixin, unittest.TestCase):
         self.assertIn("fetch_godot_demo.py", r.stdout)
 
 
+class TestLongRunMemory(TmpMixin, unittest.TestCase):
+    """v1.4.21: Langlauf-Speicher wird **gemessen**, nicht behauptet.
+
+    Ein Agent startet Game Sight dutzende Male in derselben Sitzung. Wenn dabei Speicher liegen
+    bleibt (Registries, Caches, Bilddaten), frisst der Prozess nach Stunden die Maschine. Diese
+    Tests wiederholen die heißen Pfade und prüfen, dass nichts wächst.
+    """
+
+    @staticmethod
+    def _rss_kb() -> int:
+        try:
+            for line in Path("/proc/self/status").read_text(encoding="utf-8").splitlines():
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1])
+        except Exception:
+            pass
+        return 0
+
+    def _png(self) -> str:
+        p = self.tmp / "shot.png"
+        p.write_bytes(TINY_PNG)
+        return str(p)
+
+    def _res(self, png: str, i: int) -> dict:
+        return {"engine": "godot", "work_base": str(self.tmp), "project_meta": {"name": "Spiel"},
+                "records": [{"has_image": True, "png_path": png, "tag": "start", "frame": i,
+                             "ui_texts": ["a", "b"]}],
+                "runs": [{"tag": "start", "log_analysis": {"errors": []}}],
+                "warnings_report": [], "godot_bin": "", "resolution_used": None}
+
+    def test_rss_measurement_works(self):
+        rss = sg.current_rss_mb()
+        if rss is None:
+            self.skipTest("keine RSS-Messung auf dieser Plattform")
+        self.assertGreater(rss, 0)
+        self.assertLess(rss, 100_000, "unplausibler Wert für einen kleinen Prozess")
+
+    def test_repeated_report_writing_does_not_grow(self):
+        """60 Berichte schreiben: RSS darf nicht zweistellig wachsen, die Registrys bleiben leer."""
+        png = self._png()
+        args = sg.build_arg_parser().parse_args([])
+        src = {"source_type": "local_project", "original_path": str(self.tmp)}
+        for i in range(15):            # Aufwärmen (Caches, Imports, Allocator)
+            sg.write_reports(self.tmp / "out", args, src, self._res(png, i), 1.0)
+        base = self._rss_kb()
+        for i in range(60):
+            sg.write_reports(self.tmp / "out", args, src, self._res(png, 100 + i), 1.0)
+        grown = self._rss_kb() - base
+        if base:
+            self.assertLess(grown, 8 * 1024, f"RSS wuchs um {grown} KB über 60 Berichte")
+        self.assertEqual(sg._ACTIVE_PGIDS, {}, "keine Prozessgruppen-Leichen")
+
+    def test_same_secret_is_stored_once(self):
+        token = "ghp_immer_dasselbe_token"
+        already = token in sg._SECRETS
+        before = len(sg._SECRETS)
+        for _ in range(500):
+            sg.register_secret(token)
+        expected = before if already else before + 1
+        self.assertEqual(len(sg._SECRETS), expected,
+                         "dasselbe Geheimnis darf nur einmal gespeichert werden (sonst wächst die Registry)")
+        self.assertIn(token, sg._SECRETS)
+        self.assertIn("***", sg.scrub_secrets("hier steht " + token))
+
+    def test_repeated_process_calls_leave_no_trace(self):
+        for _ in range(25):
+            sg.run_proc([sys.executable, "-c", "print('x')"], timeout_s=60)
+        self.assertEqual(sg._ACTIVE_PGIDS, {})
+        self.assertEqual(len(sg._SECRETS), len(set(sg._SECRETS)))
+
+    def test_hostile_data_loop_is_stable(self):
+        """100 kaputte Rohdatensätze nacheinander: kein Wachstum, keine Ausnahme."""
+        png = self._png()
+        args = sg.build_arg_parser().parse_args([])
+        for _ in range(20):
+            sg.sanitize_report_input({"project_meta": None, "records": [None], "runs": None}, {}, 1.0)
+        base = self._rss_kb()
+        for i in range(100):
+            res, _src, elapsed, _notes = sg.sanitize_report_input(
+                {"project_meta": "x", "records": [None, {"has_image": True, "png_path": png}], "runs": 5},
+                {"original_path": i}, "keine Zahl",
+            )
+            self.assertEqual(elapsed, 0.0)
+            self.assertEqual(len(res["records"]), 2)
+        grown = self._rss_kb() - base
+        if base:
+            self.assertLess(grown, 8 * 1024, f"RSS wuchs um {grown} KB über 100 Bereinigungen")
+        _ = args
+
+    def test_check_reports_memory_component(self):
+        r = subprocess.run([sys.executable, str(SCRIPT), "--check", "--json-check"],
+                           capture_output=True, text=True, timeout=180)
+        self.assertEqual(r.returncode, 0, r.stdout[-300:])
+        data = json.loads(r.stdout[r.stdout.index("{"):])
+        names = [c["name"] for c in data["components"]]
+        self.assertIn("Speicher (RSS)", names)
+        self.assertIn("MB", data["components"][names.index("Speicher (RSS)")]["info"])
+
+
 class TestCoverageWiring(unittest.TestCase):
     """v1.4.20: Die Coverage-Messung selbst darf nicht still kaputtgehen.
 
