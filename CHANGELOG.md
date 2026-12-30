@@ -3,6 +3,26 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.25] — 2026-12-27
+
+### Behoben (CI, kein Produktcode)
+- **Der Wochenlauf konnte seine eigene Ampel blockieren.** Im ersten echten Lauf des neuen
+  `macos-weekly.yml` (Lauf `52828239219`, gestartet 19:55:47 UTC) war die Pflichtspur
+  `macos-15-intel` nach **~3 Minuten grün** (324/324 Kern-Tests, 2 Skips, 61,1 s; Suite 1+1b
+  14/14, 1 Skip) — der **Gesamtstatus des Laufs blieb aber `queued`**, weil der Bonus-Job auf
+  `macos-13` nie zugeteilt wurde. Genau das war ja der Grund für den eigenen Wochen-Workflow: die
+  Ampel „auf macOS zuletzt grün" soll **sofort** ablesbar sein. Ein Job, der in der Warteschlange
+  hängt, hält den Lauf bis zum Timeout (45 min) auf `in progress` und endet dann womöglich als
+  `cancelled` — die Ampel wäre jeden Montag eine halbe Stunde lang unlesbar.
+- **`macos-13` ist deshalb aus dem Wochenlauf entfernt.** Er bleibt im CI-Workflow auf Abruf
+  (`platform-macos`), wo ein Mensch den Lauf beobachtet; im automatischen Wochenlauf läuft **nur**
+  die verlässliche Spur. Ein Test hält das fest: genau ein Job, nur `macos-15-intel`, kein
+  „darf scheitern"-Job, Timeout ≤ 60 min.
+- **1 neuer Kern-Test** dafür (`TestCiWiring.test_weekly_workflow_has_no_queue_bound_bonus_job`).
+
+### Nicht geändert
+- Produktverhalten unverändert. **325** Kern-Tests, **781** Prüfungen bei jedem Push.
+
 ## [1.4.24] — 2026-12-27
 
 ### Geändert (CI, kein Produktcode)

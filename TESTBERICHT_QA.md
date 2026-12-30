@@ -19,10 +19,10 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 |---|---|---|
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
-| Grüne Prüfungen in CI | – | ✅ **779 Prüfungen bei jedem Push + 338 im macOS-Leg (auf Abruf und wöchentlich, bestätigt)** (v1.4.24) — Lint 354 (324 Kern-Tests, Coverage **61 %** mit Schwelle 55 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Godot-Kompatibilität 23 (echter Lauf mit 4.3-stable, **3 parallele Läufe** mit 10 Prüfungen, 12 Tag-Prüfungen), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 324/324 (16 POSIX-Skips)**, **macOS 324/324 (2 Skips) + Suite 14/14** |
+| Grüne Prüfungen in CI | – | ✅ **781 Prüfungen bei jedem Push + 339 im macOS-Leg (auf Abruf und wöchentlich, bestätigt)** (v1.4.24) — Lint 355 (325 Kern-Tests, Coverage **61 %** mit Schwelle 55 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Godot-Kompatibilität 23 (echter Lauf mit 4.3-stable, **3 parallele Läufe** mit 10 Prüfungen, 12 Tag-Prüfungen), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 325/325 (16 POSIX-Skips)**, **macOS 325/325 (2 Skips) + Suite 14/14** |
 | Echte Defekte gefunden | – | **17 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
-| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **324** (v1.4.24) |
+| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **325** (v1.4.25) |
 
 ---
 
@@ -271,6 +271,15 @@ Summe v1.4.5: **493 Prüfungen** (223 Linux-Jobs + 270 Plattform-Matrix) — plu
 Hinweis zur Reproduzierbarkeit: Die macOS-Läufe hingen mehrfach >15 Minuten in der Runner-Warteschlange und wurden
 von GitHub **abgebrochen** (`cancelled`) — das ist Infrastruktur, kein Testfehler; der Windows-Leg läuft in ~30 s.
 Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workflow run ci.yml`), Windows bei jedem Push.
+
+**Wochenlauf v1.4.25 (erster echter Lauf `52828239219`, ausgelöst per `gh workflow run macos-weekly.yml --ref main`):**
+
+| Schritt | Ergebnis |
+|---|---|
+| Pflichtspur `macos-15-intel` (Job `163531025978`) | **324/324 Kern-Tests OK, 2 übersprungen** in 61,1 s · Suite 1+1b **14/14** (1 Skip) · `[FAIL]-Zeilen: 0` |
+| Bonus-Job `macos-13` | **nie zugeteilt** — stand nach dem Start um 19:55:47 UTC weiter auf `queued`, während die Pflichtspur längst grün war |
+| Folge | Der **Gesamtstatus des Laufs blieb `queued`** (bis zu 45 min Timeout) → die Ampel „auf macOS zuletzt grün" war nicht sofort ablesbar. Deshalb ist `macos-13` in v1.4.25 aus dem Wochenlauf entfernt (bleibt nur im CI-Workflow auf Abruf). |
+| **Nachweis der Korrektur** | Neuer Lauf `52830506593` (nur noch `macos-15-intel`, Job `163538757831`): **325/325 Kern-Tests OK (2 Skips)** in 56,7 s, Suite **14/14**, `[FAIL]-Zeilen: 0` — **Gesamtstatus `success` nach 82 Sekunden** (20:09:23 → 20:10:45 UTC). Vorher blieb derselbe Ablauf bis zu 45 Minuten „in Arbeit". |
 
 **CI-Nachweis v1.4.24 (Lauf `52824156408`):** Die macOS-Kern-Suite ist jetzt eine Composite Action
 (`.github/actions/core-suite`), die von beiden Jobs in `ci.yml` **und** vom neuen wöchentlichen

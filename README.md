@@ -301,6 +301,15 @@ Der Standard-Ausgabeordner ist persistent (nicht im flüchtigen `/tmp`): auf Lin
 auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `--out` oder `GAME_SIGHT_OUT`
 übersteuerbar.
 
+## Neu in v1.4.25 — Wochenlauf ohne Queue-Blocker (325 Kern-Tests)
+
+| Bereich | Was v1.4.25 bringt |
+|---|---|
+| **Die Ampel blockierte sich selbst** | Erster echter Lauf von `macos-weekly.yml` (Lauf `52828239219`): Pflichtspur `macos-15-intel` nach **~3 Minuten grün** (324/324 Kern-Tests, 2 Skips, 61,1 s; Suite 14/14) — der **Lauf als Ganzes blieb aber `queued`**, weil der Bonus-Job auf `macos-13` nie zugeteilt wurde. Ein hängender Job hält den Gesamtstatus bis zum Timeout (45 min) und endet dann womöglich als `cancelled`. |
+| **Bonus-Job raus aus dem Wochenlauf** | Der Wochenlauf hat jetzt **genau eine** Spur: `macos-15-intel`. `macos-13` bleibt nur im CI-Workflow auf Abruf, wo ein Mensch zusieht. Ergebnis: der Wochenlauf ist nach ~3 Minuten eindeutig grün oder rot. |
+| **Test hält es fest** | `TestCiWiring.test_weekly_workflow_has_no_queue_bound_bonus_job`: genau ein Job, nur `macos-15-intel`, kein „darf scheitern"-Job, Timeout ≤ 60 min. |
+| **Erster bestätigter Wochenlauf** | Job `163531025978` (`macos-15-intel`): **324/324 Kern-Tests OK (2 Skips)** in 61,1 s, Suite-Gruppen 1 + 1b **14/14**, `[FAIL]-Zeilen: 0` — ausgeführt über die gemeinsame Composite Action. |
+
 ## Neu in v1.4.24 — macOS-Ampel bleibt frisch (324 Kern-Tests)
 
 | Bereich | Was v1.4.24 bringt |
@@ -606,13 +615,13 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 324 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 55 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
+| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 325 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 55 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (fünf offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
 | `godot-compat` | **älteste unterstützte Godot-Version (4.3-stable)** auf einer offiziellen Demo, **drei parallele Läufe mit gemeinsamem Cache** (`tests/check_parallel_runs.py`) + Tag-Tabelle gegen die echten Release-Tags (`tests/check_godot_tags.py`) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + **10 (echter Godot-HTML5-Export im Browser)** + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
 | `csharp-e2e` | Suite-Gruppe 8 (Mono-Godot + `dotnet build` auf der Kopie) |
-| `platform-windows` | **Windows** bei jedem Push (324 Kern-Tests ohne Engine, **Sonderdatei-/Shell-Tests sind POSIX-gebunden** — inkl. echtem `taskkill /T`-Timeout-Pfad). |
-| `platform-macos` / `platform-macos-arm` | **macOS auf Abruf** (`workflow_dispatch`), beide über die gemeinsame Composite Action `.github/actions/core-suite`: `macos-13` und `macos-15-intel` (zwei unabhängige Warteschlangen — ein grüner Lauf genügt als Nachweis). **Zusätzlich jede Woche automatisch** über `macos-weekly.yml` (montags 05:17 UTC): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |
+| `platform-windows` | **Windows** bei jedem Push (325 Kern-Tests ohne Engine, **Sonderdatei-/Shell-Tests sind POSIX-gebunden** — inkl. echtem `taskkill /T`-Timeout-Pfad). |
+| `platform-macos` / `platform-macos-arm` | **macOS auf Abruf** (`workflow_dispatch`), beide über die gemeinsame Composite Action `.github/actions/core-suite`: `macos-13` und `macos-15-intel` (zwei unabhängige Warteschlangen — ein grüner Lauf genügt als Nachweis). **Zusätzlich jede Woche automatisch** über `macos-weekly.yml` (montags 05:17 UTC, dort **nur** `macos-15-intel` — ein hängender Queue-Job würde den Gesamtstatus blockieren): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |
 
 Die Ergebnisse werden über `tests/ci_annotate.py` als **Check-Run-Annotation** veröffentlicht. Das ist Absicht: CI-Rohlogs und Artifacts liegen bei GitHub auf Azure-Blob-Storage, das eine Agenten-Sandbox mit Netzwerk-Allowlist (nur `github.com`/`api.github.com`) nicht erreicht. Annotationen sind dagegen per API lesbar:
 

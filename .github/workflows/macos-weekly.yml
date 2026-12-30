@@ -30,7 +30,7 @@ env:
 
 jobs:
   macos-intel15:
-    # Primärspur: dieser Pool hat am 30.12.2026 zuverlässig zugeteilt.
+    # Primärspur: dieser Pool teilt zuverlässig zu (30.12.2026: 3 Minuten bis grün).
     name: "macOS (macos-15-intel): Kern-Suite ohne Engine"
     runs-on: macos-15-intel
     timeout-minutes: 45
@@ -43,18 +43,10 @@ jobs:
         with:
           log-name: ci-macos-intel15.log
 
-  macos-13:
-    # Bonusspur: derselbe Nachweis auf dem älteren Image — darf an der Runner-Zuteilung scheitern,
-    # ohne den Workflow rot zu machen (der primäre Job oben genügt als Beleg).
-    name: "macOS (macos-13, Bonus — darf an der Queue scheitern)"
-    runs-on: macos-13
-    timeout-minutes: 45
-    continue-on-error: true
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/core-suite
-        with:
-          log-name: ci-macos-13.log
+# Warum hier KEIN zweiter Job auf `macos-13` läuft (v1.4.25):
+# Er stand am 30.12.2026 im ersten Wochenlauf (52828239219) nach dem Start des Workflows um
+# 19:55:47 UTC weiter auf `queued`, während `macos-15-intel` nach ~3 Minuten grün war. Ein Job,
+# der nie zugeteilt wird, blockiert den **Gesamtstatus** des Laufs bis zum Timeout (45 min) —
+# die Ampel „zuletzt grün" wäre also jeden Montag eine halbe Stunde lang nicht ablesbar und
+# stünde am Ende womöglich auf `cancelled`. `macos-13` bleibt deshalb nur im CI-Workflow auf
+# Abruf aktiv, wo ein Mensch den Lauf beobachtet — nicht im automatischen Wochenlauf.
