@@ -12,9 +12,14 @@ bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https:
   anderen Jobs grün**, der macOS-Job aber weiterhin `queued`. Nach über 18 Minuten Wartezeit wurde er
   abgebrochen. Zwei unabhängige Warteschlangen verdoppeln die Chance, überhaupt eine belastbare
   Antwort zu bekommen; ein grüner Lauf aus *einem* Pool genügt als Nachweis.
-- **Ehrliche Dokumentation statt „läuft schon"**: im QA-Bericht steht jetzt der konkrete
-  Dispatch-Versuch mit Zeitstempeln, und die macOS-Zeile bleibt bis zu einem grünen Lauf ausdrücklich
-  **unbestätigt** (bisher stand dort nur „zuletzt grün" ohne Datum).
+- **`macos-14` gibt es für dieses Repository nicht**: GitHub lehnt den Job in derselben Sekunde ab mit
+  *„The configuration 'macos-14-arm64-us-default' is not supported"*. Der zweite Job läuft deshalb auf
+  **`macos-15-intel`** (x86, eigene Warteschlange).
+- **Erster bestätigter grüner macOS-Lauf** (30.12.2026, Lauf `52749792143`, Job `platform-macos-arm`):
+  **313/313 Kern-Tests OK (2 übersprungen)** in 79 s, Suite-Gruppe 1+1b **14/14**, Health-Check grün.
+  Die engine-freie Logik ist damit auch auf macOS belegt — bisher stand dort nur „zuletzt grün" ohne
+  belastbare Wiederholung. `macos-13` stand im selben Lauf nach über 7 Minuten weiter auf `queued`;
+  beide Jobs bleiben nur auf Abruf aktiv, ein grüner Lauf genügt als Nachweis.
 
 ### Nicht geändert
 - Produktverhalten, Tests und Prüfungen sind unverändert (**313** Kern-Tests, **757** Prüfungen).

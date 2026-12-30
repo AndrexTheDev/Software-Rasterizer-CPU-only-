@@ -272,6 +272,28 @@ Hinweis zur Reproduzierbarkeit: Die macOS-Läufe hingen mehrfach >15 Minuten in 
 von GitHub **abgebrochen** (`cancelled`) — das ist Infrastruktur, kein Testfehler; der Windows-Leg läuft in ~30 s.
 Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workflow run ci.yml`), Windows bei jedem Push.
 
+**macOS — erster bestätigter grüner Lauf (30.12.2026):** Job `platform-macos-arm`
+(`macos-15-intel`) in Lauf `52749792143`:
+
+| Schritt | Ergebnis |
+|---|---|
+| Kern-Suite (`tests/test_core.py`) | **313/313 OK, 2 übersprungen** in 79 s |
+| Suite-Gruppe 1 + 1b | **14/14 OK**, 1 übersprungen |
+| Health-Check (`--check` + `--json-check`) | durchgelaufen |
+
+Damit ist die engine-freie Logik auch auf **macOS** belegt (bisher stand dort nur „zuletzt grün" ohne
+belastbare Wiederholung). Zwei Erkenntnisse aus dem Versuch:
+
+1. **`macos-14` ist für dieses Repository nicht verfügbar** — GitHub lehnt den Job in derselben
+   Sekunde ab: *„The configuration 'macos-14-arm64-us-default' is not supported"*. Der zweite Job läuft
+   deshalb auf `macos-15-intel` (x86, eigene Warteschlange).
+2. Der **`macos-13`-Pool bleibt unzuverlässig**: derselbe Lauf, gleiche Minute — `macos-13` stand
+   nach über 7 Minuten noch auf `queued`, während `macos-15-intel` längst fertig war. Beide Jobs
+   bleiben nur auf Abruf aktiv; **ein** grüner Lauf aus einem der beiden genügt als Nachweis.
+
+Nur der **Rendering**-Teil (Godot/Web/C#) bleibt Linux vorbehalten — dafür braucht es Xvfb + Mesa
+llvmpipe, und das ist auf macOS-Runnern nicht verfügbar.
+
 **CI-Nachweis v1.4.22** (Lauf `52740521721`, alle Jobs grün; `platform-macos` weiterhin nur auf Abruf):
 
 | Job | Ergebnis |
