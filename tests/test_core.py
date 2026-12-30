@@ -3194,6 +3194,22 @@ class TestCiWiring(unittest.TestCase):
                 self.assertEqual([s.get("uses") for s in job["steps"]],
                                  ["actions/checkout@v4", "./.github/actions/core-suite"])
 
+    def test_weekly_workflow_has_no_queue_bound_bonus_job(self):
+        """v1.4.25: Ein Job, der nie zugeteilt wird, blockiert den Gesamtstatus bis zum Timeout.
+
+        Am 30.12.2026 (Lauf `52828239219`) stand `macos-13` nach dem Start des Wochenlaufs weiter
+        auf `queued`, während `macos-15-intel` nach ~3 Minuten grün war — der Lauf blieb damit bis
+        zu 45 Minuten „in Arbeit". Die Ampel „zuletzt grün" muss aber sofort ablesbar sein.
+        """
+        weekly = self._load(self.WORKFLOWS / "macos-weekly.yml")
+        jobs = weekly["jobs"]
+        self.assertEqual([j["runs-on"] for j in jobs.values()], ["macos-15-intel"],
+                         "nur die verlässlich zugeteilte Spur gehört in den automatischen Wochenlauf")
+        self.assertFalse(any(j.get("continue-on-error") for j in jobs.values()),
+                         "kein 'darf scheitern'-Job im Wochenlauf")
+        for job in jobs.values():
+            self.assertLessEqual(job["timeout-minutes"], 60)
+
     def test_action_references_existing_paths_and_inputs(self):
         self._yaml()
         action = self._load(self.ACTION)
