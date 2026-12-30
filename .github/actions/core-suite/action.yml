@@ -1,0 +1,61 @@
+name: "Kern-Suite auf einer Fremdplattform (macOS)"
+description: >-
+  Führt die engine-freie Prüfung auf macOS aus: Syntax, Ruff, Health-Check, die komplette
+  Kern-Suite (tests/test_core.py) und die Suite-Gruppen 1 + 1b. Ergebnisse werden als
+  Check-Run-Annotation veröffentlicht (tests/ci_annotate.py), damit sie auch ohne Zugriff auf
+  die Azure-Blob-Logs lesbar sind.
+
+  Bewusst als eigene Action: derselbe Ablauf läuft (a) auf Abruf im CI-Workflow und (b) einmal
+  pro Woche im Workflow `macos-weekly.yml`. Ohne diese Kapselung würden die beiden Kopien
+  auseinanderlaufen und die macOS-Ampel wäre irgendwann nicht mehr aussagekräftig (v1.4.24).
+
+inputs:
+  log-name:
+    description: "Dateiname der Logdatei (im Workspace)"
+    required: false
+    default: "ci-macos.log"
+
+runs:
+  using: "composite"
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+    - name: "Abhängigkeiten (ruff, pillow)"
+      shell: bash
+      run: |
+        python -m pip install --upgrade pip
+        python -m pip install ruff pillow pyyaml
+    - name: "Logdatei festlegen"
+      shell: bash
+      run: echo "CI_LOG=${{ github.workspace }}/${{ inputs.log-name }}" >> "$GITHUB_ENV"
+    - name: "Plattform-Info (zur Einordnung der Ergebnisse)"
+      shell: bash
+      run: |
+        python -c "import platform, sys; print('OS:', platform.platform()); print('Python:', sys.version)"
+    - name: "Syntax/Compile"
+      shell: bash
+      run: python -m compileall -q see_game.py tests
+    - name: "Ruff (gleiche Konfiguration wie auf Linux)"
+      shell: bash
+      run: ruff check .
+    - name: "Health-Check (muss auf jeder Plattform durchlaufen)"
+      shell: bash
+      run: |
+        set -o pipefail
+        python see_game.py --check 2>&1 | tee -a "$CI_LOG"
+        python see_game.py --check --json-check 2>&1 | tee -a "$CI_LOG" | tail -n 5
+    - name: "Kern-Suite (unittest)"
+      shell: bash
+      run: |
+        set -o pipefail
+        python -m unittest discover -s tests -p "test_core.py" -v 2>&1 | tee -a "$CI_LOG"
+    - name: "Suite-Gruppe 1 + 1b (POSIX, bash-gebunden)"
+      shell: bash
+      run: |
+        set -o pipefail
+        python tests/run_tests.py --groups core --skip-external 2>&1 | tee -a "$CI_LOG"
+    - name: "Ergebnis in Annotation + Step-Summary"
+      if: always()
+      shell: bash
+      run: python tests/ci_annotate.py

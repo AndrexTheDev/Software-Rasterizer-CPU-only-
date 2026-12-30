@@ -1,0 +1,60 @@
+name: macOS (wöchentlich + auf Abruf)
+
+# Warum ein eigener Workflow?
+# Der macOS-Runner-Pool ist der einzige, der unzuverlässig zuteilt: am 30.12.2026 stand
+# `macos-13` nach 18 Minuten noch auf `queued`, während `macos-15-intel` im selben Lauf in
+# wenigen Minuten grün war. Damit Pushes nie daran scheitern, laufen die macOS-Jobs **nicht**
+# bei jedem Push, sondern nur hier: einmal pro Woche automatisch und jederzeit von Hand.
+#
+# Der wöchentliche Lauf hält die macOS-Ampel frisch: „zuletzt bestätigt" ist immer der jüngste
+# grüne Lauf DIESES Workflows (im QA-Bericht verlinkt) — nicht ein Mondwert von vor Wochen.
+#
+# `macos-14` gibt es für dieses Repository nicht ("The configuration 'macos-14-arm64-us-default'
+# is not supported"), deshalb x86: `macos-15-intel` (primär) und `macos-13` (Bonus, darf scheitern).
+
+on:
+  schedule:
+    # Montags 05:17 UTC — bewusst nicht zur vollen Stunde (Runner-Stoßzeiten).
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-weekly-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  macos-intel15:
+    # Primärspur: dieser Pool hat am 30.12.2026 zuverlässig zugeteilt.
+    name: "macOS (macos-15-intel): Kern-Suite ohne Engine"
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/core-suite
+        with:
+          log-name: ci-macos-intel15.log
+
+  macos-13:
+    # Bonusspur: derselbe Nachweis auf dem älteren Image — darf an der Runner-Zuteilung scheitern,
+    # ohne den Workflow rot zu machen (der primäre Job oben genügt als Beleg).
+    name: "macOS (macos-13, Bonus — darf an der Queue scheitern)"
+    runs-on: macos-13
+    timeout-minutes: 45
+    continue-on-error: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/core-suite
+        with:
+          log-name: ci-macos-13.log
