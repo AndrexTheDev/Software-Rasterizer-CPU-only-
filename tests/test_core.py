@@ -3235,6 +3235,60 @@ class TestCiWiring(unittest.TestCase):
         self.assertEqual(str(annotate[0].get("if", "")).strip(), "always()")
 
 
+class TestAnnotationCounting(unittest.TestCase):
+    """v1.4.24: Die Annotation ist der einzige Kanal, über den ein Agent CI-Ergebnisse liest.
+
+    Sie darf grün nicht als rot melden. Anlass: im Windows-Job (Lauf `52823315178`) stand
+    „1 [FAIL]-Zeile", weil `tests/check_parallel_runs.py` seine eigene Meldung
+    „Projekt fehlt" mit `[FAIL]`-Präfix ausgibt und diese Ausgabe mitten in einer
+    unittest-Zeile landet. Der Job war grün, die Annotation wurde trotzdem als `error`
+    veröffentlicht — ein Agent hätte einen Fehlschlag gemeldet, den es nie gab.
+    """
+
+    def _summary(self, lines):
+        import ci_annotate
+
+        return ci_annotate.summarize(lines)
+
+    def test_program_output_mid_line_is_not_a_failed_check(self):
+        lines = [
+            "test_missing_project_exits_early (test_core.TestParallelRunChecks...) ... "
+            "[FAIL] Projekt fehlt: C:\\tmp\\nicht_da",
+            "Ran 319 tests in 19.602s",
+            "OK (skipped=22)",
+        ]
+        self.assertEqual(self._summary(lines)["fails"], [])
+
+    def test_real_failed_check_is_counted(self):
+        lines = ["  [FAIL] Demo squash_the_creeps -> kein Screenshot entstanden"]
+        self.assertEqual(len(self._summary(lines)["fails"]), 1)
+
+    def test_pass_lines_only_count_at_line_start(self):
+        lines = [
+            "  [OK] echter Check",
+            "test_irgendwas (test_core.X) ... Ausgabe mit [OK] mitten in der Zeile",
+        ]
+        self.assertEqual(self._summary(lines)["ok_count"], 1)
+
+    def test_skip_and_result_lines_survive(self):
+        lines = [
+            "[SKIP] Gruppe 10 braucht 1 GB Export-Templates",
+            "ERGEBNIS: 39/39 Prüfungen OK (52.1s Gesamtdauer)",
+            "TOTAL 1234 567 61%",
+        ]
+        stats = self._summary(lines)
+        self.assertEqual(len(stats["skips"]), 1)
+        self.assertEqual(stats["results"], ["ERGEBNIS: 39/39 Prüfungen OK (52.1s Gesamtdauer)"])
+        self.assertEqual(stats["coverage"], ["TOTAL 1234 567 61%"])
+
+    def test_windows_job_installs_pyyaml_like_linux(self):
+        """Sonst überspringt Windows die Verdrahtungstests und prüft weniger als Linux."""
+        text = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        windows = text.split("  platform-windows:", 1)[1]
+        block = windows.split("  platform-macos:", 1)[0]
+        self.assertIn("pyyaml", block, "Windows-Job ohne pyyaml -> TestCiWiring wird übersprungen")
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 

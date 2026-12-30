@@ -20,6 +20,17 @@ bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https:
 - **Pushes bleiben unbelastet:** die macOS-Jobs in `ci.yml` hängen weiterhin an
   `if: github.event_name == 'workflow_dispatch'`. Ein Push kann also nie an der macOS-Warteschlange
   scheitern.
+- **Behoben: die CI-Annotation meldete Grün als Rot.** `tests/ci_annotate.py` suchte `[FAIL]`
+  **irgendwo** in einer Zeile — damit zählte auch die Ausgabe des getesteten Programms als
+  Fehlschlag: `tests/check_parallel_runs.py` meldet „Projekt fehlt" selbst mit `[FAIL]`-Präfix, und
+  diese Ausgabe landet mitten in einer unittest-Zeile. Im Windows-Job von Lauf `52823315178` stand
+  deshalb „1 [FAIL]-Zeile", und die Annotation wurde als **`error`** veröffentlicht, obwohl alle
+  Tests grün waren — ein Agent hätte einen Fehlschlag gemeldet, den es nie gab. Jetzt zählt nur der
+  Zeilenanfang (`[FAIL]`, `[OK]`), so wie `tests/run_tests.py` seine Prüfungen ausgibt. Die
+  Zähl-Logik ist als `summarize()` herausgezogen und mit 5 Tests abgesichert.
+- **`pyyaml` auch im Windows-Job:** ohne das Paket wurden die Verdrahtungstests dort still
+  übersprungen (22 statt 16 Skips) — der Windows-Job hätte weniger geprüft als Linux, ohne dass es
+  auffällt.
 - **6 neue Kern-Tests (`TestCiWiring`)** prüfen die Verdrahtung selbst, damit die Kapselung nicht
   wieder zerfällt: jeder Workflow parst · beide macOS-Jobs delegieren an *genau* die Action und
   enthalten keinen Inline-Schritt · sie bleiben auf `workflow_dispatch` beschränkt und nennen kein
@@ -29,7 +40,7 @@ bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https:
   bei roten Tests. `pyyaml` wird dafür in CI installiert (sonst würden die Tests still übersprungen).
 
 ### Nicht geändert
-- Produktverhalten unverändert. **319** Kern-Tests (313 + 6), **763** Prüfungen bei jedem Push.
+- Produktverhalten unverändert. **324** Kern-Tests (313 + 6 + 5), **779** Prüfungen bei jedem Push.
 
 ## [1.4.23] — 2026-12-30
 

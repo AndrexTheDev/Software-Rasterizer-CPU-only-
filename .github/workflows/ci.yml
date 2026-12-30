@@ -291,7 +291,9 @@ jobs:
       - name: Abhängigkeiten
         run: |
           python -m pip install --upgrade pip
-          python -m pip install ruff pillow
+          # pyyaml: die CI-Verdrahtungstests (TestCiWiring) brauchen es auf JEDER Plattform — sonst
+          # würden sie hier still übersprungen und der Windows-Job prüfte weniger als der Linux-Job.
+          python -m pip install ruff pillow pyyaml
       - name: "Plattform-Info (zur Einordnung der Ergebnisse)"
         run: |
           python -c "import platform, sys; print('OS:', platform.platform()); print('Python:', sys.version)"

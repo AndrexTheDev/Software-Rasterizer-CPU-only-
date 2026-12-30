@@ -301,14 +301,15 @@ Der Standard-Ausgabeordner ist persistent (nicht im flüchtigen `/tmp`): auf Lin
 auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `--out` oder `GAME_SIGHT_OUT`
 übersteuerbar.
 
-## Neu in v1.4.24 — macOS-Ampel bleibt frisch (319 Kern-Tests)
+## Neu in v1.4.24 — macOS-Ampel bleibt frisch (324 Kern-Tests)
 
 | Bereich | Was v1.4.24 bringt |
 |---|---|
 | **Wöchentlicher macOS-Lauf** | Neuer Workflow `macos-weekly.yml`: **montags 05:17 UTC** automatisch, jederzeit per Hand (`gh workflow run macos-weekly.yml`). Bisher lief der macOS-Nachweis nur auf Abruf — „auf macOS zuletzt grün" konnte damit unbemerkt wochenalt werden. |
 | **Eine Definition statt zwei Kopien** | Die macOS-Kern-Suite ist jetzt eine **Composite Action** (`.github/actions/core-suite`): Setup, `compileall`, `ruff`, Health-Check, Kern-Suite, Suite-Gruppen 1 + 1b und Ergebnis-Annotation an genau einer Stelle. Die Jobs in `ci.yml` sind nur noch `checkout` + `uses` — vorher waren es zwei gepflegte Kopien desselben Ablaufs. |
 | **Pushes bleiben unbelastet** | Die macOS-Jobs in `ci.yml` hängen weiter an `workflow_dispatch`; ein Push kann also nie an der macOS-Warteschlange scheitern. Im Wochen-Workflow ist `macos-15-intel` die Pflichtspur und `macos-13` Bonus mit `continue-on-error` (dieser Pool hat am 30.12.2026 dreimal nicht zugeteilt). |
-| **Die Verdrahtung ist selbst getestet** | 6 neue Kern-Tests (`TestCiWiring`) prüfen: Workflows parsen · macOS-Jobs delegieren an genau die Action ohne Inline-Schritt · kein `macos-14` · echter Wochenplan · primäre Spur nicht „darf scheitern" · genannte Pfade existieren · nur deklarierte Eingaben · gleiche Gates wie Linux. |
+| **Behoben: Annotation meldete Grün als Rot** | `tests/ci_annotate.py` zählte jede Zeile mit `[FAIL]` **irgendwo** darin als Fehlschlag — also auch Ausgaben des getesteten Programms (z. B. „Projekt fehlt" von `check_parallel_runs.py`). Im Windows-Job von Lauf `52823315178` stand deshalb „1 [FAIL]-Zeile" bei vollständig grünen Tests, und die Annotation wurde als `error` veröffentlicht — ein Agent hätte einen Fehlschlag gemeldet, den es nie gab. Jetzt zählt nur der Zeilenanfang. |
+| **Die Verdrahtung ist selbst getestet** | 6 neue Kern-Tests (`TestCiWiring`), 5 für die Zähl-Logik (`TestAnnotationCounting`), prüfen: Workflows parsen · macOS-Jobs delegieren an genau die Action ohne Inline-Schritt · kein `macos-14` · echter Wochenplan · primäre Spur nicht „darf scheitern" · genannte Pfade existieren · nur deklarierte Eingaben · gleiche Gates wie Linux. |
 
 ## Neu in v1.4.23 — macOS erstmals grün bestätigt (313/313)
 
@@ -605,12 +606,12 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 319 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 55 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
+| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 324 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 55 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (fünf offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
 | `godot-compat` | **älteste unterstützte Godot-Version (4.3-stable)** auf einer offiziellen Demo, **drei parallele Läufe mit gemeinsamem Cache** (`tests/check_parallel_runs.py`) + Tag-Tabelle gegen die echten Release-Tags (`tests/check_godot_tags.py`) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + **10 (echter Godot-HTML5-Export im Browser)** + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
 | `csharp-e2e` | Suite-Gruppe 8 (Mono-Godot + `dotnet build` auf der Kopie) |
-| `platform-windows` | **Windows** bei jedem Push (319 Kern-Tests ohne Engine, **Sonderdatei-/Shell-Tests sind POSIX-gebunden** — inkl. echtem `taskkill /T`-Timeout-Pfad). |
+| `platform-windows` | **Windows** bei jedem Push (324 Kern-Tests ohne Engine, **Sonderdatei-/Shell-Tests sind POSIX-gebunden** — inkl. echtem `taskkill /T`-Timeout-Pfad). |
 | `platform-macos` / `platform-macos-arm` | **macOS auf Abruf** (`workflow_dispatch`), beide über die gemeinsame Composite Action `.github/actions/core-suite`: `macos-13` und `macos-15-intel` (zwei unabhängige Warteschlangen — ein grüner Lauf genügt als Nachweis). **Zusätzlich jede Woche automatisch** über `macos-weekly.yml` (montags 05:17 UTC): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |
 
 Die Ergebnisse werden über `tests/ci_annotate.py` als **Check-Run-Annotation** veröffentlicht. Das ist Absicht: CI-Rohlogs und Artifacts liegen bei GitHub auf Azure-Blob-Storage, das eine Agenten-Sandbox mit Netzwerk-Allowlist (nur `github.com`/`api.github.com`) nicht erreicht. Annotationen sind dagegen per API lesbar:

@@ -19,10 +19,10 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 |---|---|---|
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
-| Grüne Prüfungen in CI | – | ✅ **763 Prüfungen bei jedem Push + 333 im macOS-Leg (auf Abruf und wöchentlich, bestätigt)** (v1.4.24) — Lint 349 (319 Kern-Tests, Coverage **61 %** mit Schwelle 55 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Godot-Kompatibilität 23 (echter Lauf mit 4.3-stable, **3 parallele Läufe** mit 10 Prüfungen, 12 Tag-Prüfungen), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 319/319 (16 POSIX-Skips)**, **macOS 319/319 (2 Skips) + Suite 14/14** |
+| Grüne Prüfungen in CI | – | ✅ **779 Prüfungen bei jedem Push + 338 im macOS-Leg (auf Abruf und wöchentlich, bestätigt)** (v1.4.24) — Lint 354 (324 Kern-Tests, Coverage **61 %** mit Schwelle 55 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Godot-Kompatibilität 23 (echter Lauf mit 4.3-stable, **3 parallele Läufe** mit 10 Prüfungen, 12 Tag-Prüfungen), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 324/324 (16 POSIX-Skips)**, **macOS 324/324 (2 Skips) + Suite 14/14** |
 | Echte Defekte gefunden | – | **17 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
-| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **319** (v1.4.24) |
+| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **324** (v1.4.24) |
 
 ---
 
@@ -279,9 +279,16 @@ mehr: der jüngste grüne Lauf des Wochen-Workflows ist automatisch der Beleg.
 
 | Job | Ergebnis |
 |---|---|
-| `lint-and-core` | **319** Kern-Tests OK, Coverage **61 %** (Schwelle 55 %), Suite 1+1b **14/14**, Disk-voll **16/16** |
-| `platform-windows` | **319/319 OK, 16 übersprungen** |
-| `macos-weekly` / `platform-macos-arm` | **319/319 OK (2 Skips)** + Suite **14/14** — über die gemeinsame Action, identischer Ablauf wie auf Linux |
+| `lint-and-core` | **324** Kern-Tests OK, Coverage **61 %** (Schwelle 55 %), Suite 1+1b **14/14**, Disk-voll **16/16** |
+| `platform-windows` | **324/324 OK, 16 übersprungen** |
+| `macos-weekly` / `platform-macos-arm` | **324/324 OK (2 Skips)** + Suite **14/14** — über die gemeinsame Action, identischer Ablauf wie auf Linux |
+
+Nebenbei wurde ein echter Melde-Fehler gefunden und behoben: `tests/ci_annotate.py` zählte jede
+Zeile mit `[FAIL]` **irgendwo** darin als Fehlschlag — also auch Programmausgaben des getesteten
+Codes. Im Windows-Job von Lauf `52823315178` stand deshalb „1 [FAIL]-Zeile" bei vollständig grünen
+Tests (319/319 OK), und die Annotation ging als `error` raus. Ein Agent hätte einen Fehlschlag
+gemeldet, den es nie gab. Jetzt zählt nur der Zeilenanfang; die Logik ist als `summarize()`
+herausgezogen und mit 5 Tests abgesichert.
 
 Die 6 neuen Tests (`TestCiWiring`) prüfen die Verdrahtung selbst: Workflows parsen, beide macOS-Jobs
 delegieren an genau eine Action (kein Inline-Schritt mehr), sie bleiben auf `workflow_dispatch`
