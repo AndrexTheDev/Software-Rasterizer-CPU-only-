@@ -2966,7 +2966,12 @@ class TestLongRunMemory(TmpMixin, unittest.TestCase):
         data = json.loads(r.stdout[r.stdout.index("{"):])
         names = [c["name"] for c in data["components"]]
         self.assertIn("Speicher (RSS)", names)
-        self.assertIn("MB", data["components"][names.index("Speicher (RSS)")]["info"])
+        info = data["components"][names.index("Speicher (RSS)")]["info"]
+        # Oracle statt Annahme: kann diese Plattform messen, muss die Zahl im Klartext stehen.
+        if sg.current_rss_mb() is None:
+            self.assertIn("nicht messbar", info)
+        else:
+            self.assertIn("MB", info)
 
 
 class TestCoverageWiring(unittest.TestCase):

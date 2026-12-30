@@ -288,7 +288,7 @@ Summe v1.4.21: **727 Prüfungen** (333 + 52 + 13 + 20 + 6 + 303).
 **Langlauf-Speicher (v1.4.21, gemessen):** 60 Berichte hintereinander → RSS-Wachstum < 8 MB
 (gemessen ~0,5 MB über 160 Iterationen, tracemalloc-Netto +51 KB); 100 kaputte Rohdatensätze durch
 `sanitize_report_input` → stabil; 25 `run_proc`-Aufrufe → `_ACTIVE_PGIDS` leer; 500× dasselbe
-Geheimnis → ein Registry-Eintrag. Abrufbar über die neue `--check`-Komponente `Speicher (RSS)`.
+Geheimnis → ein Registry-Eintrag. Abrufbar über die neue `--check`-Komponente `Speicher (RSS)` (Linux/Windows; auf Windows über die Win32-API, was der Windows-Lauf erzwungen hat).
 
 **CI-Nachweis v1.4.20** (Lauf `52637068891`, alle Jobs grün; `platform-macos` weiterhin nur auf Abruf):
 

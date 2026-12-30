@@ -307,6 +307,7 @@ auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `
 |---|---|
 | **`--check` zeigt den Speicher** | Neue Komponente **`Speicher (RSS)`**: `OK 34 MB aktuell verbraucht`, ab 2 GB `FEHLT … sehr hoch; ein Lauf braucht normalerweise < 500 MB`. Auch in `--json-check` — ein Agent sieht damit sofort, ob die Maschine unter Druck steht. |
 | **Gemessen statt Gefühl** | 60 Berichte hintereinander (je mit Screenshot, Fehlern, Warnungen): RSS-Wachstum **< 8 MB** — gemessen waren es ~0,5 MB über 160 Iterationen, tracemalloc-Netto **+51 KB**. 100 kaputte Rohdatensätze durch die Bereinigung: stabil. 25 `run_proc`-Aufrufe: keine Prozessgruppen-Leichen. 500× dasselbe Geheimnis: genau ein Registry-Eintrag. |
+| **Auch unter Windows messbar** | `/proc` und `resource` gibt es dort nicht — die Arbeitsmenge kommt über die Win32-API (`K32GetProcessMemoryInfo`, Fallback `psapi`). Der Windows-Lauf hat diese Lücke gefunden. |
 | **Ehrliche Grenze** | Gemessen sind hunderte Iterationen in einem Prozess, nicht Stunden Betrieb. Die Zahl ist jetzt aber jederzeit per `--check` abrufbar. |
 | **Mehr Tests** | **303 Kern-Tests** (+6), Coverage **62 %**. |
 

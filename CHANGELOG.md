@@ -19,6 +19,10 @@ bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https:
     also nur mit *verschiedenen* Tokens);
   - 25 `run_proc`-Aufrufe → `_ACTIVE_PGIDS` ist danach leer;
   - `current_rss_mb()` liefert einen plausiblen Wert, `--check --json-check` enthält die Komponente.
+- **RSS-Messung auch unter Windows**: `/proc` und `resource` gibt es dort nicht — die Arbeitsmenge
+  kommt jetzt über die Win32-API (`K32GetProcessMemoryInfo`, Fallback `psapi`). Der Windows-Lauf hat
+  die Lücke aufgedeckt (`nicht messbar auf dieser Plattform`); der Test prüft seitdem mit der
+  Plattform als Oracle („kann sie messen, muss die Zahl dastehen").
 
 ### Ehrliche Grenze
 Gemessen sind hunderte Iterationen der heißen Pfade in **einem** Prozess, nicht ein Betrieb über

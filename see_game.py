@@ -277,11 +277,39 @@ def current_rss_mb() -> Optional[float]:
                         return int(parts[1]) / 1024.0
     except (OSError, ValueError):
         pass
+    if _IS_WINDOWS:
+        # Windows hat weder /proc noch `resource` — Arbeitsmenge über die Win32-API.
+        try:
+            import ctypes
+            import ctypes.wintypes as wt
+
+            class _PMC(ctypes.Structure):
+                _fields_ = [
+                    ("cb", wt.DWORD), ("PageFaultCount", wt.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t),
+                ]
+
+            counters = _PMC()
+            counters.cb = ctypes.sizeof(counters)
+            handle = ctypes.windll.kernel32.GetCurrentProcess()
+            # Auf modernen Windows-Versionen liegt die Funktion in kernel32 (K32…), in alten in psapi.
+            for getter in ("K32GetProcessMemoryInfo",):
+                fn = getattr(ctypes.windll.kernel32, getter, None)
+                if fn and fn(handle, ctypes.byref(counters), counters.cb):
+                    return counters.WorkingSetSize / (1024.0 * 1024.0)
+            if ctypes.windll.psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+                return counters.WorkingSetSize / (1024.0 * 1024.0)
+        except Exception:
+            pass
+        return None
     try:
         import resource
 
         raw = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
-        # Linux/macOS melden hier KB, macOS historisch Bytes.
+        # macOS meldet Bytes, Linux KB — beide auf MB bringen.
         return raw / (1024.0 * 1024.0) if sys.platform == "darwin" else raw / 1024.0
     except Exception:
         return None
