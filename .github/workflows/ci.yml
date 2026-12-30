@@ -188,6 +188,14 @@ jobs:
             echo "ERGEBNIS: 0/1 Prüfungen OK (Godot 4.3-Kompatibilität)" | tee -a "$CI_LOG"
             exit 1
           fi
+      - name: "Parallele Läufe: 3 Prozesse, gleicher --work-dir (Cache), eigene --out-Ordner"
+        run: |
+          set -o pipefail
+          xvfb-run -a --server-args="-screen 0 1280x720x24" \
+            python3 tests/check_parallel_runs.py \
+              --project /var/tmp/demo43/dodge_the_creeps --godot-version 4.3-stable \
+              --work-dir /var/tmp/gs_parallel_work --out-root /var/tmp/parallel_out \
+              --count 3 --frames 1,30 --timeout 900 2>&1 | tee -a "$CI_LOG"
       - name: Ergebnis in Annotation + Step-Summary
         if: always()
         run: python tests/ci_annotate.py

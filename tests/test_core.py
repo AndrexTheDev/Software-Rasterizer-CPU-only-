@@ -2870,6 +2870,112 @@ class TestHealthCheckCoverage(TmpMixin, unittest.TestCase):
         self.assertIn("fetch_godot_demo.py", r.stdout)
 
 
+class TestParallelRunChecks(TmpMixin, unittest.TestCase):
+    """v1.4.22: Die Prüflogik des Parallel-Beweises (tests/check_parallel_runs.py) selbst.
+
+    Der schwere Teil (echte Prozesse, echter Godot-Cache) läuft in der CI; hier wird offline geprüft,
+    dass die Bewertung stimmt — sonst wäre „alle Läufe OK" eine leere Hülle.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        import check_parallel_runs
+
+        self.mod = check_parallel_runs
+
+    def _good_out(self, name="out_1", shots=1, png_inside=True, lock=False) -> Path:
+        out = self.tmp / name
+        (out / "shots").mkdir(parents=True)
+        png = (out / "shots" / "f0001.png")
+        png.write_bytes(TINY_PNG)
+        (out / "BERICHT_FUER_AGENTEN.md").write_text("# Bericht", encoding="utf-8")
+        (out / "report.json").write_text(json.dumps({
+            "version": sg.VERSION,
+            "out_dir": str(out.resolve()),
+            "screenshots_count": shots,
+            "records": [{"png_path": str(png.resolve() if png_inside else (self.tmp / "fremd.png"))}],
+        }), encoding="utf-8")
+        if lock:
+            (out / ".game_sight.lock").write_text("{}", encoding="utf-8")
+        return out
+
+    def test_good_run_passes(self):
+        ok, problems = self.mod.validate_run(self._good_out(), 1)
+        self.assertTrue(ok, problems)
+
+    def test_missing_report_fails(self):
+        out = self.tmp / "leer"
+        out.mkdir()
+        ok, problems = self.mod.validate_run(out, 1)
+        self.assertFalse(ok)
+        self.assertIn("report.json fehlt", problems[0])
+
+    def test_broken_json_fails(self):
+        out = self.tmp / "kaputt"
+        out.mkdir()
+        (out / "report.json").write_text("{kaputt", encoding="utf-8")
+        ok, problems = self.mod.validate_run(out, 1)
+        self.assertFalse(ok)
+        self.assertIn("kein gültiges JSON", problems[0])
+
+    def test_zero_screenshots_fails(self):
+        out = self._good_out(shots=0)
+        ok, problems = self.mod.validate_run(out, 1)
+        self.assertFalse(ok)
+        self.assertTrue(any("screenshots_count" in p for p in problems), problems)
+
+    def test_foreign_out_dir_fails(self):
+        out = self._good_out()
+        data = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        data["out_dir"] = str((self.tmp / "anderer_lauf").resolve())
+        (out / "report.json").write_text(json.dumps(data), encoding="utf-8")
+        ok, problems = self.mod.validate_run(out, 1)
+        self.assertFalse(ok)
+        self.assertTrue(any("gehört nicht zu" in p for p in problems), problems)
+
+    def test_screenshot_from_other_run_fails(self):
+        out = self._good_out(png_inside=False)
+        ok, problems = self.mod.validate_run(out, 1)
+        self.assertFalse(ok)
+        self.assertTrue(any("außerhalb" in p for p in problems), problems)
+
+    def test_leftover_lock_fails(self):
+        out = self._good_out(lock=True)
+        ok, problems = self.mod.validate_run(out, 1)
+        self.assertFalse(ok)
+        self.assertTrue(any(".game_sight.lock" in p for p in problems), problems)
+
+    def test_download_counter(self):
+        logs = ["… Lade Godot 4.3-stable von GitHub herunter (Cache: …)",
+                "… war nach dem Warten bereits im Cache …",
+                "Lade Godot 4.3-stable von GitHub herunter"]
+        self.assertEqual(self.mod.count_godot_downloads(logs), 2)
+        self.assertEqual(self.mod.count_godot_downloads(["nichts"]), 0)
+
+    def test_leftovers_are_detected_and_cache_is_not_a_leftover(self):
+        work = self.tmp / "work"
+        work.mkdir()
+        for name in (".tmp_Godot_4.3_123_456", "run_20261228_120000_999", "Godot_v4.3.zip.part123",
+                     ".Godot.4.3.cache.lock", "godot_cache", "dotnet_sdk", "tmp_io"):
+            p = work / name
+            if name in ("godot_cache", "dotnet_sdk", "tmp_io"):
+                p.mkdir(parents=True)
+            else:
+                p.write_text("x", encoding="utf-8")
+        found = self.mod.find_leftovers(work)
+        self.assertEqual(len(found), 4, found)
+        self.assertTrue(any("halb entpackter" in f for f in found))
+        self.assertTrue(any("Arbeitsordner" in f for f in found))
+        self.assertTrue(any("unfertiger Download" in f for f in found))
+        self.assertTrue(any("Sperrdatei" in f for f in found))
+        self.assertEqual(self.mod.find_leftovers(self.tmp / "gibtsnicht"), [])
+
+    def test_missing_project_exits_early(self):
+        rc = self.mod.main(["--project", str(self.tmp / "nicht_da"), "--work-dir", str(self.tmp / "w"),
+                            "--out-root", str(self.tmp / "o"), "--count", "2"])
+        self.assertEqual(rc, 2)
+
+
 class TestLongRunMemory(TmpMixin, unittest.TestCase):
     """v1.4.21: Langlauf-Speicher wird **gemessen**, nicht behauptet.
 
