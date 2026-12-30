@@ -281,7 +281,7 @@ mehr: der jüngste grüne Lauf des Wochen-Workflows ist automatisch der Beleg.
 |---|---|
 | `lint-and-core` | **324** Kern-Tests OK (Ran 324 in 19,1 s), Coverage **61 %** (Schwelle 55 %), Suite 1+1b **14/14**, Disk-voll **16/16** |
 | `platform-windows` | **324/324 OK, 16 übersprungen** (mit `pyyaml`, also inklusive der Verdrahtungstests; `[FAIL]-Zeilen: 0`) |
-| `macos-weekly` / `platform-macos-arm` | **324/324 OK (2 Skips)** + Suite **14/14** — über die gemeinsame Action, identischer Ablauf wie auf Linux |
+| `platform-macos-arm` (`macos-15-intel`) | **324/324 OK (2 Skips)** in 64,5 s + Suite **14/14** (1 Skip), `[FAIL]-Zeilen: 0` — ausgeführt über die gemeinsame Action `.github/actions/core-suite` (Lauf `52825547285`, Job `163521892534`). `macos-13` stand im selben Lauf weiter auf `queued` — genau deshalb ist nur der Intel-15-Job Pflichtspur. |
 
 Nebenbei wurde ein echter Melde-Fehler gefunden und behoben: `tests/ci_annotate.py` zählte jede
 Zeile mit `[FAIL]` **irgendwo** darin als Fehlschlag — also auch Programmausgaben des getesteten
