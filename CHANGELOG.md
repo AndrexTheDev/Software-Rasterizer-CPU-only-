@@ -3,6 +3,32 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.21] — 2026-12-28
+
+### Hinzugefügt
+- **Der Langlauf-Speicher ist jetzt gemessen, nicht behauptet.** Neue Funktion `current_rss_mb()`
+  (Linux über `/proc/self/status`, sonst `resource.getrusage`) und eine neue Health-Check-Komponente
+  **`Speicher (RSS)`**: `OK 34 MB aktuell verbraucht` bzw. ab 2 GB `FEHLT … sehr hoch; ein Lauf
+  braucht normalerweise < 500 MB`. Auch in `--json-check` enthalten.
+- **6 neue Kern-Tests** (297 → **303**) mit echten Messwerten statt Gefühl:
+  - 60 Berichte hintereinander schreiben (mit je einem Screenshot + Fehler-/Warn-Daten): RSS-Wachstum
+    **< 8 MB** (gemessen: ~0,5 MB über 160 Iterationen; tracemalloc-Netto **+51 KB**);
+  - 100 kaputte Rohdatensätze durch `sanitize_report_input` → stabil, Laufzeit wird korrekt auf 0 s
+    gesetzt, kein Wachstum;
+  - 500× dasselbe Geheimnis registrieren → genau **ein** Eintrag (die Registry ist ein Set, wächst
+    also nur mit *verschiedenen* Tokens);
+  - 25 `run_proc`-Aufrufe → `_ACTIVE_PGIDS` ist danach leer;
+  - `current_rss_mb()` liefert einen plausiblen Wert, `--check --json-check` enthält die Komponente.
+- **RSS-Messung auch unter Windows**: `/proc` und `resource` gibt es dort nicht — die Arbeitsmenge
+  kommt jetzt über die Win32-API (`K32GetProcessMemoryInfo`, Fallback `psapi`). Der Windows-Lauf hat
+  die Lücke aufgedeckt (`nicht messbar auf dieser Plattform`); der Test prüft seitdem mit der
+  Plattform als Oracle („kann sie messen, muss die Zahl dastehen").
+
+### Ehrliche Grenze
+Gemessen sind hunderte Iterationen der heißen Pfade in **einem** Prozess, nicht ein Betrieb über
+Stunden. Die Zahl ist jetzt jederzeit mit `--check` abrufbar — die Aussage „läuft lange stabil" ist
+damit wenigstens nachprüfbar.
+
 ## [1.4.20] — 2026-12-28
 
 ### Behoben (in der Qualitätssicherung, nicht im Produkt)
