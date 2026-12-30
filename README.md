@@ -301,6 +301,15 @@ Der Standard-Ausgabeordner ist persistent (nicht im flüchtigen `/tmp`): auf Lin
 auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `--out` oder `GAME_SIGHT_OUT`
 übersteuerbar.
 
+## Neu in v1.4.22 — parallele Läufe: im echten Betrieb bewiesen
+
+| Bereich | Was v1.4.22 bringt |
+|---|---|
+| **Drei echte Prozesse gleichzeitig** | `tests/check_parallel_runs.py` startet **drei** Game-Sight-Läufe parallel mit demselben `--work-dir` (gemeinsamer Godot-Cache) und verschiedenen `--out`-Ordnern — im CI mit echtem Xvfb, Mesa und Godot 4.3. Bisher war die Parallelität nur in Unit-Tests belegt. |
+| **Was dabei geprüft wird** | Jeder Lauf: Exit-Code 0 und ≥ 1 echter Screenshot · `report.json` gehört zu **seinem** Ordner und die Bildpfade liegen darin (keine Vermischung) · keine Sperrdatei, kein `run_…`-Ordner, kein `.part`-Download bleibt liegen · genau **ein** entpackter Godot-Baum im Cache · Godot wurde über alle Läufe **höchstens einmal** geladen (die anderen haben auf die Cache-Sperre gewartet). |
+| **Die Prüflogik ist selbst getestet** | 10 neue Kern-Tests prüfen offline, dass der Beweis nicht lügt: 0 Screenshots, fremder `out_dir`, Bild aus einem anderen Lauf, zurückgebliebene Sperre und ein halb entpackter Cache werden erkannt. |
+| **Mehr Tests** | **313 Kern-Tests** (+10). |
+
 ## Neu in v1.4.21 — Langlauf-Speicher: gemessen statt behauptet
 
 | Bereich | Was v1.4.21 bringt |
@@ -578,9 +587,9 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 303 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 55 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
+| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 313 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 55 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (fünf offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
-| `godot-compat` | **älteste unterstützte Godot-Version (4.3-stable)** auf einer offiziellen Demo + Tag-Tabelle gegen die echten Release-Tags (`tests/check_godot_tags.py`) |
+| `godot-compat` | **älteste unterstützte Godot-Version (4.3-stable)** auf einer offiziellen Demo, **drei parallele Läufe mit gemeinsamem Cache** (`tests/check_parallel_runs.py`) + Tag-Tabelle gegen die echten Release-Tags (`tests/check_godot_tags.py`) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + **10 (echter Godot-HTML5-Export im Browser)** + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
 | `csharp-e2e` | Suite-Gruppe 8 (Mono-Godot + `dotnet build` auf der Kopie) |
 | `platform-matrix` | **Windows** bei jedem Push (254 Kern-Tests ohne Engine, **Sonderdatei-/Shell-Tests sind POSIX-gebunden** — inkl. echtem `taskkill /T`-Timeout-Pfad) und **macOS auf Abruf** (`workflow_dispatch`, `macos-13`): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |

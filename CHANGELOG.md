@@ -3,6 +3,27 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.22] — 2026-12-28
+
+### Hinzugefügt
+- **Parallele Läufe werden jetzt im echten Betrieb bewiesen, nicht nur im Unit-Test.**
+  `tests/check_parallel_runs.py` startet **drei echte Prozesse gleichzeitig** mit demselben
+  `--work-dir` (also demselben Godot-Cache) und **verschiedenen** `--out`-Ordnern, wartet und prüft
+  jeden Lauf einzeln:
+  - Exit-Code 0 und **mindestens ein echter Screenshot** (aus dem laufenden Spiel, mit Godot 4.3),
+  - `report.json` gehört zu **seinem** Ausgabeordner und die Screenshot-Pfade liegen darin
+    (keine Vermischung zweier Läufe),
+  - keine Sperrdatei, kein `run_…`-Arbeitsordner, kein `.part`-Download bleibt liegen,
+  - im geteilten Cache liegt **genau ein** entpackter Godot-Baum,
+  - Godot wurde über alle Läufe hinweg **höchstens einmal** von GitHub geladen — die anderen haben
+    auf die `CacheLock` gewartet und den fertigen Cache übernommen. Genau das war vor v1.4.19 kaputt.
+- Der Beweis läuft als eigener Schritt im CI-Job `godot-compat` (mit echtem Xvfb + Mesa) und
+  veröffentlicht sein Ergebnis als Annotation (`ERGEBNIS: n/n Prüfungen OK (parallele Läufe …)`).
+- **10 neue Kern-Tests** (303 → **313**) für die Prüflogik des Beweises selbst (offline):
+  guter Lauf, fehlender/kaputter Bericht, 0 Screenshots, fremder `out_dir`, Screenshot aus einem
+  anderen Lauf, zurückgebliebene Sperre, Download-Zähler, Reste-Erkennung (Cache ist **kein** Rest)
+  und früher Abbruch bei fehlendem Projekt.
+
 ## [1.4.21] — 2026-12-28
 
 ### Hinzugefügt
