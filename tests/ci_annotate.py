@@ -30,17 +30,41 @@ def _emit(level: str, title: str, text: str) -> None:
     print(f"::{level} title={title}::{escaped}")
 
 
+def summarize(lines: list[str]) -> dict:
+    """Zählt die Zeilen des Logs so, dass die Zahlen nicht lügen.
+
+    v1.4.24: `[FAIL]` wurde vorher **irgendwo** in der Zeile gesucht. Damit zählte auch die
+    Ausgabe des getesteten Programms als Fehlschlag — `tests/check_parallel_runs.py` meldet
+    „Projekt fehlt" selbst mit `[FAIL]`-Präfix, also stand im Windows-Job „1 [FAIL]-Zeile" und
+    die Annotation wurde als `error` veröffentlicht, obwohl **alles grün** war (Lauf 52823315178).
+    Echte Prüfungen von `tests/run_tests.py` beginnen die Zeile mit `[FAIL]`; Programmausgaben
+    stehen mitten in einer unittest-Zeile. Deshalb: nur Zeilenanfang zählt.
+    """
+    return {
+        "results": [ln.strip() for ln in lines if ln.startswith("ERGEBNIS:")],
+        "fails": [ln.strip() for ln in lines
+                  if ln.strip().startswith(("[FAIL]", "FAIL:", "ERROR:"))],
+        "skips": [ln.strip() for ln in lines if ln.strip().startswith("[SKIP]")],
+        "groups": [ln.strip() for ln in lines if ln.strip().startswith("===")],
+        "unittest_stats": [ln.strip() for ln in lines
+                           if ln.strip().startswith(("Ran ", "OK (", "OK", "FAILED (", "FAILED"))],
+        "ok_count": sum(1 for ln in lines if ln.strip().startswith("[OK]")),
+        "coverage": [ln.strip() for ln in lines if ln.strip().startswith("TOTAL")],
+    }
+
+
 def main() -> int:
     log_path = pathlib.Path(os.environ.get("CI_LOG", "/tmp/ci.log"))
     text = log_path.read_text(errors="replace") if log_path.is_file() else ""
     lines = text.splitlines()
 
-    results = [ln.strip() for ln in lines if ln.startswith("ERGEBNIS:")]
-    fails = [ln.strip() for ln in lines if "[FAIL]" in ln or ln.strip().startswith(("FAIL:", "ERROR:"))]
-    skips = [ln.strip() for ln in lines if ln.strip().startswith("[SKIP]")]
-    groups = [ln.strip() for ln in lines if ln.strip().startswith("===")]
-    unittest_stats = [ln.strip() for ln in lines if ln.strip().startswith(("Ran ", "OK (", "OK", "FAILED (", "FAILED"))]
-    ok_count = sum(1 for ln in lines if "[OK]" in ln)
+    stats = summarize(lines)
+    results = stats["results"]
+    fails = stats["fails"]
+    skips = stats["skips"]
+    groups = stats["groups"]
+    unittest_stats = stats["unittest_stats"]
+    ok_count = stats["ok_count"]
 
     if not text:
         _emit("error", "Testsuite-Ergebnis", f"KEIN LOG unter {log_path} — Testschritt lief nicht oder brach vorher ab.")
@@ -53,7 +77,7 @@ def main() -> int:
     compact += ["", "--- ÜBERSPRUNGEN ---"] + (skips or ["keine"])
     if unittest_stats:
         compact += ["", "--- UNITTEST ---"] + unittest_stats
-    coverage = [ln.strip() for ln in lines if ln.strip().startswith("TOTAL")]
+    coverage = stats["coverage"]
     if coverage:
         compact += ["", "--- COVERAGE (see_game.py) ---"] + coverage
     _emit("error" if fails else "notice", "Testsuite-Ergebnis", "\n".join(compact))

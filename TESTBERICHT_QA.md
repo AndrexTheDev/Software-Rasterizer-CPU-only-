@@ -19,10 +19,10 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 |---|---|---|
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
-| Grüne Prüfungen in CI | – | ✅ **757 Prüfungen bei jedem Push + 327 im macOS-Leg (auf Abruf, bestätigt)** (v1.4.23) — Lint 343 (313 Kern-Tests, Coverage **61 %** mit Schwelle 55 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Godot-Kompatibilität 23 (echter Lauf mit 4.3-stable, **3 parallele Läufe** mit 10 Prüfungen, 12 Tag-Prüfungen), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 313/313 (16 POSIX-Skips)**, **macOS 313/313 (2 Skips) + Suite 14/14** |
+| Grüne Prüfungen in CI | – | ✅ **779 Prüfungen bei jedem Push + 338 im macOS-Leg (auf Abruf und wöchentlich, bestätigt)** (v1.4.24) — Lint 354 (324 Kern-Tests, Coverage **61 %** mit Schwelle 55 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Godot-Kompatibilität 23 (echter Lauf mit 4.3-stable, **3 parallele Läufe** mit 10 Prüfungen, 12 Tag-Prüfungen), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 324/324 (16 POSIX-Skips)**, **macOS 324/324 (2 Skips) + Suite 14/14** |
 | Echte Defekte gefunden | – | **17 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
-| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **313** (v1.4.22) |
+| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **324** (v1.4.24) |
 
 ---
 
@@ -271,6 +271,30 @@ Summe v1.4.5: **493 Prüfungen** (223 Linux-Jobs + 270 Plattform-Matrix) — plu
 Hinweis zur Reproduzierbarkeit: Die macOS-Läufe hingen mehrfach >15 Minuten in der Runner-Warteschlange und wurden
 von GitHub **abgebrochen** (`cancelled`) — das ist Infrastruktur, kein Testfehler; der Windows-Leg läuft in ~30 s.
 Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workflow run ci.yml`), Windows bei jedem Push.
+
+**CI-Nachweis v1.4.24 (Lauf `52824156408`):** Die macOS-Kern-Suite ist jetzt eine Composite Action
+(`.github/actions/core-suite`), die von beiden Jobs in `ci.yml` **und** vom neuen wöchentlichen
+Workflow `macos-weekly.yml` (montags 05:17 UTC) benutzt wird. Damit veraltet die macOS-Ampel nicht
+mehr: der jüngste grüne Lauf des Wochen-Workflows ist automatisch der Beleg.
+
+| Job | Ergebnis |
+|---|---|
+| `lint-and-core` | **324** Kern-Tests OK (Ran 324 in 19,1 s), Coverage **61 %** (Schwelle 55 %), Suite 1+1b **14/14**, Disk-voll **16/16** |
+| `platform-windows` | **324/324 OK, 16 übersprungen** (mit `pyyaml`, also inklusive der Verdrahtungstests; `[FAIL]-Zeilen: 0`) |
+| `platform-macos-arm` (`macos-15-intel`) | **324/324 OK (2 Skips)** in 64,5 s + Suite **14/14** (1 Skip), `[FAIL]-Zeilen: 0` — ausgeführt über die gemeinsame Action `.github/actions/core-suite` (Lauf `52825547285`, Job `163521892534`). `macos-13` stand im selben Lauf weiter auf `queued` — genau deshalb ist nur der Intel-15-Job Pflichtspur. |
+
+Nebenbei wurde ein echter Melde-Fehler gefunden und behoben: `tests/ci_annotate.py` zählte jede
+Zeile mit `[FAIL]` **irgendwo** darin als Fehlschlag — also auch Programmausgaben des getesteten
+Codes. Im Windows-Job von Lauf `52823315178` stand deshalb „1 [FAIL]-Zeile" bei vollständig grünen
+Tests (319/319 OK), und die Annotation ging als `error` raus. Ein Agent hätte einen Fehlschlag
+gemeldet, den es nie gab. Jetzt zählt nur der Zeilenanfang; die Logik ist als `summarize()`
+herausgezogen und mit 5 Tests abgesichert.
+
+Die 6 neuen Tests (`TestCiWiring`) prüfen die Verdrahtung selbst: Workflows parsen, beide macOS-Jobs
+delegieren an genau eine Action (kein Inline-Schritt mehr), sie bleiben auf `workflow_dispatch`
+beschränkt, kein `macos-14`, echter Wochenplan, primäre Spur nicht „darf scheitern", existierende
+Pfade, nur deklarierte Eingaben und dieselben Gates wie Linux. `pyyaml` wird dafür in CI
+installiert — ohne das Paket würden die Tests still übersprungen und die Prüfung wäre wertlos.
 
 **macOS — erster bestätigter grüner Lauf (30.12.2026):** Job `platform-macos-arm`
 (`macos-15-intel`) in Lauf `52749792143`:

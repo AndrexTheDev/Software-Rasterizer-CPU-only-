@@ -3,6 +3,45 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.24] — 2026-12-27
+
+### Geändert (CI, kein Produktcode)
+- **Die macOS-Kern-Suite ist jetzt eine Composite Action** (`.github/actions/core-suite`): ein
+  einziger Ort für Setup, `compileall`, `ruff`, Health-Check, Kern-Suite, Suite-Gruppen 1 + 1b und
+  die Ergebnis-Annotation. Die beiden macOS-Jobs in `ci.yml` sind dadurch nur noch
+  `checkout` + `uses: ./.github/actions/core-suite` (vorher: zwei 25-Zeilen-Kopien des gleichen
+  Ablaufs, die garantiert irgendwann auseinanderlaufen).
+- **Neuer wöchentlicher Workflow `macos-weekly.yml`** (montags 05:17 UTC, zusätzlich per Hand
+  startbar). Bisher lief der macOS-Nachweis **nur auf Abruf** — die Ampel „auf macOS zuletzt grün"
+  konnte damit unbemerkt wochenalt werden. Jetzt wird sie jede Woche automatisch nachgewiesen:
+  primär `macos-15-intel` (hat am 30.12.2026 zuverlässig zugeteilt), `macos-13` als Bonus mit
+  `continue-on-error` (dieser Pool hat schon dreimal nicht zugeteilt — das darf die Ampel nicht rot
+  machen, der primäre Job genügt als Beleg).
+- **Pushes bleiben unbelastet:** die macOS-Jobs in `ci.yml` hängen weiterhin an
+  `if: github.event_name == 'workflow_dispatch'`. Ein Push kann also nie an der macOS-Warteschlange
+  scheitern.
+- **Behoben: die CI-Annotation meldete Grün als Rot.** `tests/ci_annotate.py` suchte `[FAIL]`
+  **irgendwo** in einer Zeile — damit zählte auch die Ausgabe des getesteten Programms als
+  Fehlschlag: `tests/check_parallel_runs.py` meldet „Projekt fehlt" selbst mit `[FAIL]`-Präfix, und
+  diese Ausgabe landet mitten in einer unittest-Zeile. Im Windows-Job von Lauf `52823315178` stand
+  deshalb „1 [FAIL]-Zeile", und die Annotation wurde als **`error`** veröffentlicht, obwohl alle
+  Tests grün waren — ein Agent hätte einen Fehlschlag gemeldet, den es nie gab. Jetzt zählt nur der
+  Zeilenanfang (`[FAIL]`, `[OK]`), so wie `tests/run_tests.py` seine Prüfungen ausgibt. Die
+  Zähl-Logik ist als `summarize()` herausgezogen und mit 5 Tests abgesichert.
+- **`pyyaml` auch im Windows-Job:** ohne das Paket wurden die Verdrahtungstests dort still
+  übersprungen (22 statt 16 Skips) — der Windows-Job hätte weniger geprüft als Linux, ohne dass es
+  auffällt.
+- **6 neue Kern-Tests (`TestCiWiring`)** prüfen die Verdrahtung selbst, damit die Kapselung nicht
+  wieder zerfällt: jeder Workflow parst · beide macOS-Jobs delegieren an *genau* die Action und
+  enthalten keinen Inline-Schritt · sie bleiben auf `workflow_dispatch` beschränkt und nennen kein
+  `macos-14` · der Wochenplan ist ein echter Wochenplan (Wochentag-Spalte) und die primäre Spur ist
+  **nicht** „darf scheitern" · jeder in der Action genannte Repo-Pfad existiert · jeder Aufrufer
+  übergibt nur deklarierte Eingaben · die Action fährt dieselben Gates wie Linux und annotiert auch
+  bei roten Tests. `pyyaml` wird dafür in CI installiert (sonst würden die Tests still übersprungen).
+
+### Nicht geändert
+- Produktverhalten unverändert. **324** Kern-Tests (313 + 6 + 5), **779** Prüfungen bei jedem Push.
+
 ## [1.4.23] — 2026-12-30
 
 ### Geändert (CI, kein Produktcode)

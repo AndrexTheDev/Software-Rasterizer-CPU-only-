@@ -3105,6 +3105,190 @@ class TestCoverageWiring(unittest.TestCase):
         self.assertGreaterEqual(int(m.group(1)), 50, "Schwelle zu niedrig — Rückschritte blieben unbemerkt")
 
 
+class TestCiWiring(unittest.TestCase):
+    """v1.4.24: Die macOS-Ampel darf nicht durch kopierte Job-Bodies veralten.
+
+    Anlass: der macOS-Nachweis lief nur auf Abruf und die Job-Body-Kopie in `ci.yml` enthielt
+    Schritte, die ein zweiter Workflow erneut gepflegt hätte. Beides ist jetzt eine Composite
+    Action (`.github/actions/core-suite`) plus ein wöchentlicher Workflow. Diese Tests halten die
+    Kapselung fest — sonst schleicht sich beim nächsten Umbau wieder eine zweite Kopie ein, die
+    irgendwann anders testet als die erste.
+    """
+
+    WORKFLOWS = REPO_ROOT / ".github" / "workflows"
+    ACTION = REPO_ROOT / ".github" / "actions" / "core-suite" / "action.yml"
+
+    def _yaml(self):
+        try:
+            import yaml
+        except ImportError:  # pragma: no cover - CI installiert pyyaml
+            self.skipTest("PyYAML nicht installiert")
+        return yaml
+
+    def _load(self, path):
+        yaml = self._yaml()
+        with open(path, "r", encoding="utf-8") as fh:
+            return yaml.safe_load(fh)
+
+    def _macos_jobs(self):
+        ci = self._load(self.WORKFLOWS / "ci.yml")
+        jobs = ci["jobs"]
+        return jobs, [jobs[n] for n in ("platform-macos", "platform-macos-arm")]
+
+    def test_all_workflows_parse(self):
+        yaml = self._yaml()
+        files = sorted(self.WORKFLOWS.glob("*.yml")) + sorted(self.WORKFLOWS.glob("*.yaml"))
+        self.assertGreaterEqual(len(files), 2, files)
+        for f in files:
+            with self.subTest(workflow=f.name):
+                with open(f, "r", encoding="utf-8") as fh:
+                    data = yaml.safe_load(fh)
+                self.assertIsInstance(data, dict)
+                self.assertIn("jobs", data, f"{f.name} ohne jobs")
+                # YAML 1.1 macht aus dem Schlüssel `on` den Boolean True — beide Formen zulassen.
+                self.assertIn(True if True in data else "on", data, f"{f.name} ohne Trigger")
+
+    def test_macos_jobs_delegate_to_one_action(self):
+        _jobs, macos = self._macos_jobs()
+        yml = (self.WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("./.github/actions/core-suite", yml)
+        for job in macos:
+            with self.subTest(job=job["name"]):
+                steps = job["steps"]
+                self.assertEqual(len(steps), 2, f"Job-Body dupliziert: {steps}")
+                self.assertEqual(steps[0].get("uses"), "actions/checkout@v4")
+                self.assertEqual(steps[1].get("uses"), "./.github/actions/core-suite")
+                # Kein eigener Testlauf im Job selbst — sonst gäbe es wieder zwei Wahrheiten.
+                for step in steps:
+                    self.assertNotIn("run", step, f"Inline-Schritt statt Action: {step}")
+
+    def test_macos_jobs_stay_off_the_push_path(self):
+        """Ein Push darf nie an der macOS-Warteschlange hängen (30.12.2026: >18 min 'queued')."""
+        _jobs, macos = self._macos_jobs()
+        for job in macos:
+            with self.subTest(job=job["name"]):
+                self.assertIn("workflow_dispatch", str(job.get("if", "")),
+                              "macOS-Job muss auf Abruf beschränkt bleiben")
+                self.assertIn("macos", str(job["runs-on"]))
+                self.assertNotEqual(str(job["runs-on"]), "macos-14",
+                                    "macos-14 ist für dieses Repository nicht verfügbar")
+
+    def test_weekly_workflow_keeps_the_lamp_fresh(self):
+        weekly = self._load(self.WORKFLOWS / "macos-weekly.yml")
+        triggers = weekly[True] if True in weekly else weekly["on"]
+        self.assertIn("schedule", triggers, "ohne Zeitplan veraltet die macOS-Ampel wieder")
+        crons = [e["cron"] for e in triggers["schedule"]]
+        self.assertTrue(crons)
+        for cron in crons:
+            self.assertRegex(cron, r"^\d{1,2} \d{1,2} \* \* [0-7]$",
+                             f"{cron} ist kein Wochenplan (Minute Stunde * * Wochentag)")
+        self.assertIn("workflow_dispatch", triggers, "der Lauf muss auch von Hand startbar sein")
+        jobs = weekly["jobs"]
+        self.assertIn("macos-15-intel", [j["runs-on"] for j in jobs.values()],
+                      "primäre Spur fehlt (macos-15-intel hat am 30.12.2026 zuverlässig zugeteilt)")
+        winners = [j for j in jobs.values() if j["runs-on"] == "macos-15-intel"]
+        self.assertFalse(any(j.get("continue-on-error") for j in winners),
+                         "die primäre Spur darf nicht 'darf scheitern' sein — sonst ist die Ampel wertlos")
+        for name, job in jobs.items():
+            with self.subTest(job=name):
+                self.assertEqual([s.get("uses") for s in job["steps"]],
+                                 ["actions/checkout@v4", "./.github/actions/core-suite"])
+
+    def test_action_references_existing_paths_and_inputs(self):
+        self._yaml()
+        action = self._load(self.ACTION)
+        self.assertEqual(action["runs"]["using"], "composite")
+        declared = set((action.get("inputs") or {}).keys())
+        self.assertIn("log-name", declared)
+
+        # 1) Jeder im Body genannte Repo-Pfad muss existieren (Tippfehler fallen sofort auf).
+        body = "\n".join(str(step.get("run", "")) for step in action["runs"]["steps"])
+        referenced = set(re.findall(r"(?:^|[\s'\"])(tests/[A-Za-z0-9_./-]+\.py|see_game\.py)",
+                                    body, re.MULTILINE))
+        self.assertIn("see_game.py", referenced)
+        for rel in referenced:
+            with self.subTest(path=rel):
+                self.assertTrue((REPO_ROOT / rel).exists(), f"{rel} existiert nicht")
+
+        # 2) Jeder Aufrufer übergibt nur deklarierte Eingaben (sonst stiller Workflow-Fehler).
+        for wf in ("ci.yml", "macos-weekly.yml"):
+            data = self._load(self.WORKFLOWS / wf)
+            for name, job in data["jobs"].items():
+                for step in job["steps"]:
+                    if step.get("uses") != "./.github/actions/core-suite":
+                        continue
+                    with self.subTest(workflow=wf, job=name):
+                        unknown = set((step.get("with") or {})) - declared
+                        self.assertEqual(unknown, set(), f"{wf}/{name} übergibt unbekannte Eingaben")
+
+    def test_action_runs_the_same_gates_as_linux(self):
+        action = self._load(self.ACTION)
+        body = "\n".join(str(step.get("run", "")) for step in action["runs"]["steps"])
+        for needle in ("python -m compileall", "ruff check .", "test_core.py",
+                       "tests/run_tests.py --groups core --skip-external", "tests/ci_annotate.py",
+                       "see_game.py --check --json-check"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, body, f"{needle} fehlt in der macOS-Kern-Suite")
+        # Die Annotation muss auch bei roten Tests laufen, sonst ist das Ergebnis unsichtbar.
+        annotate = [s for s in action["runs"]["steps"] if "ci_annotate.py" in str(s.get("run", ""))]
+        self.assertEqual(len(annotate), 1)
+        self.assertEqual(str(annotate[0].get("if", "")).strip(), "always()")
+
+
+class TestAnnotationCounting(unittest.TestCase):
+    """v1.4.24: Die Annotation ist der einzige Kanal, über den ein Agent CI-Ergebnisse liest.
+
+    Sie darf grün nicht als rot melden. Anlass: im Windows-Job (Lauf `52823315178`) stand
+    „1 [FAIL]-Zeile", weil `tests/check_parallel_runs.py` seine eigene Meldung
+    „Projekt fehlt" mit `[FAIL]`-Präfix ausgibt und diese Ausgabe mitten in einer
+    unittest-Zeile landet. Der Job war grün, die Annotation wurde trotzdem als `error`
+    veröffentlicht — ein Agent hätte einen Fehlschlag gemeldet, den es nie gab.
+    """
+
+    def _summary(self, lines):
+        import ci_annotate
+
+        return ci_annotate.summarize(lines)
+
+    def test_program_output_mid_line_is_not_a_failed_check(self):
+        lines = [
+            "test_missing_project_exits_early (test_core.TestParallelRunChecks...) ... "
+            "[FAIL] Projekt fehlt: C:\\tmp\\nicht_da",
+            "Ran 319 tests in 19.602s",
+            "OK (skipped=22)",
+        ]
+        self.assertEqual(self._summary(lines)["fails"], [])
+
+    def test_real_failed_check_is_counted(self):
+        lines = ["  [FAIL] Demo squash_the_creeps -> kein Screenshot entstanden"]
+        self.assertEqual(len(self._summary(lines)["fails"]), 1)
+
+    def test_pass_lines_only_count_at_line_start(self):
+        lines = [
+            "  [OK] echter Check",
+            "test_irgendwas (test_core.X) ... Ausgabe mit [OK] mitten in der Zeile",
+        ]
+        self.assertEqual(self._summary(lines)["ok_count"], 1)
+
+    def test_skip_and_result_lines_survive(self):
+        lines = [
+            "[SKIP] Gruppe 10 braucht 1 GB Export-Templates",
+            "ERGEBNIS: 39/39 Prüfungen OK (52.1s Gesamtdauer)",
+            "TOTAL 1234 567 61%",
+        ]
+        stats = self._summary(lines)
+        self.assertEqual(len(stats["skips"]), 1)
+        self.assertEqual(stats["results"], ["ERGEBNIS: 39/39 Prüfungen OK (52.1s Gesamtdauer)"])
+        self.assertEqual(stats["coverage"], ["TOTAL 1234 567 61%"])
+
+    def test_windows_job_installs_pyyaml_like_linux(self):
+        """Sonst überspringt Windows die Verdrahtungstests und prüft weniger als Linux."""
+        text = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        windows = text.split("  platform-windows:", 1)[1]
+        block = windows.split("  platform-macos:", 1)[0]
+        self.assertIn("pyyaml", block, "Windows-Job ohne pyyaml -> TestCiWiring wird übersprungen")
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 
