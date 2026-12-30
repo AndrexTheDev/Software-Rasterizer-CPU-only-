@@ -364,26 +364,28 @@ jobs:
         if: always()
         run: python tests/ci_annotate.py
 
-  # Zweiter macOS-Job auf dem **anderen** Runner-Pool (arm64). Beide sind nur auf Abruf aktiv:
-  # Der x86-Pool (macos-13) war am 30.12.2026 nach >18 Minuten Wartezeit immer noch nicht
-  # zugeteilt (Lauf 52744170830: alle anderen Jobs grün, macOS weiter 'queued'). Zwei
-  # unabhängige Warteschlangen verdoppeln die Chance, überhaupt eine belastbare Antwort zu
-  # bekommen — und ein grüner Lauf aus *einem* Pool genügt als Nachweis.
+  # Zweiter macOS-Job auf einem **anderen** x86-Image. Beide sind nur auf Abruf aktiv:
+  # Der Pool für `macos-13` war am 30.12.2026 nach >18 Minuten Wartezeit immer noch nicht
+  # zugeteilt (Lauf 52744170830: alle anderen Jobs grün, macOS weiter 'queued').
+  # `macos-14` ist hier **nicht verfügbar** — GitHub lehnt es sofort ab mit
+  # "The configuration 'macos-14-arm64-us-default' is not supported" (arm64 gibt es für dieses
+  # Repository nicht). Deshalb `macos-15-intel`: anderes Image, gleiche Architektur, eigene
+  # Warteschlange — ein grüner Lauf aus *einem* der beiden Jobs genügt als Nachweis.
   platform-macos-arm:
     # Nur auf Abruf ('Run workflow'): der macOS-Runner-Pool ist knapp — Pushes hingen dort
     # >25 Minuten in der Warteschlange (GitHub bricht Wartende nach ~15 min ab) und blockierten
     # damit den Gesamtstatus. Ein Job-level 'if' kann nicht auf matrix.os zugreifen (das ist
     # ein Workflow-Fehler), deshalb bewusst zwei getrennte Jobs.
     # Bewusst macos-13 (Intel): der arm64-Pool (macos-latest) ist regelmäßig ausgelastet.
-    name: "Plattform-Matrix: macOS arm64 (Kern-Suite ohne Engine, nur auf Abruf)"
+    name: "Plattform-Matrix: macOS Intel-Image 15 (Kern-Suite ohne Engine, nur auf Abruf)"
     if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-14
+    runs-on: macos-15-intel
     timeout-minutes: 30
     defaults:
       run:
         shell: bash
     env:
-      CI_LOG: ci-platform-arm.log
+      CI_LOG: ci-platform-intel15.log
       PYTHONUNBUFFERED: "1"
     steps:
       - uses: actions/checkout@v4
@@ -406,7 +408,7 @@ jobs:
           set -o pipefail
           python see_game.py --check 2>&1 | tee -a "$CI_LOG"
           python see_game.py --check --json-check 2>&1 | tee -a "$CI_LOG" | tail -n 5
-      - name: "Kern-Suite (unittest) auf macos-14 (arm64)"
+      - name: "Kern-Suite (unittest) auf macos-15-intel"
         run: |
           set -o pipefail
           python -m unittest discover -s tests -p "test_core.py" -v 2>&1 | tee -a "$CI_LOG"

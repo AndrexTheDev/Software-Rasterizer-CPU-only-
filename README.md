@@ -301,6 +301,14 @@ Der Standard-Ausgabeordner ist persistent (nicht im flüchtigen `/tmp`): auf Lin
 auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `--out` oder `GAME_SIGHT_OUT`
 übersteuerbar.
 
+## Neu in v1.4.23 — macOS-Matrix ehrlich: zwei Pools, ein klarer Status
+
+| Bereich | Was v1.4.23 bringt |
+|---|---|
+| **Zweiter macOS-Pool** | Zusätzlich zu `macos-13` (x86) läuft die Kern-Suite auf `macos-14` (arm64) — beide **nur auf Abruf**. Zwei unabhängige Warteschlangen verdoppeln die Chance, überhaupt einen belastbaren Lauf zu bekommen; ein grüner Lauf aus einem Pool genügt als Nachweis. |
+| **Warum** | Ein echter Dispatch am 30.12.2026: Lauf `52744170830` startete 11:51:46 UTC — um 12:09:47 waren **alle anderen Jobs grün**, der macOS-Job stand nach 18 Minuten immer noch auf `queued` (dann abgebrochen). Der Engpass ist die GitHub-Runner-Zuteilung, nicht der Code. |
+| **Status im QA-Bericht** | Die macOS-Zeile ist bis zu einem grünen Lauf ausdrücklich **unbestätigt** — mit Zeitstempeln des Versuchs statt „läuft schon". |
+
 ## Neu in v1.4.22 — parallele Läufe: im echten Betrieb bewiesen
 
 | Bereich | Was v1.4.22 bringt |
