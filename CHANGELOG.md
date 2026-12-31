@@ -3,6 +3,29 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.29] — 2026-12-27
+
+### Behoben (Sicherheit, Produktcode)
+- **Zugangsdaten aus einer Quell-URL landeten unmaskiert in den Ausgaben.** `--repo
+  https://user:TOKEN@github.com/…` legte die **rohe** URL in `src_info["repo_url"]`. Von dort ging
+  sie in `--json-summary` (**stdout**), in `report.json`, in `BERICHT_FUER_AGENTEN.md` und in den
+  `--repo`-Hinweis zur Reproduktion. `log()` entschärfte seit v1.4.11 alle Logzeilen, aber die
+  strukturierten Ausgaben (und die direkten Menschen-Ausgaben) liefen daran vorbei — ein Agent, der
+  die Kurzfassung in seinen Kontext kopiert, hätte das Token mitgeschickt.
+- **Zweiter Pfad im ZIP-Modus:** bei `--zip https://user:TOKEN@host/x.zip` stand die rohe URL in der
+  Ausnahmemeldung („Download fehlgeschlagen für …"), die über die ungeschützte direkte Ausgabe ging.
+  Gefunden hat das der neue Test, nicht der Blick auf den Code.
+- **Fix:** `strip_url_credentials()` entfernt `user:pass@` **vollständig** (die alte Maskierung
+  `user:***@` verrät den Nutzernamen und ist als Reproduktions-Hinweis unbrauchbar), `_json_text()`
+  entschärft jede JSON-Konsolenausgabe, `_human()` entschärft direkte Ausgaben, und
+  `sanitize_report_input()` reinigt die Quellfelder als zweite Verteidigungslinie. `src_info` hält
+  nur noch die entschärfte Adresse.
+- **5 neue Kern-Tests (`TestCredentialLeaks`)** prüfen Token-URL beim Repo- und beim ZIP-Modus
+  (stdout **und** stderr), die Helfer selbst und den Bericht-Sanitizer.
+
+### Nicht geändert
+- Bedienung unverändert. **343** Kern-Tests, **817** Prüfungen bei jedem Push.
+
 ## [1.4.28] — 2026-12-27
 
 ### Behoben (Produktcode)
