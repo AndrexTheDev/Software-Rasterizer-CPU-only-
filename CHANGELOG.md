@@ -38,6 +38,11 @@ bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https:
   `--check` erkennt fehlende Datei und fehlendes x-Bit, akzeptiert `/bin/sh` · echter Lauf bricht mit
   rc 2 **vor** dem ersten Screenshot ab · `--token-env`-Tippfehler warnt mit und ohne `$GH_TOKEN` ·
   ohne `--token-env` keine Warnung · `--check`-Zeile für Token fehlt/gesetzt, Inhalt nie ausgegeben.
+- **Vom ersten CI-Lauf selbst gefunden:** die Skip-Hilfe der neuen Testklasse baute
+  `unittest.SkipTest` nur zusammen, ohne es zu werfen (`raise` fehlte). Auf Linux (POSIX) fiel das
+  nicht auf, auf dem Windows-Runner liefen die beiden `/bin/sh`-Tests deshalb wirklich an und wurden
+  rot (Lauf `53040077212`, 2 Fehler, 20 statt 18 Skips). Behoben und zusätzlich direkt gegen
+  `os.name == "nt"` geprüft.
 - **368** Kern-Tests, **867** Prüfungen bei jedem Push
   (Lint 398 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 368), macOS-Leg **382**.
 

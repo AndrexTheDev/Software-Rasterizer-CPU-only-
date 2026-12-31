@@ -3909,7 +3909,7 @@ class TestExplicitFlagsNotIgnored(TmpMixin, unittest.TestCase):
     @staticmethod
     def _require_posix(what: str) -> None:
         if os.name == "nt":
-            unittest.SkipTest(f"{what} ist POSIX-gebunden")
+            raise unittest.SkipTest(f"{what} ist POSIX-gebunden")
 
 
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
