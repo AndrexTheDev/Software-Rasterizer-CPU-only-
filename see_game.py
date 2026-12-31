@@ -60,7 +60,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.4.28"
+VERSION = "1.4.29"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -120,6 +120,8 @@ def scrub_secrets(text: str) -> str:
 
 
 _URL_CRED_RE = re.compile(r"(://[^/@:\s]+):([^@/\s]+)@")
+# `https://user:token@host/pfad` -> `https://host/pfad` (Nutzer *und* Passwort raus)
+_URL_CRED_STRIP_RE = re.compile(r"://[^/@\s]+@")
 
 
 def mask_url_credentials(url: str) -> str:
@@ -129,6 +131,22 @@ def mask_url_credentials(url: str) -> str:
     for m in _URL_CRED_RE.finditer(url):
         register_secret(m.group(2))
     return _URL_CRED_RE.sub(r"\1:***@", url)
+
+
+def strip_url_credentials(url: str) -> str:
+    """Entfernt `user:password@` **vollständig** aus einer URL (für Berichte, JSON, Hinweise).
+
+    Warum zusätzlich zu `mask_url_credentials` (v1.4.29): Die maskierte Form
+    `https://user:***@github.com/...` sieht harmlos aus, ist aber als `--repo`-Hinweis im Bericht
+    unbrauchbar (git scheitert mit `***` als Passwort) — und sie verrät immer noch den Nutzernamen.
+    Der Bericht nennt deshalb die reine Repo-Adresse; das Passwort wird dabei als Geheimnis
+    registriert, damit es auch in Ausnahmen/Logs nirgends auftaucht.
+    """
+    if not url:
+        return url
+    for m in _URL_CRED_RE.finditer(url):
+        register_secret(m.group(2))
+    return _URL_CRED_STRIP_RE.sub("://", url)
 
 
 def _json_stdout() -> bool:
@@ -146,13 +164,29 @@ def _json_stdout() -> bool:
 
 
 def _human(*parts: Any, **kwargs: Any) -> None:
-    """Ausgabe für Menschen — bei aktiven JSON-Modi auf stderr, sonst auf stdout."""
+    """Ausgabe für Menschen — bei aktiven JSON-Modi auf stderr, sonst auf stdout.
+
+    Entschärft dabei bekannte Geheimnisse (v1.4.29): Ausnahmetexte können eine Quell-URL samt
+    Zugangsdaten mitschleppen (`Download fehlgeschlagen für https://user:token@…`). `log()`
+    maskierte das schon immer, die direkten Ausgaben nicht — das war der zweite Leck-Pfad.
+    """
     kwargs.setdefault("flush", True)
-    print(*parts, file=sys.stderr if _json_stdout() else sys.stdout, **kwargs)
+    text = " ".join(str(p) for p in parts)
+    print(scrub_secrets(text), file=sys.stderr if _json_stdout() else sys.stdout, **kwargs)
 
 
 def log(msg: str) -> None:
     _human(f"[GameSight] {scrub_secrets(str(msg))}")
+
+
+def _json_text(payload: Any) -> str:
+    """Serialisiert JSON für die Konsole und entfernt dabei bekannte Geheimnisse (v1.4.29).
+
+    `print()` war die letzte Ausgabestelle ohne Entschärfung: bei `--json-summary` stand ein Token
+    aus einer `--repo`-URL unmaskiert auf stdout. Struktur-Hygiene allein reicht nicht — eine
+    Ausnahme, ein Pfad oder eine fremde URL können ein Geheimnis trotzdem mitschleppen.
+    """
+    return scrub_secrets(json.dumps(payload, ensure_ascii=False, indent=2))
 
 
 # Laufende Kind-Prozessgruppen: PID -> Startzeit-Ticks aus /proc/<pid>/stat (Linux) bzw. None.
@@ -1246,7 +1280,10 @@ def prepare_source(args: argparse.Namespace, run_dir: Path, out_dir: Path,
         iso = run_dir / "isolated_copy"
         note_copy_warnings(copy_project_to(chosen, iso, out_dir=out_dir), src_info)
         src_info.update({
-            "source_type": "repo", "repo_url": url, "ref": args.ref or "default",
+            # v1.4.29: NUR die entschärfte Adresse landet in Bericht/JSON. Vorher stand hier die
+            # rohe URL samt Token — unmaskiert in `--json-summary` (stdout), `report.json`,
+            # Markdown-Bericht und im `--repo`-Hinweis zur Reproduktion.
+            "source_type": "repo", "repo_url": strip_url_credentials(url), "ref": args.ref or "default",
             "used_subdir_in_repo": str(chosen.relative_to(clone_dir)),
             "other_projects_in_source": [str(g.parent.relative_to(clone_dir)) for g in godots if g.parent != chosen][:10],
         })
@@ -1257,6 +1294,7 @@ def prepare_source(args: argparse.Namespace, run_dir: Path, out_dir: Path,
         zip_url_used = ""
         if re.match(r"^(https?|file)://", zspec, re.IGNORECASE):
             zp = run_dir / "downloaded_source.zip"
+            mask_url_credentials(zspec)  # registriert Zugangsdaten -> log() entschärft sie
             log(f"Lade ZIP per URL nach {zp} (auf Festplatte, nicht in den Modellkontext): {zspec} ...")
             download_file(zspec, zp, timeout_s=300)
             zip_url_used = zspec
@@ -1304,7 +1342,7 @@ def prepare_source(args: argparse.Namespace, run_dir: Path, out_dir: Path,
         iso = run_dir / "isolated_copy"
         note_copy_warnings(copy_project_to(chosen, iso, out_dir=out_dir), src_info)
         src_info.update({
-            "source_type": "zip", "zip": zip_url_used or str(zp),
+            "source_type": "zip", "zip": strip_url_credentials(zip_url_used) or str(zp),
             "used_subdir_in_zip": str(chosen.relative_to(extract_dir)),
             "other_projects_in_zip": [str(g.parent.relative_to(extract_dir)) for g in godots if g.parent != chosen][:10],
         })
@@ -4361,6 +4399,10 @@ def sanitize_report_input(
     for key in _SOURCE_STR_FIELDS:
         if key in src_info and not isinstance(src_info[key], str):
             src_info[key] = _r_str(src_info[key])
+        if key in src_info and isinstance(src_info[key], str):
+            # v1.4.29: Verteidigung in der Tiefe — auch ein roh übergebenes Feld verliert bekannte
+            # Geheimnisse (z. B. wenn ein Aufrufer src_info selbst zusammenbaut).
+            src_info[key] = scrub_secrets(src_info[key])
     if "copy_skipped_entries" in src_info:
         src_info["copy_skipped_entries"] = _r_str_list(src_info["copy_skipped_entries"])
 
@@ -5237,7 +5279,7 @@ def run_check() -> int:
                 {"name": name, "ok": ok, "info": info} for name, ok, info in results
             ],
         }
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        print(_json_text(payload))
     return 0
 
 
@@ -5451,7 +5493,7 @@ def run_dry_run(args: argparse.Namespace, work_base: Path, out_dir: Path) -> int
                 "hints": hints,
                 "source_info": src_info,
             }
-            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            print(_json_text(payload))
         else:
             _human("-" * 78)
             if problems:
@@ -5612,7 +5654,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "report_md": str(out_dir / "BERICHT_FUER_AGENTEN.md"),
                 "galerie_html": str(out_dir / "galerie.html"),
             }
-            print(json.dumps(jsum, ensure_ascii=False, indent=2))
+            print(_json_text(jsum))
 
         if args.guide:
             print_agent_guide(out_dir, summary)
@@ -5665,7 +5707,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
         atomic_write_text(out_dir / "BERICHT_FUER_AGENTEN.md", err_md)
         atomic_write_text(out_dir / "report.json",
-                          json.dumps({"fatal_error": str(e), "out_dir": str(out_dir)}, ensure_ascii=False, indent=2))
+                          _json_text({"fatal_error": str(e), "out_dir": str(out_dir)}))
         log(f"FEHLER (Abbruch): {e}")
         log(f"Notfall-Bericht geschrieben: {out_dir / 'BERICHT_FUER_AGENTEN.md'}")
         return 2

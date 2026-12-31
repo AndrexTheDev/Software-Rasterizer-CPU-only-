@@ -3502,6 +3502,67 @@ class TestJsonContracts(TmpMixin, unittest.TestCase):
         self.assertIn("Gefundene Godot-Projekte", r.stdout)
 
 
+class TestCredentialLeaks(TmpMixin, unittest.TestCase):
+    """v1.4.29: Zugangsdaten aus einer Quell-URL dürfen **nirgends** unmaskiert auftauchen.
+
+    Anlass: `--repo https://user:TOKEN@github.com/…` landete die rohe URL in `src_info` — und damit
+    unmaskiert in `--json-summary` auf **stdout**, in `report.json`, in `BERICHT_FUER_AGENTEN.md`
+    und in den `--repo`-Hinweis zur Reproduktion. Ein Agent, der die Kurzfassung in seinen Kontext
+    oder in einen Chat kopiert, hätte das Token des Nutzers mitgeschickt. `log()` entschärfte zwar
+    die Logzeilen, aber die strukturierten Ausgaben gingen daran vorbei.
+    """
+
+    TOKEN = "ghp_LEAKTOKEN0123456789abc"
+    REPO = "https://user:{token}@github.com/AndrexTheDev/Software-Rasterizer-CPU-only-.git"
+
+    def tearDown(self) -> None:
+        sg._SECRETS.discard(self.TOKEN)
+        super().tearDown()
+
+    def test_dry_run_json_summary_never_contains_the_token(self):
+        r = subprocess.run([sys.executable, str(SCRIPT), "--repo", self.REPO.format(token=self.TOKEN),
+                            "--dry-run", "--json-summary", "--out", str(self.tmp / "out"),
+                            "--work-dir", str(self.tmp / "w")],
+                           capture_output=True, text=True, timeout=600)
+        self.assertNotIn(self.TOKEN, r.stdout, "Token auf stdout — das ist der Leak aus v1.4.29")
+        self.assertNotIn(self.TOKEN, r.stderr)
+        data = json.loads(r.stdout)
+        repo_url = (data.get("source_info") or {}).get("repo_url", "")
+        self.assertNotIn("user:", repo_url)
+        self.assertNotIn("***@", repo_url, "maskierte URL ist als Reproduktions-Hinweis unbrauchbar")
+        self.assertIn("github.com/AndrexTheDev", repo_url)
+
+    def test_zip_url_with_credentials_does_not_leak(self):
+        """Auch der ZIP-Pfad (Download-URL) darf das Token nicht in Ausgaben tragen."""
+        bad = f"https://user:{self.TOKEN}@127.0.0.1:1/spiel.zip"
+        r = subprocess.run([sys.executable, str(SCRIPT), "--zip", bad, "--dry-run", "--json-summary",
+                            "--out", str(self.tmp / "out"), "--work-dir", str(self.tmp / "w")],
+                           capture_output=True, text=True, timeout=600)
+        self.assertNotIn(self.TOKEN, r.stdout)
+        self.assertNotIn(self.TOKEN, r.stderr)
+
+    def test_strip_url_credentials_removes_user_and_password(self):
+        url = self.REPO.format(token=self.TOKEN)
+        clean = sg.strip_url_credentials(url)
+        self.assertEqual(clean, "https://github.com/AndrexTheDev/Software-Rasterizer-CPU-only-.git")
+        # Das Passwort ist registriert: es verschwindet auch aus fremden Texten (Ausnahmen, Pfade).
+        self.assertNotIn(self.TOKEN, sg.scrub_secrets(f"Fehler bei {url}"))
+
+    def test_sanitize_report_input_scrubs_source_fields(self):
+        sg.register_secret(self.TOKEN)
+        res, src, _elapsed, _notes = sg.sanitize_report_input(
+            {"records": []}, {"source_type": "repo", "repo_url": self.REPO.format(token=self.TOKEN)}, 1.0)
+        self.assertNotIn(self.TOKEN, json.dumps(res, ensure_ascii=False))
+        self.assertNotIn(self.TOKEN, src["repo_url"])
+
+    def test_json_text_scrubs_known_secrets(self):
+        sg.register_secret(self.TOKEN)
+        text = sg._json_text({"detail": f"clone von {self.REPO.format(token=self.TOKEN)}"})
+        self.assertNotIn(self.TOKEN, text)
+        self.assertIn("***", text)
+        self.assertEqual(json.loads(text)["detail"][:9], "clone von")
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 
