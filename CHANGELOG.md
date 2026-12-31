@@ -3,6 +3,48 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.32] — 2026-12-27
+
+### Behoben (Produktcode)
+- **Ein unbrauchbares `--chrome` wurde still durch einen anderen Browser ersetzt.**
+  `find_chromium_binary(explicit)` behandelte den angegebenen Pfad nur als ersten **Kandidaten**:
+  war er unbrauchbar (Tippfehler, Ordner, kein x-Bit), lief die Suche weiter und Game Sight nahm einen
+  anderen Browser — typischerweise den aus `CHROME_PATH`. Der angegebene Pfad tauchte in keiner
+  Meldung auf; im Playwright-Pfad gab es zusätzlich einen stillen Zweitversuch mit einer anderen
+  Binary. Reproduziert: `--chrome /tmp/gibtsnicht` + `CHROME_PATH=/tmp/fakechrome` → Hinweis
+  `Browser für Web-Modus: /tmp/fakechrome`, kein Wort über `gibtsnicht`.
+- **`--check` ignorierte `--chrome` vollständig:** die Zeile `Chromium/Chrome` fragte immer die
+  Umgebung ab, ein unbrauchbares `--chrome` kam in der Ausgabe nicht vor.
+- **Ein `--token-env` mit Tippfehler fiel still auf `$GH_TOKEN` zurück.** Die Auflösung
+  `os.environ.get(args.token_env or "GITHUB_TOKEN") or os.environ.get("GH_TOKEN")` nahm bei leerer
+  Variable den Fallback — beim privaten Repo also womöglich das **falsche Konto** — oder klonte anonym.
+  Übrig blieb nur `Repository not found`, ohne Hinweis auf den Namensfehler.
+- **Fix (`--chrome`):** neuer `explicit_chrome_problem()` (nicht vorhanden / Ordner / kein x-Bit).
+  Im Lauf Abbruch **vor** dem Rendering mit **Exit-Code 2**; im `--dry-run` steht das Problem samt
+  `Exit-Code 2` in `problems`, ein vorhandener Ersatzbrowser wird nur noch **benannt**
+  (`Ohne --chrome würde Game Sight … nutzen`); der stille Playwright-Zweitversuch entfällt, wenn
+  `--chrome` gesetzt war.
+- **Fix (`--check`):** `Chromium/Chrome` prüft das angegebene `--chrome` (FEHLT + Exit-Code 2); neue
+  Zeile `GitHub-Token (--token-env)`, die nur bei ausdrücklich genanntem `--token-env` erscheint und
+  **nie** den Token-Inhalt ausgibt.
+- **Fix (`--token-env`):** `resolve_github_token()` liefert (Token, Quelle) und warnt sichtbar, wenn die
+  genannte Variable leer ist — mit dem Namen der Variable, dem Hinweis auf `$GH_TOKEN` (falsches
+  Konto möglich) bzw. auf anonymen Zugriff. Die Klon-Zeile nennt die Quelle (`Token: $GH_TOKEN
+  (Fallback)`), nie den Wert. Ohne `--token-env` bleibt alles wie bisher.
+
+### Tests
+- **12 neue Kern-Tests (`TestExplicitFlagsNotIgnored`)**: Dry-Run meldet fehlendes `--chrome` inkl.
+  Exit-Code 2 · Ersatzbrowser wird benannt statt still benutzt · gültige Binary ist kein Problem ·
+  `--check` erkennt fehlende Datei und fehlendes x-Bit, akzeptiert `/bin/sh` · echter Lauf bricht mit
+  rc 2 **vor** dem ersten Screenshot ab · `--token-env`-Tippfehler warnt mit und ohne `$GH_TOKEN` ·
+  ohne `--token-env` keine Warnung · `--check`-Zeile für Token fehlt/gesetzt, Inhalt nie ausgegeben.
+- **368** Kern-Tests, **867** Prüfungen bei jedem Push
+  (Lint 398 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 368), macOS-Leg **382**.
+
+### Nicht geändert
+- Bedienung unverändert; `--token-env` hat weiterhin den Default `GITHUB_TOKEN` (jetzt nur noch
+  unterscheidbar von einer ausdrücklichen Angabe). Version `1.4.32`.
+
 ## [1.4.31] — 2026-12-27
 
 ### Behoben (Produktcode)
