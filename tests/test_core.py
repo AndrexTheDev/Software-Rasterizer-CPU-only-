@@ -3399,6 +3399,50 @@ class TestDocClaims(unittest.TestCase):
                       "Abschnitt 'Neu in v" + version + "' fehlt")
 
 
+class TestDocFreshness(unittest.TestCase):
+    """v1.4.27: Auch die *Zeiger* in der Doku dürfen nicht einfrieren.
+
+    Nach v1.4.26 waren die Zahlen stimmig, aber drei Stellen zeigten weiter in die Vergangenheit:
+    der QA-Kopf nannte als „geprüfte Anwendung" **v1.4.4** und einen fremden Branch-Namen, der
+    Abschnitt zur CI verwies auf „Letzter grüner Lauf: run 52175422297" (ein Lauf von vor
+    zwanzig Versionen) und die README-Unterschrift der Spielarten stand auf „(Version 1.4.1)".
+    Wer oben einsteigt, liest dann zuerst etwas Falsches — und prüft den Rest entsprechend.
+
+    Regel: keine eingefrorenen Run-Nummern in der Prosa, sondern eine Abfrage; und der Kopf nennt
+    die **aktuelle** Version.
+    """
+
+    @staticmethod
+    def _plain(text: str) -> str:
+        return text.replace("**", "").replace("`", "")
+
+    def test_qa_header_names_current_version(self):
+        version = sg.VERSION
+        qa = (REPO_ROOT / "TESTBERICHT_QA.md").read_text(encoding="utf-8")
+        header = qa[:qa.index("## 1.")]
+        plain = self._plain(header)
+        self.assertIn(f"v{version}", plain, f"QA-Kopf nennt v{version} nicht")
+        self.assertNotIn("v1.4.4", plain, "QA-Kopf nennt eine alte Version als 'geprüfte Anwendung'")
+        self.assertNotIn("Branch:", plain,
+                         "Ein Branch-Name im Kopf ist nach dem Merge falsch — der Stand gehört rein")
+
+    def test_qa_does_not_freeze_old_run_pointers(self):
+        """Run-Nummern veralten innerhalb von Minuten; die Doku soll die Abfrage nennen."""
+        qa = (REPO_ROOT / "TESTBERICHT_QA.md").read_text(encoding="utf-8")
+        self.assertNotIn("Letzter grüner Lauf", qa,
+                         "Statt eines eingefrorenen 'letzten grünen Laufs' gehört eine Abfrage hin "
+                         "(gh run list) — die konkreten Läufe stehen in Abschnitt 8")
+        section = qa[qa.index("### 2.2"):qa.index("### 2.3")]
+        self.assertIn("gh run list", section, "Abschnitt 2.2 nennt keine Möglichkeit, den Stand zu prüfen")
+
+    def test_readme_flavour_note_is_current(self):
+        version = sg.VERSION
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        limits = self._plain(readme[readme.index("## Ehrliche Grenzen"):])
+        self.assertIn(f"(Stand v{version})", limits,
+                      f"Die Spielarten-Notiz in den Grenzen muss den aktuellen Stand (v{version}) nennen")
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 
