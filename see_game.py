@@ -60,7 +60,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.4.29"
+VERSION = "1.4.30"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -5080,6 +5080,56 @@ def build_arg_parser() -> argparse.ArgumentParser:
 _JSON_CHECK_ACTIVE = False
 
 
+def prepare_out_dir(out_dir: Path) -> None:
+    """Legt den Ausgabeordner an und beweist, dass er wirklich beschreibbar ist (v1.4.30).
+
+    Wirft bei jedem Problem eine Ausnahme — der Aufrufer entscheidet dann **sichtbar**, was passiert.
+    Vorher wurde ein unbrauchbarer `--out` still durch `./game_sight_out` ersetzt: der ganze Lauf
+    (inklusive Godot-Download) lief dann im **falschen** Ordner, typischerweise mitten im
+    Spiel-Repo, und `game_sight_out/` wurde bei jedem Aufruf neu dort angelegt.
+    """
+    out_dir = Path(out_dir)
+    if out_dir.exists() and not out_dir.is_dir():
+        raise NotADirectoryError(f"{out_dir} existiert, ist aber eine Datei — kein Ausgabeordner")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "logs").mkdir(parents=True, exist_ok=True)
+    probe = out_dir / f".gs_out_probe_{os.getpid()}"
+    probe.write_bytes(b"x")
+    probe.unlink()
+
+
+def emergency_out_dir() -> Path:
+    """Sicherer Ort für den Notfallbericht, wenn `--out` unbrauchbar ist (nicht das cwd!).
+
+    Bewusst ein temporärer Ordner: ein Notfallbericht im aktuellen Verzeichnis landet im Zweifel im
+    Git-Repo des Nutzers. Der Pfad wird im Klartext gemeldet.
+    """
+    return Path(tempfile.mkdtemp(prefix="game_sight_notfall_"))
+
+
+def write_emergency_report(target: Path, error: BaseException, requested_out: Path) -> None:
+    """Schreibt Bericht + report.json, wenn gar kein Lauf möglich war."""
+    md = (
+        "# Game Sight — kein Lauf gestartet (Ausgabeordner unbrauchbar)\n\n"
+        f"Der angeforderte Ausgabeordner `{md_inline_safe(requested_out)}` ist nicht nutzbar.\n\n"
+        f"**Fehlermeldung:** `{md_inline_safe(error)}`\n\n"
+        "Es wurde **nichts** gesichtet und **kein** Screenshot erzeugt.\n\n"
+        "## Was jetzt zu tun ist\n"
+        "- `--out` auf einen Ordner zeigen lassen, der existiert oder angelegt werden darf "
+        "(z. B. `--out /home/user/game_sight_out`).\n"
+        "- Prüfen, ob dort eine **Datei** mit demselben Namen liegt, oder ob Schreibrechte fehlen.\n"
+        "- Mit `--check` vorab prüfen: die Komponente `Ausgabeordner-Sperre` meldet genau das.\n\n"
+        f"Dieser Notfallbericht liegt außerhalb des gewünschten Ordners: `{target}`\n"
+    )
+    atomic_write_text(target / "BERICHT_FUER_AGENTEN.md", md)
+    atomic_write_text(target / "report.json", _json_text({
+        "version": VERSION,
+        "fatal_error": str(error),
+        "requested_out_dir": str(requested_out),
+        "out_dir": str(target),
+    }))
+
+
 def _check_work_root() -> Optional[str]:
     """--work-dir aus der CLI, damit `--check` denselben Ordner prüft, den ein Lauf nutzen würde."""
     return getattr(_GS_ARGS, "work_dir", None) if "_GS_ARGS" in globals() else None
@@ -5168,15 +5218,32 @@ def run_check() -> int:
     # Läuft gerade ein anderer Lauf in den Ausgabeordner? (v1.4.10 sperrt ihn)
     try:
         out_for_check = Path(getattr(_GS_ARGS, "out", "") or "").expanduser()
-        lock_path = out_for_check / LOCK_FILE_NAME
-        info = read_run_lock(lock_path) if lock_path.exists() else None
-        if info and _pid_alive(info.get("pid")):
+        # v1.4.30: erst die Nutzbarkeit — vorher meldete `--check` einen Pfad, der eine Datei ist,
+        # als „frei" (OK), und der nächste Lauf brach ab.
+        if out_for_check.exists() and not out_for_check.is_dir():
             results.append(("Ausgabeordner-Sperre", False,
-                            f"{out_for_check} ist von PID {info.get('pid')} belegt (seit {info.get('started', '?')}) "
-                            f"-> dieser Lauf würde mit Exit-Code {EXIT_ALREADY_RUNNING} abbrechen; "
-                            f"entweder warten oder --allow-parallel/anderes --out nutzen"))
+                            f"{out_for_check} ist eine Datei, kein Ordner -> ein Lauf würde mit "
+                            f"Exit-Code 2 abbrechen; --out auf einen Ordner zeigen lassen"))
+            out_for_check = None  # Sperrprüfung entfällt, der Ordner ist ohnehin unbrauchbar
         else:
-            results.append(("Ausgabeordner-Sperre", True, f"{out_for_check} frei"))
+            parent = out_for_check if out_for_check.is_dir() else out_for_check.parent
+            if parent.exists() and not os.access(str(parent), os.W_OK):
+                results.append(("Ausgabeordner-Sperre", False,
+                                f"{parent} ist nicht beschreibbar -> --out auf einen beschreibbaren "
+                                f"Ordner zeigen lassen (ein Lauf würde mit Exit-Code 2 abbrechen)"))
+                out_for_check = None
+        if out_for_check is None:
+            pass
+        else:
+            lock_path = out_for_check / LOCK_FILE_NAME
+            info = read_run_lock(lock_path) if lock_path.exists() else None
+            if info and _pid_alive(info.get("pid")):
+                results.append(("Ausgabeordner-Sperre", False,
+                                f"{out_for_check} ist von PID {info.get('pid')} belegt (seit {info.get('started', '?')}) "
+                                f"-> dieser Lauf würde mit Exit-Code {EXIT_ALREADY_RUNNING} abbrechen; "
+                                f"entweder warten oder --allow-parallel/anderes --out nutzen"))
+            else:
+                results.append(("Ausgabeordner-Sperre", True, f"{out_for_check} frei"))
     except Exception as e:
         results.append(("Ausgabeordner-Sperre", False, f"nicht prüfbar: {e}"))
 
@@ -5558,13 +5625,22 @@ def main(argv: Optional[List[str]] = None) -> int:
     t_start = time.time()
     out_dir = Path(args.out).expanduser().resolve()
     try:
-        out_dir.mkdir(parents=True, exist_ok=True)
-        (out_dir / "logs").mkdir(parents=True, exist_ok=True)
+        prepare_out_dir(out_dir)
     except Exception as e:
-        log(f"Konnte Ausgabeordner {out_dir} nicht anlegen ({e}) -> nutze ./game_sight_out im aktuellen Verzeichnis.")
-        out_dir = Path.cwd() / "game_sight_out"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        (out_dir / "logs").mkdir(parents=True, exist_ok=True)
+        # v1.4.30: klarer Abbruch statt stiller Umleitung. Früher lief der komplette Lauf
+        # (inklusive Godot-Download) in ./game_sight_out — mitten im Repo des Nutzers.
+        target = emergency_out_dir()
+        log(f"FEHLER: Ausgabeordner {out_dir} ist nicht nutzbar ({e}).")
+        log("Es wird KEIN Lauf gestartet — kein Screenshot, kein Download.")
+        try:
+            write_emergency_report(target, e, requested_out=out_dir)
+            log(f"Notfall-Bericht geschrieben: {target / 'BERICHT_FUER_AGENTEN.md'}")
+        except Exception as e2:  # pragma: no cover - letzte Rückfalllinie
+            log(f"Notfall-Bericht konnte nicht geschrieben werden: {e2}")
+        if getattr(args, "json_summary", False):
+            print(_json_text({"version": VERSION, "fatal_error": str(e),
+                              "requested_out_dir": str(out_dir), "out_dir": str(target)}))
+        return 2
     aborted_by = install_abort_handlers()
     if aborted_by:
         log("Abbruch-Signale " + ", ".join(signal.Signals(n).name for n in aborted_by)

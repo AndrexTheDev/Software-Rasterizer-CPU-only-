@@ -3563,6 +3563,88 @@ class TestCredentialLeaks(TmpMixin, unittest.TestCase):
         self.assertEqual(json.loads(text)["detail"][:9], "clone von")
 
 
+class TestOutputDirHonesty(TmpMixin, unittest.TestCase):
+    """v1.4.30: Ein unbrauchbarer `--out` darf nicht still umgebogen werden.
+
+    Anlass: War `--out` z. B. eine **Datei**, legte Game Sight den Ausgabeordner still als
+    `./game_sight_out` im **aktuellen Verzeichnis** an — und führte den kompletten Lauf dort aus,
+    inklusive Godot-Download. Im schlechtesten Fall stand das Ergebnis mitten im Git-Repo des
+    Nutzers, während `--out` ins Leere zeigte. `--check` meldete denselben Pfad vorher als „frei"
+    (OK) — die Vorab-Prüfung hat den Abbruch also angekündigt statt verhindert.
+    """
+
+    def _run(self, *argv, cwd=None):
+        return subprocess.run([sys.executable, str(SCRIPT), *argv],
+                              capture_output=True, text=True, timeout=600, cwd=cwd)
+
+    def _file_as_out(self) -> Path:
+        f = self.tmp / "kein_ordner"
+        f.write_text("ich bin eine Datei", encoding="utf-8")
+        return f
+
+    def test_check_reports_out_that_is_a_file(self):
+        f = self._file_as_out()
+        r = self._run("--check", "--json-check", "--out", str(f), "--work-dir", str(self.tmp / "w"))
+        self.assertEqual(r.returncode, 0, "der Health-Check bleibt bei rc=0 (nur ein Hinweis)")
+        data = json.loads(r.stdout)
+        row = next(c for c in data["components"] if c["name"] == "Ausgabeordner-Sperre")
+        self.assertFalse(row["ok"], row)
+        self.assertIn("Datei", row["info"])
+        self.assertIn("Exit-Code 2", row["info"])
+
+    def test_check_reports_unwritable_parent(self):
+        if os.name == "nt":
+            self.skipTest("chmod-Rechte sind auf Windows nicht vergleichbar")
+        ro = self.tmp / "readonly"
+        ro.mkdir()
+        os.chmod(ro, 0o555)
+        try:
+            r = self._run("--check", "--json-check", "--out", str(ro / "unter"),
+                          "--work-dir", str(self.tmp / "w"))
+        finally:
+            os.chmod(ro, 0o755)
+        data = json.loads(r.stdout)
+        row = next(c for c in data["components"] if c["name"] == "Ausgabeordner-Sperre")
+        self.assertFalse(row["ok"], row)
+        self.assertIn("nicht beschreibbar", row["info"])
+
+    def test_bad_out_aborts_without_polluting_cwd(self):
+        f = self._file_as_out()
+        cwd = self.tmp / "arbeitsverzeichnis"
+        cwd.mkdir()
+        r = self._run("--project", str(REPO_ROOT), "--dry-run", "--out", str(f), "--json-summary",
+                      "--work-dir", str(self.tmp / "w"), cwd=str(cwd))
+        self.assertEqual(r.returncode, 2, r.stdout[-300:] + r.stderr[-300:])
+        data = json.loads(r.stdout)
+        self.assertIn("fatal_error", data)
+        self.assertEqual(data["requested_out_dir"], str(f.resolve()))
+        self.assertNotEqual(data["out_dir"], str(f.resolve()))
+        self.assertIn("KEIN Lauf gestartet", r.stderr)
+        self.assertFalse((cwd / "game_sight_out").exists(),
+                         "cwd darf nicht mit game_sight_out verschmutzt werden")
+
+    def test_emergency_report_is_written_outside_the_requested_dir(self):
+        f = self._file_as_out()
+        r = self._run("--project", str(REPO_ROOT), "--dry-run", "--out", str(f), "--json-summary",
+                      "--work-dir", str(self.tmp / "w"))
+        data = json.loads(r.stdout)
+        target = Path(data["out_dir"])
+        self.assertTrue((target / "BERICHT_FUER_AGENTEN.md").is_file())
+        text = (target / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertIn("Ausgabeordner unbrauchbar", text)
+        self.assertIn(str(f.resolve()), text)
+        report = json.loads((target / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["requested_out_dir"], str(f.resolve()))
+
+    def test_valid_out_dir_is_created_and_used(self):
+        out = self.tmp / "frischer_ordner"
+        r = self._run("--project", str(REPO_ROOT), "--dry-run", "--out", str(out),
+                      "--work-dir", str(self.tmp / "w"))
+        self.assertIn(r.returncode, (0, 1), r.stderr[-300:])
+        self.assertTrue(out.is_dir())
+        self.assertTrue((out / "logs").is_dir())
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 
