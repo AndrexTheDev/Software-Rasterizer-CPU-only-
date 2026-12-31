@@ -58,9 +58,9 @@ import time
 import urllib.request
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.30"
+VERSION = "1.4.31"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -562,14 +562,31 @@ def default_work_candidates() -> List[Path]:
     ]
 
 
+class WorkDirUnusable(RuntimeError):
+    """Ein ausdrücklich gewünschter Arbeitsordner ist nicht nutzbar (v1.4.31).
+
+    Vorher wurde er still durch einen frisch erfundenen Temp-Ordner ersetzt: der Nutzer zeigte mit
+    `--work-dir` auf ein großes Laufwerk, Game Sight lud Godot (~90 MB) + Projektkopie aber in ein
+    beliebiges anderes Verzeichnis (oft das kleine RAM-tmpfs) — ohne eine einzige Warnung.
+    """
+
+
 def safe_work_root(user_work_dir: Optional[str]) -> Path:
-    """Bevorzugt Festplatte (/var/tmp, ~20 GB), NICHT das kleine RAM-tmpfs /tmp (~992 MB auf manchen Sandboxes)."""
+    """Bevorzugt Festplatte (/var/tmp, ~20 GB), NICHT das kleine RAM-tmpfs /tmp (~992 MB auf manchen Sandboxes).
+
+    Ein **ausdrücklich** gewünschter Ordner (`--work-dir` oder `GAME_SIGHT_WORK_DIR`) wird nie still
+    ersetzt: ist er unbrauchbar, wirft die Funktion `WorkDirUnusable` (v1.4.31). Nur die
+    plattformbewussten Default-Kandidaten dürfen automatisch durchfallen.
+    """
+    env_work = os.environ.get("GAME_SIGHT_WORK_DIR", "").strip()
+    explicit = bool(user_work_dir) or bool(env_work)
     cands: List[Path] = []
     if user_work_dir:
         cands.append(Path(user_work_dir).expanduser().resolve())
     else:
         cands += default_work_candidates()
     fallback: Optional[Path] = None
+    last_error: Optional[BaseException] = None
     for c in cands:
         try:
             c.mkdir(parents=True, exist_ok=True)
@@ -581,11 +598,27 @@ def safe_work_root(user_work_dir: Optional[str]) -> Path:
                 return c
             if fallback is None:
                 fallback = c
-        except Exception:
+        except Exception as e:
+            last_error = e
             continue
     if fallback is not None:
         return fallback
+    if explicit:
+        requested = Path(user_work_dir or env_work).expanduser()
+        if requested.exists() and not requested.is_dir():
+            reason = "ist eine Datei, kein Ordner"
+        else:
+            reason = str(last_error) if last_error is not None else "nicht beschreibbar"
+        raise WorkDirUnusable(f"{requested} {reason}")
     return Path(tempfile.mkdtemp(prefix="game_sight_fb_"))
+
+
+def work_base_for_inspection() -> Path:
+    """Nur für Anzeige-Zweige (Demos/Cache in `--check`): wirft nie und erfindet keinen Temp-Ordner."""
+    try:
+        return safe_work_root(_check_work_root())
+    except WorkDirUnusable:
+        return default_work_candidates()[0]
 
 
 def cleanup_run_dir(run_dir: Path, keep: bool = False) -> None:
@@ -5116,27 +5149,47 @@ def emergency_out_dir() -> Path:
     return Path(tempfile.mkdtemp(prefix="game_sight_notfall_"))
 
 
-def write_emergency_report(target: Path, error: BaseException, requested_out: Path) -> None:
-    """Schreibt Bericht + report.json, wenn gar kein Lauf möglich war."""
+def write_emergency_report(target: Path, error: BaseException, requested_out: Optional[Path] = None,
+                           *, requested: Optional[Path] = None,
+                           requested_key: str = "requested_out_dir",
+                           requested_label: str = "Ausgabeordner",
+                           title: str = "Ausgabeordner unbrauchbar",
+                           flag: str = "--out",
+                           example: str = "/home/user/game_sight_out",
+                           hints: Sequence[str] = (),
+                           component: str = "Ausgabeordner-Sperre",
+                           target_note: Optional[str] = None) -> None:
+    """Schreibt Bericht + report.json, wenn gar kein Lauf möglich war.
+
+    v1.4.31: derselbe Mechanismus für beide Pflicht-Ordner — vorher galt er nur für `--out`,
+    ein unbrauchbares `--work-dir` blieb dagegen still und ohne Bericht.
+    """
+    requested_path = requested if requested is not None else requested_out
+    if not hints:
+        hints = (
+            f"`{flag}` auf einen Ordner zeigen lassen, der existiert oder angelegt werden darf "
+            f"(z. B. `{flag} {example}`).",
+            "Prüfen, ob dort eine **Datei** mit demselben Namen liegt, oder ob Schreibrechte fehlen.",
+        )
     md = (
-        "# Game Sight — kein Lauf gestartet (Ausgabeordner unbrauchbar)\n\n"
-        f"Der angeforderte Ausgabeordner `{md_inline_safe(requested_out)}` ist nicht nutzbar.\n\n"
+        f"# Game Sight — kein Lauf gestartet ({title})\n\n"
+        f"Der angeforderte {requested_label} `{md_inline_safe(requested_path)}` ist nicht nutzbar.\n\n"
         f"**Fehlermeldung:** `{md_inline_safe(error)}`\n\n"
         "Es wurde **nichts** gesichtet und **kein** Screenshot erzeugt.\n\n"
         "## Was jetzt zu tun ist\n"
-        "- `--out` auf einen Ordner zeigen lassen, der existiert oder angelegt werden darf "
-        "(z. B. `--out /home/user/game_sight_out`).\n"
-        "- Prüfen, ob dort eine **Datei** mit demselben Namen liegt, oder ob Schreibrechte fehlen.\n"
-        "- Mit `--check` vorab prüfen: die Komponente `Ausgabeordner-Sperre` meldet genau das.\n\n"
-        f"Dieser Notfallbericht liegt außerhalb des gewünschten Ordners: `{target}`\n"
+        + "".join(f"- {h}\n" for h in hints)
+        + f"- Mit `--check` vorab prüfen: die Komponente `{component}` meldet genau das.\n\n"
+        + (target_note or f"Dieser Notfallbericht liegt außerhalb des gewünschten Ordners: `{target}`") + "\n"
     )
     atomic_write_text(target / "BERICHT_FUER_AGENTEN.md", md)
-    atomic_write_text(target / "report.json", _json_text({
+    info: Dict[str, Any] = {
         "version": VERSION,
         "fatal_error": str(error),
-        "requested_out_dir": str(requested_out),
         "out_dir": str(target),
-    }))
+    }
+    if requested_path is not None:
+        info[requested_key] = str(requested_path)
+    atomic_write_text(target / "report.json", _json_text(info))
 
 
 def _check_work_root() -> Optional[str]:
@@ -5213,16 +5266,30 @@ def run_check() -> int:
     results.append(("git", bool(git), git or "nicht installiert -> --repo/--zip-Download nicht möglich"))
 
     # Disk space + echter Schreibtest im work-dir
+    # v1.4.31: hier stand vorher safe_work_root() — mit unbrauchbarem `--work-dir` erfand das
+    # stillfallend einen /tmp/game_sight_fb_*-Ordner und meldete den als OK. Jetzt wird der
+    # angeforderte Ordner selbst geprüft, und der Abbruch (Exit-Code 2) steht in der Zeile.
+    work: Optional[Path] = None
+    work_problem = ""
     try:
         work = safe_work_root(_check_work_root())
-        free_gb = shutil.disk_usage(work).free / (1024 ** 3)
-        if free_gb < 3.0:
-            results.append(("Festplatte (work-dir)", False,
-                            f"{work} ({free_gb:.1f} GB frei) -> unter 3 GB: Godot-Download (~90 MB) + Kopie + C#-Build können scheitern"))
-        else:
-            results.append(("Festplatte (work-dir)", True, f"{work} ({free_gb:.1f} GB frei)"))
-    except Exception as e:
-        results.append(("Festplatte (work-dir)", False, str(e)))
+    except WorkDirUnusable as e:
+        work_problem = f"{e} -> ein Lauf würde mit Exit-Code 2 abbrechen"
+    except Exception as e:  # pragma: no cover - unerwartete Pfadfehler
+        work_problem = str(e)
+    if work is not None:
+        try:
+            free_gb = shutil.disk_usage(work).free / (1024 ** 3)
+            if free_gb < 3.0:
+                results.append(("Festplatte (work-dir)", False,
+                                f"{work} ({free_gb:.1f} GB frei) -> unter 3 GB: Godot-Download (~90 MB) + Kopie + C#-Build können scheitern"))
+            else:
+                results.append(("Festplatte (work-dir)", True, f"{work} ({free_gb:.1f} GB frei)"))
+        except Exception as e:
+            results.append(("Festplatte (work-dir)", False, str(e)))
+    else:
+        results.append(("Festplatte (work-dir)", False,
+                        f"{work_problem}; --work-dir auf ein beschreibbares Verzeichnis zeigen lassen"))
 
     # Läuft gerade ein anderer Lauf in den Ausgabeordner? (v1.4.10 sperrt ihn)
     try:
@@ -5256,14 +5323,16 @@ def run_check() -> int:
     except Exception as e:
         results.append(("Ausgabeordner-Sperre", False, f"nicht prüfbar: {e}"))
 
-    try:
-        work = safe_work_root(_check_work_root())
-        probe = work / f".gs_write_probe_{os.getpid()}"
-        probe.write_bytes(b"x" * 65536)
-        probe.unlink()
-        results.append(("work-dir beschreibbar", True, str(work)))
-    except Exception as e:
-        results.append(("work-dir beschreibbar", False, f"{e} -> --work-dir auf ein beschreibbares Verzeichnis setzen"))
+    if work is None:
+        results.append(("work-dir beschreibbar", False, f"{work_problem}"))
+    else:
+        try:
+            probe = work / f".gs_write_probe_{os.getpid()}"
+            probe.write_bytes(b"x" * 65536)
+            probe.unlink()
+            results.append(("work-dir beschreibbar", True, str(work)))
+        except Exception as e:
+            results.append(("work-dir beschreibbar", False, f"{e} -> --work-dir auf ein beschreibbares Verzeichnis setzen"))
 
     # Web-Export-Templates (nötig für eigene HTML5-Exporte / Suite-Gruppe 10)
     try:
@@ -5294,7 +5363,7 @@ def run_check() -> int:
 
     # Offizielle Godot-Demos im Test-Cache (Suite-Gruppe 12)
     try:
-        demos = safe_work_root(_check_work_root()).parent / "godot_demos"
+        demos = work_base_for_inspection().parent / "godot_demos"
         if not demos.is_dir():
             demos = Path("/var/tmp/godot_demos")
         found = sorted(p.name for p in demos.iterdir() if p.is_dir() and (p / "project.godot").is_file()) if demos.is_dir() else []
@@ -5308,7 +5377,7 @@ def run_check() -> int:
 
     # Bereits geladene Godot-Binaries (Cache) inkl. Prüfsummen-Status
     try:
-        cached = [p for p in (safe_work_root(_check_work_root()) / "godot_cache").glob("*/**/Godot_v*") if p.is_file()]
+        cached = [p for p in (work_base_for_inspection() / "godot_cache").glob("*/**/Godot_v*") if p.is_file()]
         if cached:
             notes = []
             for c in cached[:3]:
@@ -5654,7 +5723,27 @@ def main(argv: Optional[List[str]] = None) -> int:
     if aborted_by:
         log("Abbruch-Signale " + ", ".join(signal.Signals(n).name for n in aborted_by)
             + " werden aufgeräumt behandelt (Kindprozesse beendet, Bericht geschrieben).")
-    work_base = safe_work_root(args.work_dir)
+    try:
+        work_base = safe_work_root(args.work_dir)
+    except WorkDirUnusable as e:
+        # v1.4.31: gleiche Regel wie beim Ausgabeordner — sichtbar abbrechen statt still umleiten.
+        # Früher landeten Godot-Download und Projektkopie in einem erfundenen Temp-Ordner.
+        requested_work = Path(args.work_dir or os.environ.get("GAME_SIGHT_WORK_DIR", "")).expanduser()
+        log(f"FEHLER: Arbeitsordner ist nicht nutzbar: {e}.")
+        log("Es wird KEIN Lauf gestartet — kein Screenshot, kein Download.")
+        try:
+            write_emergency_report(out_dir, e, requested=requested_work,
+                                   requested_key="requested_work_dir", requested_label="Arbeitsordner",
+                                   title="Arbeitsordner unbrauchbar", flag="--work-dir",
+                                   example="/var/tmp/game_sight_work", component="work-dir beschreibbar",
+                                   target_note=f"Der Notfallbericht liegt im nutzbaren Ausgabeordner: `{out_dir}`")
+            log(f"Notfall-Bericht geschrieben: {out_dir / 'BERICHT_FUER_AGENTEN.md'}")
+        except Exception as e2:  # pragma: no cover - letzte Rückfalllinie
+            log(f"Notfall-Bericht konnte nicht geschrieben werden: {e2}")
+        if getattr(args, "json_summary", False):
+            print(_json_text({"version": VERSION, "fatal_error": str(e),
+                              "requested_work_dir": str(requested_work), "out_dir": str(out_dir)}))
+        return 2
     for stale in prune_stale_run_dirs(work_base):
         log(f"Aufgeräumt: Rest-Ordner {stale} aus einem früheren, hart abgebrochenen Lauf "
             f"(leer ab 24 h, mit Inhalt ab 72 h — Kopien alter Läufe werden nicht ewig aufbewahrt).")

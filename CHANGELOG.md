@@ -3,6 +3,44 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.31] — 2026-12-27
+
+### Behoben (Produktcode)
+- **Ein unbrauchbarer `--work-dir` wurde still durch einen erfundenen Temp-Ordner ersetzt.**
+  Derselbe Fehlertyp wie in v1.4.30, eine Ebene höher: `safe_work_root()` legte bei einem
+  unbrauchbaren `--work-dir` (z. B. einer **Datei**) still `/tmp/game_sight_fb_*` an und führte den
+  **kompletten Lauf** dort aus — Godot-Download (~90 MB), Projektkopie und C#-Build landeten also auf
+  einem anderen Laufwerk als gewünscht, ohne eine einzige Warnung. Besonders schädlich für den
+  dokumentierten Zweck von `--work-dir`: dem Ausweichen vom kleinen RAM-`tmpfs` auf ein großes
+  Laufwerk — das Gegenteil passierte.
+- **`--check` bestätigte den falschen Ordner als OK:** die Zeilen `Festplatte (work-dir)` und
+  `work-dir beschreibbar` liefen durch denselben Fallback und meldeten **zwei verschiedene**
+  erfundene `/tmp/game_sight_fb_*`-Pfade als OK; jeder Aufruf hinterließ zwei leere Temp-Ordner.
+- **Fix (Lauf):** `safe_work_root()` wirft für einen **ausdrücklich** gewünschten Ordner
+  (`--work-dir` oder `GAME_SIGHT_WORK_DIR`) jetzt `WorkDirUnusable`, statt still auszuweichen. `main()`
+  bricht mit **Exit-Code 2** ab („Es wird KEIN Lauf gestartet — kein Screenshot, kein Download“) und
+  schreibt den Notfallbericht in den nutzbaren Ausgabeordner. Nur die plattformbewussten
+  Default-Kandidaten dürfen weiterhin automatisch durchfallen.
+- **Fix (`--check`):** beide Zeilen prüfen den angeforderten Ordner selbst und melden
+  `ist eine Datei, kein Ordner -> ein Lauf würde mit Exit-Code 2 abbrechen` bzw. den konkreten
+  Schreibfehler. Reine Anzeige-Zeilen (`Godot-Demos`, `Godot im Cache`) nutzen den Default-Kandidaten,
+  statt zu werfen; erfundene Temp-Ordner entstehen nicht mehr.
+- **Fix (Bericht):** `write_emergency_report()` gilt jetzt für beide Pflicht-Ordner (Titel, Flag,
+  Beispielpfad, zuständige `--check`-Zeile als Parameter) und schreibt bei einem Arbeitsordner-Fehler
+  `requested_work_dir` in `report.json`.
+
+### Tests
+- **7 neue Kern-Tests (`TestWorkDirHonesty`)**: `--check` erkennt Datei und nicht beschreibbares
+  Elternverzeichnis (inkl. „Exit-Code 2“) · kein `game_sight_fb_*`-Pfad mehr in der Ausgabe · Lauf
+  bricht mit rc=2 ab und nennt `requested_work_dir` im JSON · Bericht nennt den angeforderten Pfad
+  und die zuständige `--check`-Zeile · `GAME_SIGHT_WORK_DIR` als Datei bricht ebenfalls ab · ein
+  gültiger Arbeitsordner funktioniert unverändert.
+- **356** Kern-Tests, **843** Prüfungen bei jedem Push
+  (Lint 386 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 356), macOS-Leg **370**.
+
+### Nicht geändert
+- Bedienung unverändert; jeder bisher gültige Aufruf funktioniert gleich. Version `1.4.31`.
+
 ## [1.4.30] — 2026-12-27
 
 ### Behoben (Produktcode)

@@ -3658,6 +3658,110 @@ class TestOutputDirHonesty(TmpMixin, unittest.TestCase):
         self.assertTrue((out / "logs").is_dir())
 
 
+class TestWorkDirHonesty(TmpMixin, unittest.TestCase):
+    """v1.4.31: Ein unbrauchbares `--work-dir` wird nicht still durch einen Temp-Ordner ersetzt.
+
+    Anlass: `safe_work_root()` legte bei einem unbrauchbaren `--work-dir` (z. B. einer **Datei**)
+    still einen frischen Ordner `/tmp/game_sight_fb_*` an und führte den Lauf dort aus — Godot-Download
+    (~90 MB), Projektkopie und C#-Build landeten also auf einem *anderen* Laufwerk als gewünscht, ohne
+    eine einzige Warnung. `--check` meldete denselben Ordner als OK und zeigte dabei zwei verschiedene
+    erfundene Pfade. Der Fehler ist die direkte Fortsetzung von v1.4.30 (dort: `--out`).
+    """
+
+    def _run(self, *argv, cwd=None, env=None):
+        return subprocess.run([sys.executable, str(SCRIPT), *argv],
+                              capture_output=True, text=True, timeout=600, cwd=cwd, env=env)
+
+    def _file_as_work(self) -> Path:
+        f = self.tmp / "kein_arbeitsordner"
+        f.write_text("ich bin eine Datei", encoding="utf-8")
+        return f
+
+    def test_check_reports_work_dir_that_is_a_file(self):
+        f = self._file_as_work()
+        r = self._run("--check", "--json-check", "--work-dir", str(f),
+                      "--out", str(self.tmp / "out"))
+        self.assertEqual(r.returncode, 0, "der Health-Check bleibt bei rc=0 (nur ein Hinweis)")
+        data = json.loads(r.stdout)
+        for name in ("Festplatte (work-dir)", "work-dir beschreibbar"):
+            row = next(c for c in data["components"] if c["name"] == name)
+            self.assertFalse(row["ok"], row)
+            self.assertIn("Datei", row["info"])
+            self.assertIn("Exit-Code 2", row["info"])
+
+    def test_check_does_not_invent_a_work_dir(self):
+        f = self._file_as_work()
+        r = self._run("--check", "--work-dir", str(f), "--out", str(self.tmp / "out"))
+        combined = r.stdout + r.stderr
+        self.assertNotIn("game_sight_fb_", combined,
+                         "kein erfundener Fallback-Ordner darf im Bericht auftauchen")
+        self.assertIn(str(f), combined, "die Zeile muss den angeforderten Ordner nennen")
+
+    def test_bad_work_dir_aborts_with_rc2_and_json(self):
+        f = self._file_as_work()
+        cwd = self.tmp / "arbeitsverzeichnis"
+        cwd.mkdir()
+        r = self._run("--project", str(REPO_ROOT), "--dry-run", "--out", str(self.tmp / "out"),
+                      "--work-dir", str(f), "--json-summary", cwd=str(cwd))
+        self.assertEqual(r.returncode, 2, r.stdout[-300:] + r.stderr[-300:])
+        data = json.loads(r.stdout)
+        self.assertEqual(data["requested_work_dir"], str(f.resolve()))
+        self.assertIn("fatal_error", data)
+        self.assertIn("KEIN Lauf gestartet", r.stderr)
+        self.assertNotIn("game_sight_fb_", r.stderr)
+
+    def test_bad_work_dir_report_names_requested_path(self):
+        f = self._file_as_work()
+        out = self.tmp / "out"
+        r = self._run("--project", str(REPO_ROOT), "--dry-run", "--out", str(out),
+                      "--work-dir", str(f), "--json-summary")
+        data = json.loads(r.stdout)
+        text = (Path(data["out_dir"]) / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertIn("Arbeitsordner unbrauchbar", text)
+        self.assertIn(str(f.resolve()), text)
+        self.assertIn("work-dir beschreibbar", text, "der Bericht nennt die zustaendige --check-Zeile")
+        report = json.loads((Path(data["out_dir"]) / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["requested_work_dir"], str(f.resolve()))
+        self.assertEqual(report["out_dir"], str(out.resolve()))
+
+    def test_unwritable_work_dir_parent_aborts(self):
+        if os.name == "nt":
+            self.skipTest("chmod-Rechte sind auf Windows nicht vergleichbar")
+        ro = self.tmp / "schreibgeschuetzt"
+        ro.mkdir()
+        os.chmod(ro, 0o555)
+        try:
+            r = self._run("--project", str(REPO_ROOT), "--dry-run", "--out", str(self.tmp / "out"),
+                          "--work-dir", str(ro / "unter"), "--json-summary")
+            chk = self._run("--check", "--json-check", "--work-dir", str(ro / "unter"))
+        finally:
+            os.chmod(ro, 0o755)
+        self.assertEqual(r.returncode, 2, r.stdout[-300:] + r.stderr[-300:])
+        self.assertIn("KEIN Lauf gestartet", r.stderr)
+        data = json.loads(chk.stdout)
+        row = next(c for c in data["components"] if c["name"] == "work-dir beschreibbar")
+        self.assertFalse(row["ok"], row)
+        self.assertIn("Exit-Code 2", row["info"])
+
+    def test_env_work_dir_that_is_a_file_aborts(self):
+        f = self._file_as_work()
+        env = dict(os.environ)
+        env["GAME_SIGHT_WORK_DIR"] = str(f)
+        r = self._run("--project", str(REPO_ROOT), "--dry-run", "--out", str(self.tmp / "out"),
+                      "--json-summary", env=env)
+        self.assertEqual(r.returncode, 2, r.stdout[-300:] + r.stderr[-300:])
+        self.assertIn("KEIN Lauf gestartet", r.stderr)
+        self.assertEqual(json.loads(r.stdout)["requested_work_dir"], str(f.resolve()))
+
+    def test_valid_work_dir_still_works(self):
+        w = self.tmp / "echter_arbeitsordner"
+        r = self._run("--project", str(REPO_ROOT), "--dry-run", "--out", str(self.tmp / "out"),
+                      "--work-dir", str(w), "--json-summary")
+        self.assertIn(r.returncode, (0, 1), r.stderr[-300:])
+        self.assertTrue(w.is_dir(), "der angegebene Arbeitsordner wird angelegt")
+        self.assertNotIn("game_sight_fb_", r.stderr)
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 
