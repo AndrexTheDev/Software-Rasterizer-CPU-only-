@@ -60,7 +60,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.32"
+VERSION = "1.4.33"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -1700,16 +1700,51 @@ def unpack_zip_atomic(zf_path: Path, dest_dir: Path) -> None:
             shutil.rmtree(staging, ignore_errors=True)
 
 
+def explicit_godot_problem(explicit: Optional[str]) -> Optional[str]:
+    """Prüft eine ausdrücklich gewählte Godot-Binary (--godot-bin oder GODOT_BIN, v1.4.33).
+
+    Vorher galt `Path(explicit).exists()` schon als Beweis: ein **Ordner** oder eine Datei ohne
+    x-Bit kam bis in den Startversuch durch — der Lauf brach dann mit einem nackten
+    `[Errno 13] Permission denied: '…'` ab, ohne den Schalter zu nennen, während `--dry-run`
+    vorher „kein Problem" gemeldet hatte. Ein **nicht vorhandenes** `GODOT_BIN` wurde dagegen
+    still ignoriert und die Binary aus PATH/Cache/Download genommen.
+    """
+    if not explicit:
+        return None
+    p = Path(explicit).expanduser()
+    if not p.exists():
+        return f"zeigt auf eine nicht vorhandene Datei: {explicit}"
+    if p.is_dir():
+        return f"zeigt auf einen Ordner, nicht auf eine ausführbare Datei: {explicit}"
+    if not os.access(str(p), os.X_OK):
+        return f"ist nicht ausführbar (x-Bit fehlt): {explicit}"
+    return None
+
+
+def explicit_godot_binary(args: argparse.Namespace) -> Tuple[Optional[str], str, Optional[str]]:
+    """Liefert (brauchbarer Pfad oder None, Quelle, Problem) für --godot-bin bzw. GODOT_BIN."""
+    cli = getattr(args, "godot_bin", None)
+    if cli:
+        problem = explicit_godot_problem(cli)
+        return (None if problem else str(cli), "--godot-bin", problem)
+    env = (os.environ.get("GODOT_BIN", "") or "").strip()
+    if env:
+        problem = explicit_godot_problem(env)
+        return (None if problem else env, "GODOT_BIN", problem)
+    return None, "", None
+
+
 def ensure_godot_binary(args: argparse.Namespace, minor: Optional[str], work_base: Path, mono: bool = False) -> Tuple[str, str]:
     tag = resolve_godot_tag(minor, args.godot_version)
-    if getattr(args, "godot_bin", None) and not Path(args.godot_bin).expanduser().exists():
-        # Vorher wurde ein falscher --godot-bin stillschweigend ignoriert und stattdessen
-        # eine (ggf. inkompatible) Binary aus PATH/Cache/Download benutzt -> verwirrende Ergebnisse.
+    explicit_path, explicit_src, explicit_problem = explicit_godot_binary(args)
+    if explicit_problem:
+        # Vorher wurde ein falscher --godot-bin still ignoriert (und ein falsches GODOT_BIN sogar
+        # ohne jede Meldung) — stattdessen lief dann eine andere Binary aus PATH/Cache/Download.
         raise RuntimeError(
-            f"--godot-bin zeigt auf eine nicht vorhandene Datei: {args.godot_bin} "
-            "(Tipp: Pfad prüfen oder --godot-bin weglassen, dann lädt Game Sight die passende Version selbst)."
+            f"{explicit_src} {explicit_problem} "
+            f"(Tipp: Pfad prüfen oder {explicit_src} weglassen, dann lädt Game Sight die passende Version selbst)."
         )
-    explicit = args.godot_bin or os.environ.get("GODOT_BIN")
+    explicit = explicit_path
     if explicit and Path(explicit).expanduser().exists():
         if not mono:
             return str(Path(explicit).expanduser().resolve()), f"explizit angegeben (Projekt-Minor: {minor or 'unbekannt'}, Wunsch-Tag: {tag})"
@@ -5313,6 +5348,16 @@ def run_check() -> int:
                             f"${token_name} ist nicht gesetzt -> private Repos scheitern mit "
                             f"'Repository not found';{fallback}"))
 
+    # Ausdrücklich gewählte Godot-Binary (--godot-bin / GODOT_BIN) — v1.4.33
+    _gpath, _gsrc, _gproblem = explicit_godot_binary(_GS_ARGS) if "_GS_ARGS" in globals() else (None, "", None)
+    if _gsrc:
+        if _gproblem:
+            results.append(("Godot (ausdrücklich)", False,
+                            f"{_gsrc} {_gproblem} -> ein Lauf würde mit Exit-Code 2 abbrechen; "
+                            f"Pfad korrigieren oder {_gsrc} weglassen"))
+        else:
+            results.append(("Godot (ausdrücklich)", True, f"{_gsrc}: {_gpath}"))
+
     # Godot in PATH
     godot_path = ""
     for cand in ("godot", "godot4", "godot4.7"):
@@ -5664,11 +5709,17 @@ def run_dry_run(args: argparse.Namespace, work_base: Path, out_dir: Path) -> int
                     "Kein 'xvfb-run'/Xvfb und kein DISPLAY gefunden — Godot kann ohne virtuellen Bildschirm keine echten Pixel rendern "
                     "(Installation: apt-get install xvfb)."
                 )
-            if getattr(args, "godot_bin", None) and not Path(args.godot_bin).expanduser().exists():
-                problems.append(f"--godot-bin zeigt auf eine nicht vorhandene Datei: {args.godot_bin}")
-            has_godot = bool(getattr(args, "godot_bin", None) and Path(args.godot_bin).expanduser().exists()) \
-                or bool(os.environ.get("GODOT_BIN")) or bool(shutil.which("godot")) or bool(shutil.which("godot4"))
-            if not has_godot:
+            # v1.4.33: --godot-bin **und** GODOT_BIN werden wirklich geprüft. Vorher zählte ein
+            # gesetztes GODOT_BIN schon als "Godot vorhanden" (auch wenn der Pfad ins Leere zeigte),
+            # und ein Ordner als --godot-bin galt als brauchbare Binary.
+            gpath, gsrc, gproblem = explicit_godot_binary(args)
+            if gproblem:
+                problems.append(f"{gsrc} {gproblem} — ein Lauf würde mit Exit-Code 2 abbrechen")
+            has_godot = bool(gpath) or bool(shutil.which("godot")) or bool(shutil.which("godot4"))
+            if not has_godot and gproblem:
+                # Kein Widerspruch: der Lauf bricht ab, also wird hier auch nichts geladen.
+                hints.append(f"Ohne {gsrc} würde Game Sight die passende Version selbst von GitHub laden (Netz nötig).")
+            elif not has_godot:
                 try:
                     cached = [p for p in (work_base / "godot_cache").glob("*/**/Godot_v*") if p.is_file()]
                 except Exception:

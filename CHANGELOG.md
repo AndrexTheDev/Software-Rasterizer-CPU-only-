@@ -3,6 +3,41 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.33] — 2026-12-27
+
+### Behoben (Produktcode)
+- **Ein Ordner als `--godot-bin` galt als brauchbare Binary.** Geprüft wurde nur
+  `Path(explicit).exists()`. Ein **Ordner** oder eine Datei ohne x-Bit kam damit bis in den
+  Startversuch durch; der Lauf brach mit einem nackten `[Errno 13] Permission denied: '/tmp/…'` ab,
+  ohne den Schalter zu nennen. `--dry-run` hatte vorher **kein Problem** gemeldet.
+- **Ein nicht vorhandenes `GODOT_BIN` wurde komplett ignoriert.** Geprüft wurde nur `--godot-bin`;
+  ein `GODOT_BIN=/tippfehler` fiel ohne Meldung durch und Game Sight nahm die Binary aus
+  PATH/Cache/**Download** — inklusive ~90 MB Netzverkehr für eine nie gewünschte Version.
+- **Der Dry-Run behauptete das Gegenteil:** `bool(os.environ.get("GODOT_BIN"))` zählte als
+  „Godot ist vorhanden“, auch wenn der Pfad ins Leere zeigte; der Download-Hinweis entfiel.
+- **Fix:** `explicit_godot_problem()` (vorhanden / kein Ordner / x-Bit) und
+  `explicit_godot_binary()` → (Pfad, Quelle, Problem) für `--godot-bin` **und** `GODOT_BIN`.
+  Der Lauf bricht vor dem Start mit **Exit-Code 2** und klarer Meldung ab, `--dry-run` meldet das
+  Problem samt `Exit-Code 2` und nennt den Ausweg (ohne den Schalter lädt Game Sight die passende
+  Version selbst), `--check` bekommt die Zeile `Godot (ausdrücklich)` — nur wenn eine Quelle
+  gesetzt ist, also nie erfunden.
+
+### Tests
+- **9 neue Kern-Tests (`TestExplicitGodotBinary`)**: Dry-Run meldet fehlendes `GODOT_BIN`, Ordner und
+  fehlendes x-Bit · brauchbare Binary ist kein Problem · Lauf bricht mit klarer Meldung statt
+  `Permission denied` ab · `GODOT_BIN` bricht sichtbar ab · `--check` meldet kaputt/brauchbar und
+  erfindet ohne Quelle keine Zeile.
+- **Zahlen ehrlich nachgezogen:** die Windows-Matrix überspringt **25** POSIX-Tests (gemessen im
+  Windows-Lauf `53044993266`: `Ran 377 tests … OK (skipped=25)`). In README/QA stand seit v1.4.32
+  noch die alte Zahl 16 — die erste Schätzung dieses Releases (23) war ebenfalls falsch und wurde
+  gegen den echten Lauf korrigiert.
+- **377** Kern-Tests, **885** Prüfungen bei jedem Push
+  (Lint 407 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 377), macOS-Leg **391**.
+
+### Nicht geändert
+- Bedienung unverändert; `--godot-bin` (gültig) und der automatische Download-Pfad bleiben gleich.
+  Version `1.4.33`.
+
 ## [1.4.32] — 2026-12-27
 
 ### Behoben (Produktcode)
