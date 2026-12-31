@@ -3,6 +3,25 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.27] — 2026-12-27
+
+### Behoben (Doku + Tests, kein Produktcode)
+- **Drei Zeiger in die Vergangenheit.** Nach dem Zahlen-Fix in v1.4.26 zeigten die *Verweise*
+  weiterhin falsch: der QA-Kopf nannte als „geprüfte Anwendung" **v1.4.4** und einen bereits
+  gemergten Branch-Namen, der CI-Abschnitt verwies auf „Letzter grüner Lauf: run `52175422297`"
+  (ein Lauf von vor zwanzig Versionen), und die Spielarten-Notiz der Ehrlichen Grenzen stand auf
+  „(Version 1.4.1)". Wer oben einsteigt, liest zuerst etwas Falsches — und prüft den Rest danach.
+- **Korrigiert:** QA-Kopf mit **Stand v1.4.27** ohne Branch-Angabe; der CI-Abschnitt nennt jetzt
+  eine **Abfrage** (`gh run list --branch main --limit 3`) statt einer eingefrorenen Run-Nummer
+  (die konkreten Läufe dieses Releases stehen weiterhin in Abschnitt 8); Spielarten-Notiz auf
+  **Stand v1.4.27**.
+- **3 neue Kern-Tests (`TestDocFreshness`)** halten das fest: QA-Kopf nennt die aktuelle Version und
+  keinen Branch-Namen, es gibt keine „Letzter grüner Lauf"-Zeile mehr (sondern die Abfrage), und die
+  Spielarten-Notiz trägt den aktuellen Stand.
+
+### Nicht geändert
+- Produktverhalten unverändert. **333** Kern-Tests, **797** Prüfungen bei jedem Push.
+
 ## [1.4.26] — 2026-12-27
 
 ### Behoben (Doku + Tests, kein Produktcode)
