@@ -3912,6 +3912,127 @@ class TestExplicitFlagsNotIgnored(TmpMixin, unittest.TestCase):
             raise unittest.SkipTest(f"{what} ist POSIX-gebunden")
 
 
+class TestExplicitGodotBinary(TmpMixin, unittest.TestCase):
+    """v1.4.33: Eine ausdrücklich gewählte Godot-Binary wird geprüft, nicht still ersetzt.
+
+    Anlass: `Path(explicit).exists()` galt als Beweis. Ein **Ordner** oder eine Datei ohne x-Bit
+    kamen bis in den Startversuch durch — der Lauf brach dann mit einem nackten
+    `[Errno 13] Permission denied: '…'` ab, ohne den Schalter zu nennen, während `--dry-run`
+    vorher „kein Problem“ gemeldet hatte. Ein **nicht vorhandenes** `GODOT_BIN` wurde dagegen
+    ohne jede Meldung ignoriert und die Binary aus PATH/Cache/Download genommen.
+    """
+
+    def _run(self, *argv, env=None, timeout=600):
+        return subprocess.run([sys.executable, str(SCRIPT), *argv],
+                              capture_output=True, text=True, timeout=timeout, env=env)
+
+    def _clean_env(self) -> dict:
+        env = dict(os.environ)
+        env.pop("GODOT_BIN", None)
+        return env
+
+    def _godot_project(self) -> Path:
+        p = self.tmp / "game"
+        p.mkdir(parents=True, exist_ok=True)
+        (p / "project.godot").write_text("[application]\nconfig/name=\"Probe\"\nrun/main_scene=\"res://main.tscn\"\n",
+                                         encoding="utf-8")
+        (p / "main.tscn").write_text("[gd_scene format=3]\n[node name=\"Root\" type=\"Node2D\"]\n",
+                                     encoding="utf-8")
+        return p
+
+    def _dry_run_json(self, *extra, env=None) -> dict:
+        r = self._run("--project", str(self._godot_project()), "--dry-run", "--json-summary",
+                      "--out", str(self.tmp / "out"), "--work-dir", str(self.tmp / "w"), *extra, env=env)
+        return json.loads(r.stdout), r
+
+    def _row(self, data: dict, name: str):
+        return next((c for c in data["components"] if c["name"] == name), None)
+
+    def test_dry_run_reports_missing_godot_bin_env(self):
+        env = self._clean_env()
+        env["GODOT_BIN"] = str(self.tmp / "gibtsnicht")
+        data, r = self._dry_run_json(env=env)
+        joined = " ".join(data["problems"])
+        self.assertIn("GODOT_BIN", joined)
+        self.assertIn("Exit-Code 2", joined)
+        self.assertEqual(r.returncode, 1)
+        self.assertFalse(any("lokal nicht vorhanden" in h for h in data["hints"]),
+                         "kein Download-Hinweis, wenn der Lauf ohnehin abbricht")
+
+    def test_dry_run_reports_godot_bin_that_is_a_folder(self):
+        folder = self.tmp / "ordner"
+        folder.mkdir()
+        data, _ = self._dry_run_json("--godot-bin", str(folder), env=self._clean_env())
+        joined = " ".join(data["problems"])
+        self.assertIn("--godot-bin", joined)
+        self.assertIn("Ordner", joined)
+
+    def test_dry_run_reports_godot_bin_without_x_bit(self):
+        if os.name == "nt":
+            self.skipTest("x-Bit ist auf Windows nicht vergleichbar")
+        plain = self.tmp / "nicht_ausfuehrbar"
+        plain.write_text("kein Programm", encoding="utf-8")
+        os.chmod(plain, 0o644)
+        data, _ = self._dry_run_json("--godot-bin", str(plain), env=self._clean_env())
+        joined = " ".join(data["problems"])
+        self.assertIn("nicht ausführbar", joined)
+
+    def test_dry_run_accepts_usable_godot_bin(self):
+        if os.name == "nt":
+            self.skipTest("x-Bit und Shell-Skripte sind auf Windows nicht vergleichbar")
+        fake = self.tmp / "godot_fake"
+        fake.write_text("#!/bin/sh\necho 4.7.2.stable.official\n", encoding="utf-8")
+        os.chmod(fake, 0o755)
+        data, _ = self._dry_run_json("--godot-bin", str(fake), env=self._clean_env())
+        self.assertFalse(any("--godot-bin" in p for p in data["problems"]), data["problems"])
+
+    def test_run_aborts_with_clear_message_instead_of_permission_error(self):
+        folder = self.tmp / "ordner"
+        folder.mkdir()
+        r = self._run("--project", str(self._godot_project()), "--out", str(self.tmp / "out"),
+                      "--work-dir", str(self.tmp / "w"), "--godot-bin", str(folder),
+                      "--frames", "1", "--no-scenes", env=self._clean_env())
+        self.assertEqual(r.returncode, 2, (r.stdout + r.stderr)[-400:])
+        combined = r.stdout + r.stderr
+        self.assertIn("--godot-bin", combined)
+        self.assertIn("Ordner", combined)
+        self.assertNotIn("Permission denied", combined, "kein nackter OS-Fehler mehr")
+
+    def test_run_aborts_when_godot_bin_env_is_broken(self):
+        env = self._clean_env()
+        env["GODOT_BIN"] = str(self.tmp / "gibtsnicht")
+        r = self._run("--project", str(self._godot_project()), "--out", str(self.tmp / "out"),
+                      "--work-dir", str(self.tmp / "w"), "--frames", "1", "--no-scenes", env=env)
+        self.assertEqual(r.returncode, 2, (r.stdout + r.stderr)[-400:])
+        self.assertIn("GODOT_BIN", r.stdout + r.stderr)
+
+    def test_check_reports_broken_explicit_godot(self):
+        env = self._clean_env()
+        env["GODOT_BIN"] = str(self.tmp / "gibtsnicht")
+        r = self._run("--check", "--json-check", env=env)
+        self.assertEqual(r.returncode, 0, "der Health-Check bleibt bei rc=0 (Auskunft, kein Gate)")
+        row = self._row(json.loads(r.stdout), "Godot (ausdrücklich)")
+        self.assertIsNotNone(row, "eine ausdrückliche GODOT_BIN muss in --check auftauchen")
+        self.assertFalse(row["ok"], row)
+        self.assertIn("Exit-Code 2", row["info"])
+
+    def test_check_reports_usable_explicit_godot(self):
+        if os.name == "nt":
+            self.skipTest("x-Bit ist auf Windows nicht vergleichbar")
+        fake = self.tmp / "godot_fake"
+        fake.write_text("#!/bin/sh\necho 4.7.2.stable.official\n", encoding="utf-8")
+        os.chmod(fake, 0o755)
+        r = self._run("--check", "--json-check", "--godot-bin", str(fake), env=self._clean_env())
+        row = self._row(json.loads(r.stdout), "Godot (ausdrücklich)")
+        self.assertTrue(row["ok"], row)
+        self.assertIn("--godot-bin", row["info"])
+
+    def test_check_invents_no_row_without_explicit_godot(self):
+        r = self._run("--check", "--json-check", env=self._clean_env())
+        self.assertIsNone(self._row(json.loads(r.stdout), "Godot (ausdrücklich)"),
+                          "ohne --godot-bin/GODOT_BIN gibt es nichts zu prüfen")
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 
