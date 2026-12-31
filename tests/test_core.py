@@ -3762,6 +3762,156 @@ class TestWorkDirHonesty(TmpMixin, unittest.TestCase):
         self.assertNotIn("game_sight_fb_", r.stderr)
 
 
+class TestExplicitFlagsNotIgnored(TmpMixin, unittest.TestCase):
+    """v1.4.32: Ausdrückliche Angaben werden nicht still durch etwas anderes ersetzt.
+
+    Anlass: `--chrome /tippfehler` fiel still durch die Kandidatenliste von
+    `find_chromium_binary()` — Game Sight nahm einen **anderen** Browser (z. B. aus `CHROME_PATH`)
+    und nannte den angegebenen Pfad nie. `--check` ignorierte `--chrome` komplett. Dasselbe Muster
+    bei `--token-env`: ein Tippfehler im Variablennamen fiel still auf `$GH_TOKEN` (oder anonymen
+    Zugriff) zurück, und beim privaten Repo kam nur `Repository not found` — ohne Hinweis darauf,
+    dass das gemeinte Token nie gelesen wurde.
+    """
+
+    def _run(self, *argv, env=None, timeout=600):
+        return subprocess.run([sys.executable, str(SCRIPT), *argv],
+                              capture_output=True, text=True, timeout=timeout, env=env)
+
+    def _web_fixture(self) -> Path:
+        return REPO_ROOT / "tests" / "fixtures" / "web_pixel_pilot"
+
+    def _dry_run_json(self, *extra, env=None) -> subprocess.CompletedProcess:
+        return self._run("--project", str(self._web_fixture()), "--dry-run", "--json-summary",
+                         "--out", str(self.tmp / "out"), "--work-dir", str(self.tmp / "w"),
+                         *extra, env=env)
+
+    def _check_json(self, *extra, env=None) -> dict:
+        r = self._run("--check", "--json-check", *extra, env=env)
+        self.assertEqual(r.returncode, 0, "der Health-Check bleibt bei rc=0 (Auskunft, kein Gate)")
+        return json.loads(r.stdout)
+
+    def _row(self, data: dict, name: str) -> dict:
+        return next(c for c in data["components"] if c["name"] == name)
+
+    # ---- --chrome ----
+    def test_dry_run_reports_missing_chrome_binary(self):
+        bad = self.tmp / "gibtsnicht"
+        r = self._dry_run_json("--chrome", str(bad))
+        data = json.loads(r.stdout)
+        self.assertEqual(r.returncode, 1, "ein Problem in der Startbarkeit bedeutet rc=1")
+        joined = " ".join(data["problems"])
+        self.assertIn("--chrome", joined)
+        self.assertIn(str(bad), joined)
+        self.assertIn("Exit-Code 2", joined)
+
+    def test_dry_run_names_substitute_instead_of_using_it_silently(self):
+        if os.name == "nt":
+            self.skipTest("x-Bit und Shell-Skripte sind auf Windows nicht vergleichbar")
+        fake = self.tmp / "fakechrome"
+        fake.write_text("#!/bin/sh\necho fake\n", encoding="utf-8")
+        os.chmod(fake, 0o755)
+        env = dict(os.environ)
+        env["CHROME_PATH"] = str(fake)
+        data = json.loads(self._dry_run_json("--chrome", str(self.tmp / "gibtsnicht"), env=env).stdout)
+        hints = " ".join(data["hints"])
+        self.assertIn("Ohne --chrome", hints, "der Ersatz muss ausdrücklich benannt werden")
+        self.assertIn(str(fake), hints)
+        self.assertFalse(any("Kein Browser verfügbar" in p for p in data["problems"]),
+                         "ein vorhandener Ersatzbrowser ist kein 'kein Browser'-Fall")
+
+    def test_dry_run_accepts_valid_chrome_binary(self):
+        self._require_posix("ein ausführbares Shell-Skript als --chrome")
+        data = json.loads(self._dry_run_json("--chrome", "/bin/sh").stdout)
+        self.assertFalse(any("--chrome" in p for p in data["problems"]), data["problems"])
+
+    def test_check_reports_missing_chrome_binary(self):
+        bad = self.tmp / "gibtsnicht"
+        row = self._row(self._check_json("--chrome", str(bad)), "Chromium/Chrome")
+        self.assertFalse(row["ok"], row)
+        self.assertIn("--chrome", row["info"])
+        self.assertIn("Exit-Code 2", row["info"])
+
+    def test_check_reports_chrome_without_x_bit(self):
+        if os.name == "nt":
+            self.skipTest("x-Bit ist auf Windows nicht vergleichbar")
+        plain = self.tmp / "nicht_ausfuehrbar"
+        plain.write_text("kein Programm", encoding="utf-8")
+        os.chmod(plain, 0o644)
+        row = self._row(self._check_json("--chrome", str(plain)), "Chromium/Chrome")
+        self.assertFalse(row["ok"], row)
+        self.assertIn("nicht ausführbar", row["info"])
+
+    def test_check_accepts_valid_chrome_binary(self):
+        self._require_posix("ein ausführbares Shell-Skript als --chrome")
+        row = self._row(self._check_json("--chrome", "/bin/sh"), "Chromium/Chrome")
+        self.assertTrue(row["ok"], row)
+        self.assertIn("sh", row["info"])
+
+    def test_run_with_bad_chrome_aborts_before_rendering(self):
+        bad = self.tmp / "gibtsnicht"
+        r = self._run("--project", str(self._web_fixture()), "--out", str(self.tmp / "out"),
+                      "--work-dir", str(self.tmp / "w"), "--chrome", str(bad))
+        self.assertEqual(r.returncode, 2, (r.stdout + r.stderr)[-400:])
+        combined = r.stdout + r.stderr  # ohne --json-* gehen die Menschen-Logs nach stdout (v1.4.28)
+        self.assertIn("--chrome", combined)
+        self.assertIn("nicht still", combined)
+        shots = sorted((self.tmp / "out" / "shots").glob("*.png")) if (self.tmp / "out" / "shots").is_dir() else []
+        self.assertEqual(shots, [], "der Abbruch passiert vor dem ersten Screenshot")
+
+    # ---- --token-env ----
+    def _token_env(self) -> dict:
+        env = dict(os.environ)
+        env.pop("GITHUB_TOKEN", None)
+        env.pop("GH_TOKEN", None)
+        return env
+
+    def test_token_env_typo_warns_and_names_the_fallback(self):
+        env = self._token_env()
+        env["GH_TOKEN"] = "dummy"
+        r = self._run("--repo", "AndrexTheDev/Software-Rasterizer-CPU-only-", "--dry-run",
+                      "--out", str(self.tmp / "out"), "--work-dir", str(self.tmp / "w"),
+                      "--token-env", "TYPO_XYZ", env=env, timeout=900)
+        combined = r.stdout + r.stderr
+        self.assertIn("TYPO_XYZ ist nicht gesetzt", combined)
+        self.assertIn("$GH_TOKEN", combined)
+        self.assertNotIn("dummy", combined, "der Token-Inhalt darf nie in der Ausgabe stehen")
+
+    def test_token_env_missing_without_fallback_warns_anonymous(self):
+        r = self._run("--repo", "AndrexTheDev/Software-Rasterizer-CPU-only-", "--dry-run",
+                      "--out", str(self.tmp / "out"), "--work-dir", str(self.tmp / "w"),
+                      "--token-env", "TYPO_XYZ", env=self._token_env(), timeout=900)
+        combined = r.stdout + r.stderr
+        self.assertIn("TYPO_XYZ ist nicht gesetzt", combined)
+        self.assertIn("anonym", combined)
+
+    def test_default_token_env_does_not_warn(self):
+        env = self._token_env()
+        r = self._run("--repo", "AndrexTheDev/Software-Rasterizer-CPU-only-", "--dry-run",
+                      "--out", str(self.tmp / "out"), "--work-dir", str(self.tmp / "w"),
+                      env=env, timeout=900)
+        self.assertNotIn("--token-env", r.stdout + r.stderr)
+
+    def test_check_reports_missing_token_env(self):
+        row = self._row(self._check_json("--token-env", "TYPO_XYZ", env=self._token_env()),
+                        "GitHub-Token (--token-env)")
+        self.assertFalse(row["ok"], row)
+        self.assertIn("TYPO_XYZ", row["info"])
+        self.assertIn("Repository not found", row["info"])
+
+    def test_check_never_prints_the_token_value(self):
+        env = self._token_env()
+        env["MEIN_TOKEN"] = "ghp_geheim_123"
+        data = self._check_json("--token-env", "MEIN_TOKEN", env=env)
+        row = self._row(data, "GitHub-Token (--token-env)")
+        self.assertTrue(row["ok"], row)
+        self.assertNotIn("ghp_geheim_123", json.dumps(data))
+
+    @staticmethod
+    def _require_posix(what: str) -> None:
+        if os.name == "nt":
+            raise unittest.SkipTest(f"{what} ist POSIX-gebunden")
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 

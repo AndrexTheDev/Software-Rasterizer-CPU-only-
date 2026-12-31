@@ -60,7 +60,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.31"
+VERSION = "1.4.32"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -1273,7 +1273,7 @@ def prepare_source(args: argparse.Namespace, run_dir: Path, out_dir: Path,
         clone_dir = run_dir / "repo_clone"
         clone_dir.mkdir(parents=True, exist_ok=True)
         redact = None
-        token = os.environ.get(args.token_env or "GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+        token, token_source = resolve_github_token(args)
         register_secret(token)  # damit er nirgends in Bericht/Logs auftaucht
         # Auch Zugangsdaten in der URL selbst (https://user:token@github.com/...) neutralisieren
         safe_url = mask_url_credentials(url)   # registriert das Passwort, die echte URL bleibt für git
@@ -1292,7 +1292,7 @@ def prepare_source(args: argparse.Namespace, run_dir: Path, out_dir: Path,
             git_env["GIT_CONFIG_COUNT"] = "1"
             git_env["GIT_CONFIG_KEY_0"] = "http.https://github.com/.extraheader"
             git_env["GIT_CONFIG_VALUE_0"] = f"AUTHORIZATION: bearer {token}"
-        log(f"Klone Repository {url} (ref={args.ref or 'Default'}) ...")
+        log(f"Klone Repository {url} (ref={args.ref or 'Default'}, Token: {token_source}) ...")
         rc, out, err, to = run_proc(cmd, cwd=run_dir, env=git_env, timeout_s=240,
                                     log_file=out_dir / "logs" / "git_clone.log", redact=redact)
         if rc != 0:
@@ -3529,6 +3529,52 @@ def web_browser_status(chrome_bin: str, playwright_found: bool) -> Tuple[str, st
     return "", ""
 
 
+def explicit_chrome_problem(explicit: Optional[str]) -> Optional[str]:
+    """Prüft einen ausdrücklich angegebenen `--chrome`-Pfad (v1.4.32).
+
+    Vorher lief ein unbrauchbarer Pfad durch die Kandidatenliste von `find_chromium_binary()`
+    einfach weiter: Game Sight nahm still einen **anderen** Browser (z. B. aus `CHROME_PATH`),
+    ohne den angegebenen Pfad je zu nennen. Der Nutzer glaubte, seine Binary sei benutzt worden.
+    """
+    if not explicit:
+        return None
+    p = Path(explicit).expanduser()
+    if not p.exists():
+        return f"--chrome zeigt auf eine nicht vorhandene Datei: {explicit}"
+    if p.is_dir():
+        return f"--chrome zeigt auf einen Ordner, nicht auf eine ausführbare Datei: {explicit}"
+    if not os.access(str(p), os.X_OK):
+        return f"--chrome ist nicht ausführbar (x-Bit fehlt): {explicit}"
+    return None
+
+
+def resolve_github_token(args: argparse.Namespace) -> Tuple[str, str]:
+    """Liefert (Token, Quelle) für private Repos und meldet ein leeres `--token-env` (v1.4.32).
+
+    Vorher galt `os.environ.get(args.token_env or "GITHUB_TOKEN") or os.environ.get("GH_TOKEN")`:
+    ein Tippfehler im Namen der Token-Variable fiel still auf `GH_TOKEN` zurück (oder auf anonymen
+    Zugriff). Beim privaten Repo kam dann nur `Repository not found` — ohne jeden Hinweis darauf,
+    dass das gemeinte Token nie gelesen wurde, und im Fallback-Fall mit dem **falschen** Konto.
+    """
+    explicit = (getattr(args, "token_env", None) or "").strip()
+    name = explicit or "GITHUB_TOKEN"
+    value = os.environ.get(name, "").strip()
+    if value:
+        return value, f"${name}"
+    alt = os.environ.get("GH_TOKEN", "").strip()
+    if explicit:
+        if alt:
+            log(f"WARNUNG: --token-env {name} ist nicht gesetzt — es wird stattdessen $GH_TOKEN genutzt. "
+                f"Namensfehler pruefen, sonst greift womoeglich das falsche Konto.")
+            return alt, "$GH_TOKEN (Fallback)"
+        log(f"WARNUNG: --token-env {name} ist nicht gesetzt und $GH_TOKEN fehlt — der Klon laeuft anonym. "
+            f"Private Repos scheitern dann mit 'Repository not found'.")
+        return "", "(kein Token)"
+    if alt:
+        return alt, "$GH_TOKEN"
+    return "", "(kein Token)"
+
+
 def find_chromium_binary(explicit: Optional[str] = None) -> str:
     cands: List[Path] = []
     if explicit:
@@ -3697,6 +3743,13 @@ def inspect_web(
     shots_dir = out_dir / "shots"
     shots_dir.mkdir(parents=True, exist_ok=True)
 
+    # v1.4.32: Ein ausdrücklich angegebenes --chrome wird nicht still durch einen anderen Browser
+    # ersetzt (vorher fiel ein unbrauchbarer Pfad einfach durch die Kandidatenliste).
+    chrome_problem = explicit_chrome_problem(getattr(args, "chrome", "") or None)
+    if chrome_problem:
+        raise RuntimeError(f"{chrome_problem} — Game Sight ersetzt eine ausdrückliche Angabe nicht "
+                           f"still: bitte Pfad korrigieren oder --chrome weglassen.")
+
     notes: List[str] = []
     warnings_report: List[str] = []
     tool_problems: List[str] = []
@@ -3817,13 +3870,12 @@ def inspect_web(
                     }
                     if chrome_bin:
                         launch_kwargs["executable_path"] = chrome_bin
-                    elif args.chrome:
-                        launch_kwargs["executable_path"] = args.chrome
                     try:
                         browser = p.chromium.launch(**launch_kwargs)
                     except Exception as e_launch:
-                        # Zweiter Versuch mit anderem gefundenen Chrome falls vorhanden:
-                        alt = find_chromium_binary(None)
+                        # Zweiter Versuch mit anderem gefundenen Chrome — aber nie, wenn eine
+                        # Binary ausdrücklich per --chrome gewählt wurde (v1.4.32).
+                        alt = find_chromium_binary(None) if not getattr(args, "chrome", "") else ""
                         if alt and launch_kwargs.get("executable_path") != alt:
                             launch_kwargs["executable_path"] = alt
                             browser = p.chromium.launch(**launch_kwargs)
@@ -5093,7 +5145,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     w.add_argument("--chrome", default="", help="Pfad zur Chromium/Chrome-Binary (findet sonst /opt/playwright/browsers/... automatisch).")
 
     gitg = p.add_argument_group("Private Repositories")
-    gitg.add_argument("--token-env", default="GITHUB_TOKEN", help="Name der Umgebungsvariablen mit einem GitHub-Token (wird niemals geloggt, nur im git-HTTP-Header verwendet).")
+    gitg.add_argument("--token-env", default=None, help="Name der Umgebungsvariablen mit einem GitHub-Token (Default: GITHUB_TOKEN, Fallback GH_TOKEN; wird niemals geloggt, nur im git-HTTP-Header verwendet).")
     gitg.add_argument("--no-token", action="store_true", help="Keinen vorhandenen GITHUB_TOKEN verwenden (anonymes git clone).")
 
     misc = p.add_argument_group("Verbesserte Nutzung für KI-Agenten")
@@ -5231,16 +5283,35 @@ def run_check() -> int:
     except Exception:
         results.append(("Playwright", False, "nicht installiert -> Chromium-CLI-Fallback für Web-Screenshots"))
 
-    # Chromium / Chrome
+    # Chromium / Chrome — ein ausdrückliches --chrome wird geprüft, nicht ignoriert (v1.4.32)
+    chrome_arg = getattr(_GS_ARGS, "chrome", "") if "_GS_ARGS" in globals() else ""
+    chrome_problem = explicit_chrome_problem(chrome_arg or None)
     chromium = ""
-    try:
-        chromium = find_chromium_binary(None)
-    except Exception:
-        chromium = ""
-    if chromium:
+    if not chrome_problem:
+        try:
+            chromium = find_chromium_binary(chrome_arg or None)
+        except Exception:
+            chromium = ""
+    if chrome_problem:
+        results.append(("Chromium/Chrome", False,
+                        f"{chrome_problem} -> ein Lauf würde mit Exit-Code 2 abbrechen; "
+                        f"Pfad korrigieren oder --chrome weglassen"))
+    elif chromium:
         results.append(("Chromium/Chrome", True, chromium))
     else:
         results.append(("Chromium/Chrome", False, "nicht gefunden -> Web-Modus ohne Browser nicht möglich"))
+
+    # GitHub-Token: nur wenn --token-env ausdrücklich genannt wurde (v1.4.32)
+    token_name = (getattr(_GS_ARGS, "token_env", None) or "").strip() if "_GS_ARGS" in globals() else ""
+    if token_name:
+        if os.environ.get(token_name, "").strip():
+            results.append(("GitHub-Token (--token-env)", True,
+                            f"${token_name} ist gesetzt (Inhalt wird nie ausgegeben)"))
+        else:
+            fallback = " $GH_TOKEN ist gesetzt (Fallback)" if os.environ.get("GH_TOKEN", "").strip() else " $GH_TOKEN fehlt ebenfalls"
+            results.append(("GitHub-Token (--token-env)", False,
+                            f"${token_name} ist nicht gesetzt -> private Repos scheitern mit "
+                            f"'Repository not found';{fallback}"))
 
     # Godot in PATH
     godot_path = ""
@@ -5608,10 +5679,21 @@ def run_dry_run(args: argparse.Namespace, work_base: Path, out_dir: Path) -> int
                     hints.append("Godot-Binary ist lokal nicht vorhanden — beim echten Lauf lädt Game Sight sie automatisch von GitHub (Netz nötig).")
         else:
             chrome_bin = ""
-            try:
-                chrome_bin = find_chromium_binary(getattr(args, "chrome", "") or None)
-            except Exception:
-                chrome_bin = ""
+            _chrome_problem = explicit_chrome_problem(getattr(args, "chrome", "") or None)
+            if _chrome_problem:
+                # v1.4.32: vorher meldete der Dry-Run still irgendeinen anderen Browser als Hinweis.
+                problems.append(f"{_chrome_problem} — ein Lauf würde mit Exit-Code 2 abbrechen")
+                try:
+                    _sub = find_chromium_binary(None)
+                except Exception:
+                    _sub = ""
+                if _sub:
+                    hints.append(f"Ohne --chrome würde Game Sight {_sub} nutzen.")
+            else:
+                try:
+                    chrome_bin = find_chromium_binary(getattr(args, "chrome", "") or None)
+                except Exception:
+                    chrome_bin = ""
             pw_found = False
             try:
                 import importlib.util as _ilu
@@ -5619,7 +5701,7 @@ def run_dry_run(args: argparse.Namespace, work_base: Path, out_dir: Path) -> int
             except Exception:
                 pw_found = False
             _problem, _hint = web_browser_status(chrome_bin, pw_found)
-            if _problem:
+            if _problem and not _chrome_problem:
                 problems.append(_problem)
             if _hint:
                 hints.append(_hint)
