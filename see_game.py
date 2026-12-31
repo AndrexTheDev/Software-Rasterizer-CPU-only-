@@ -518,11 +518,17 @@ def workspace_search_root() -> Optional[Path]:
     return arena_home if arena_home.exists() else Path.home()
 
 
-def default_out_dir() -> Path:
+def default_out_dir(arena_home: Optional[Path] = None) -> Path:
     """Plattformbewusster Default-Ausgabeordner (persistent, nicht im flüchtigen /tmp).
 
-    Linux/Arena: /home/user/game_sight_out (so dokumentiert), macOS: ~/game_sight_out,
-    Windows: %LOCALAPPDATA%/game_sight_out. Mit GAME_SIGHT_OUT überschreibbar.
+    Linux/Arena: `/home/user/game_sight_out` — **nur wenn `/home/user` existiert** (so wie
+    `default_work_candidates()` es schon immer gemacht hat), sonst `~/game_sight_out`.
+    macOS: `~/game_sight_out`. Windows: `%LOCALAPPDATA%/game_sight_out`.
+    Mit `GAME_SIGHT_OUT` überschreibbar.
+
+    v1.4.30: Der Pfad war auf Linux hart kodiert. Auf einem GitHub-Runner (HOME=/home/runner,
+    `/home/user` existiert nicht und darf nicht angelegt werden) schlug der Lauf deshalb fehl bzw.
+    wich vorher still in `./game_sight_out` aus. Die Arena-Sandbox verhält sich unverändert.
     """
     env = os.environ.get("GAME_SIGHT_OUT", "").strip()
     if env:
@@ -532,7 +538,10 @@ def default_out_dir() -> Path:
         return Path(base) / "game_sight_out"
     if sys.platform == "darwin":
         return Path.home() / "game_sight_out"
-    return Path("/home/user/game_sight_out")
+    arena = Path(arena_home) if arena_home is not None else Path("/home/user")
+    if arena.is_dir():
+        return arena / "game_sight_out"
+    return Path.home() / "game_sight_out"
 
 
 def default_work_candidates() -> List[Path]:
@@ -5011,7 +5020,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     opt = p.add_argument_group("Modus & Ausgabe")
     opt.add_argument("--engine", choices=["auto", "godot", "web"], default="auto", help="Engine erzwingen oder automatisch erkennen.")
     opt.add_argument("--out", default=str(default_out_dir()),
-                     help="Ausgabeordner für Kontaktblätter, Bericht und Galerie (Default: /home/user/game_sight_out auf Linux, ~/game_sight_out auf macOS, %%LOCALAPPDATA%%/game_sight_out auf Windows — persistent, NICHT im flüchtigen /tmp!).")
+                     help="Ausgabeordner für Kontaktblätter, Bericht und Galerie (Default: /home/user/game_sight_out, wenn /home/user existiert — sonst ~/game_sight_out; auf Windows %%LOCALAPPDATA%%/game_sight_out — persistent, NICHT im flüchtigen /tmp!).")
     opt.add_argument("--work-dir", default=None, help="Temporärer Ordner für Arbeitskopien (Default: /var/tmp/game_sight_work auf Festplatte, nicht RAM-tmpfs).")
     opt.add_argument("--keep-work", action="store_true", help="Isolierte Arbeitskopien nach dem Lauf behalten (zum Debuggen).")
     opt.add_argument("--allow-parallel", action="store_true",

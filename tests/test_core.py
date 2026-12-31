@@ -1789,9 +1789,22 @@ class TestPlatformDefaults(TmpMixin, unittest.TestCase):
     """v1.4.5: Default-Ordner sind plattformbewusst (kein hart kodiertes /home/user auf Windows/macOS)."""
 
     def test_out_default_linux(self):
+        """Arena-Sandbox (/home/user existiert) bleibt beim dokumentierten Pfad …"""
+        arena = self.tmp / "arena_home"
+        arena.mkdir()
         with mock.patch.dict(os.environ, {"GAME_SIGHT_OUT": "", "LOCALAPPDATA": ""}), \
                 mock.patch.object(sg, "_IS_WINDOWS", False), mock.patch("sys.platform", "linux"):
-            self.assertEqual(sg.default_out_dir(), Path("/home/user/game_sight_out"))
+            self.assertEqual(sg.default_out_dir(arena_home=arena), arena / "game_sight_out")
+
+    def test_out_default_linux_without_arena_home_uses_home(self):
+        """… aber ohne /home/user (GitHub-Runner, normale Rechner) NICHT in einen unschreibbaren Pfad.
+
+        v1.4.30: Der Pfad war hart kodiert; auf dem Runner scheiterte der Lauf daran (bzw. wich
+        vorher still in ./game_sight_out aus)."""
+        fehlt = self.tmp / "gibt_es_nicht"
+        with mock.patch.dict(os.environ, {"GAME_SIGHT_OUT": "", "LOCALAPPDATA": ""}), \
+                mock.patch.object(sg, "_IS_WINDOWS", False), mock.patch("sys.platform", "linux"):
+            self.assertEqual(sg.default_out_dir(arena_home=fehlt), Path.home() / "game_sight_out")
 
     def test_out_default_macos_is_home(self):
         with mock.patch.dict(os.environ, {"GAME_SIGHT_OUT": ""}), \

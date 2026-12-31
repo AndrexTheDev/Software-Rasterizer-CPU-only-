@@ -21,12 +21,21 @@ bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https:
 - **Fix (`--check`):** Nutzbarkeit wird zuerst geprüft — Datei statt Ordner oder nicht beschreibbares
   Elternverzeichnis ergibt **FEHLT** mit Grund und Hinweis auf Exit-Code 2 (der Health-Check bleibt
   bei rc=0, er ist eine Auskunft).
-- **5 neue Kern-Tests (`TestOutputDirHonesty`)** prüfen beide Seiten: die Vorab-Prüfung erkennt
+- **Wurzel des Problems, vom CI aufgedeckt:** Der Fix machte sofort drei bestehende Tests rot, weil
+  der **Default**-Ausgabeordner auf Linux hart auf `/home/user/game_sight_out` verdrahtet war. Auf
+  einem GitHub-Runner (`HOME=/home/runner`, `/home/user` existiert nicht und ist nicht anlegbar) griff
+  vorher exakt der stille Ausweichpfad — deshalb fiel es nie auf. `default_out_dir()` folgt jetzt der
+  Regel des Arbeitsordners: `/home/user/game_sight_out`, **wenn `/home/user` existiert**, sonst
+  `~/game_sight_out` (Arena unverändert, `--help` und README angepasst).
+- **6 neue Kern-Tests** prüfen beide Seiten: die Vorab-Prüfung erkennt
   Datei und Rechteproblem, der Lauf bricht mit rc=2 ab, **ohne** das cwd zu verschmutzen, der
-  Notfallbericht liegt außerhalb des Wunschpfads, und ein gültiger Ordner funktioniert weiterhin.
+  Notfallbericht liegt außerhalb des Wunschpfads, ein gültiger Ordner funktioniert weiterhin, und
+  der Default-Ordner fällt ohne `/home/user` korrekt auf `$HOME` zurück.
+  (`TestOutputDirHonesty` + `TestPlatformDefaults`.)
 
 ### Nicht geändert
-- Bedienung unverändert. **348** Kern-Tests, **827** Prüfungen bei jedem Push.
+- Bedienung unverändert. **349** Kern-Tests, **829** Prüfungen bei jedem Push
+  (Lint 379 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 349).
 
 ## [1.4.29] — 2026-12-27
 
