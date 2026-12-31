@@ -3473,12 +3473,16 @@ class TestJsonContracts(TmpMixin, unittest.TestCase):
         self.assertIn("[GameSight]", r.stderr, "die Menschen-Logs gehören nach stderr")
 
     def test_documented_pipeline_runs_through(self):
-        """Die in README/QA beworbene Kette muss mit einer echten Shell funktionieren."""
-        if os.name == "nt":
-            self.skipTest("Shell-Pipeline (|) ist POSIX-gebunden")
-        cmd = f'"{sys.executable}" "{SCRIPT}" --check --json-check | "{sys.executable}" -m json.tool >/dev/null'
-        r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=300)
-        self.assertEqual(r.returncode, 0, f"Pipeline scheiterte: {r.stderr[-400:]}")
+        """Die in README/QA beworbene Kette muss in einer echten Shell funktionieren.
+
+        Bewusst plattformneutral (`shell=True` nutzt /bin/sh bzw. cmd.exe): würde der Test auf
+        Windows übersprungen, prüfte der Windows-Job den Vertrag nicht — genau dort war die
+        Ausgabe zuvor aber genauso verunreinigt.
+        """
+        cmd = (f'"{sys.executable}" "{SCRIPT}" --check --json-check | '
+               f'"{sys.executable}" -c "import json,sys; json.load(sys.stdin)"')
+        r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=300)
+        self.assertEqual(r.returncode, 0, f"Pipeline scheiterte: {(r.stdout + r.stderr)[-400:]}")
 
     def test_human_check_output_stays_on_stdout(self):
         """Ohne JSON-Schalter bleibt alles wie für Menschen gewohnt (keine Regression)."""
