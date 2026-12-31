@@ -272,6 +272,17 @@ Hinweis zur Reproduzierbarkeit: Die macOS-Läufe hingen mehrfach >15 Minuten in 
 von GitHub **abgebrochen** (`cancelled`) — das ist Infrastruktur, kein Testfehler; der Windows-Leg läuft in ~30 s.
 Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workflow run ci.yml`), Windows bei jedem Push.
 
+**CI-Nachweis v1.4.29 (Lauf `53031397256`):** alle sechs Jobs grün (macOS wie entworfen übersprungen).
+
+| Job | Ergebnis |
+|---|---|
+| `lint-and-core` (Job `164208438833`) | **343 Kern-Tests OK** in 20,0 s · Coverage **62 %** (Schwelle 55 %) · Suite 1+1b **14/14** · Disk-voll **16/16** |
+| `platform-windows` (Job `164208439368`) | **343/343 OK, 16 übersprungen** in 25,9 s — die Leck-Tests laufen auch dort (Token-Pfade sind plattformneutral) |
+
+Die Leck-Tests prüfen bewusst **stdout und stderr** und benutzen ein `127.0.0.1:1`-Ziel für den
+ZIP-Pfad: der Verbindungsfehler tritt sofort ein, und die Fehlermeldung enthält die URL — genau der
+Pfad, über den das Token vorher entkam.
+
 **CI-Nachweis v1.4.28 (Lauf `53028355213`):** alle sechs Jobs grün (macOS wie entworfen übersprungen).
 
 | Job | Ergebnis |
