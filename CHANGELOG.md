@@ -3,6 +3,32 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.28] — 2026-12-27
+
+### Behoben (Produktcode)
+- **`--json-check` und `--json-summary` lieferten kein parsebares JSON.** Beide Modi schrieben die
+  Menschen-Ausgabe (Health-Check-Tabelle, Dry-Run-Zeilen, Logs, Agenten-Anleitung) auf **stdout**
+  und das JSON hinterher. Die in README und QA-Bericht dokumentierte Agenten-Kette
+  `see_game.py --check --json-check | python3 -m json.tool` brach deshalb mit
+  *„Expecting value: line 1 column 2"* ab, und `json.loads(stdout)` warf eine Exception — für ein
+  Werkzeug, dessen Zweck maschinenlesbare Ausgaben für Agenten sind, ein Kernfehler. Zusätzlich war
+  `_GS_ARGS` nur im `--check`-Zweig gesetzt, sodass eine Umschaltung für Läufe gar nicht greifen
+  konnte.
+- **Fix:** neuer zentraler Ausgabepfad `_human()` — bei `--json-summary`/`--json-check` geht alles
+  Menschliche nach **stderr**, stdout gehört dem JSON. `_GS_ARGS` wird sofort in `main()` gesetzt.
+  Umgestellt: Health-Check-Tabelle samt Hinweisen, Dry-Run-Zeilen, `--list-projects`-Ausgabe,
+  Agenten-Anleitung und `log()`. Ohne JSON-Schalter bleibt alles wie gewohnt auf stdout.
+- **5 neue Kern-Tests (`TestJsonContracts`)**: `json.loads(stdout)` funktioniert bei
+  `--check --json-check` und `--dry-run --json-summary` **ohne Vorverarbeitung**, die Tabelle steht
+  auf stderr, die dokumentierte Shell-Pipeline läuft durch, und die Menschen-Ausgabe ohne
+  JSON-Schalter bleibt auf stdout.
+- **4 bestehende Tests entschärft:** sie holten das JSON mit `stdout[stdout.index("{"):]` aus dem
+  vermischten Strom — genau dieser Hack hat den Fehler jahrelang verdeckt. Sie parsen jetzt strikt.
+
+### Nicht geändert
+- Bedienung unverändert (keine neuen Pflichtparameter). **338** Kern-Tests, **807** Prüfungen bei
+  jedem Push.
+
 ## [1.4.27] — 2026-12-27
 
 ### Behoben (Doku + Tests, kein Produktcode)

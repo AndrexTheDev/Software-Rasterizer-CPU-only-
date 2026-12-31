@@ -60,7 +60,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.4.27"
+VERSION = "1.4.28"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -131,8 +131,28 @@ def mask_url_credentials(url: str) -> str:
     return _URL_CRED_RE.sub(r"\1:***@", url)
 
 
+def _json_stdout() -> bool:
+    """True, wenn stdout für maschinenlesbares JSON reserviert ist (`--json-summary`/`--json-check`).
+
+    v1.4.28: Vorher gingen die Menschen-Logs **immer** auf stdout. Damit war die dokumentierte
+    Kette `see_game.py --check --json-check | python3 -m json.tool` kaputt: stdout enthielt erst
+    die Tabelle und dann das JSON, jeder JSON-Parser scheiterte an Zeile 1. Für ein Werkzeug,
+    dessen Zweck maschinenlesbare Ausgaben für Agenten sind, ist das ein Kernfehler, kein Schönheits-
+    fehler. Jetzt gilt: JSON auf stdout, alles Menschliche auf stderr.
+    """
+    if "_GS_ARGS" not in globals():
+        return False
+    return bool(getattr(_GS_ARGS, "json_summary", False) or getattr(_GS_ARGS, "json_check", False))
+
+
+def _human(*parts: Any, **kwargs: Any) -> None:
+    """Ausgabe für Menschen — bei aktiven JSON-Modi auf stderr, sonst auf stdout."""
+    kwargs.setdefault("flush", True)
+    print(*parts, file=sys.stderr if _json_stdout() else sys.stdout, **kwargs)
+
+
 def log(msg: str) -> None:
-    print(f"[GameSight] {scrub_secrets(str(msg))}", flush=True)
+    _human(f"[GameSight] {scrub_secrets(str(msg))}")
 
 
 # Laufende Kind-Prozessgruppen: PID -> Startzeit-Ticks aus /proc/<pid>/stat (Linux) bzw. None.
@@ -5028,9 +5048,9 @@ def run_check() -> int:
     global _JSON_CHECK_ACTIVE
     _JSON_CHECK_ACTIVE = getattr(_GS_ARGS, "json_check", False) if "_GS_ARGS" in globals() else False
     if _JSON_CHECK_ACTIVE:
-        print(f"[GameSight] Health-Check (v{VERSION}) — Prüfe Umgebung (JSON-Modus) ...")
+        _human(f"[GameSight] Health-Check (v{VERSION}) — Prüfe Umgebung (JSON-Modus) ...")
     else:
-        print(f"[GameSight] Health-Check (v{VERSION}) — Prüfe Umgebung ...\n")
+        _human(f"[GameSight] Health-Check (v{VERSION}) — Prüfe Umgebung ...\n")
     results: List[Tuple[str, bool, str]] = []
 
     # Python version
@@ -5194,20 +5214,20 @@ def run_check() -> int:
     except Exception as e:
         results.append(("Speicher (RSS)", True, f"nicht prüfbar: {e}"))
 
-    print(f"{'Komponente':<28} {'Status':<8} Info")
-    print("-" * 90)
+    _human(f"{'Komponente':<28} {'Status':<8} Info")
+    _human("-" * 90)
     all_ok = True
     for name, ok, info in results:
         status = "OK" if ok else "FEHLT"
         if not ok:
             all_ok = False
-        print(f"{name:<28} {status:<8} {info}")
-    print("-" * 90)
+        _human(f"{name:<28} {status:<8} {info}")
+    _human("-" * 90)
     if all_ok:
-        print("[GameSight] Alle Kern-Komponenten sind bereit. Game Sight kann direkt ausgeführt werden.")
+        _human("[GameSight] Alle Kern-Komponenten sind bereit. Game Sight kann direkt ausgeführt werden.")
     else:
-        print("[GameSight] Einige Komponenten fehlen — Game Sight hat eingebaute Fallbacks, siehe oben.")
-        print("[GameSight] Für C#-Projekte wird dotnet beim ersten Lauf automatisch installiert (~200 MB, einmalig).")
+        _human("[GameSight] Einige Komponenten fehlen — Game Sight hat eingebaute Fallbacks, siehe oben.")
+        _human("[GameSight] Für C#-Projekte wird dotnet beim ersten Lauf automatisch installiert (~200 MB, einmalig).")
 
     if _JSON_CHECK_ACTIVE:
         payload = {
@@ -5268,7 +5288,7 @@ def run_list_projects(args: argparse.Namespace, work_base: Path) -> int:
     Arbeitet bewusst OHNE Projektkopie (nur Lesen) — bei großen Repos kostet das sonst
     unnötig Zeit und Plattenplatz, und es wird hier nichts verändert.
     """
-    print(f"[GameSight] Suche alle Projekte (v{VERSION}) ...\n")
+    _human(f"[GameSight] Suche alle Projekte (v{VERSION}) ...\n")
     run_dir = work_base / f"run_{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
     run_dir.mkdir(parents=True, exist_ok=True)
     out_dir = Path(args.out).expanduser().resolve()
@@ -5289,27 +5309,27 @@ def run_list_projects(args: argparse.Namespace, work_base: Path) -> int:
             except Exception:
                 rel = str(p)
             hint = original_path_hint(rel, src_info) if copied else str(p)
-            print(f"  - {hint}")
+            _human(f"  - {hint}")
             if copied and hint != rel:
-                print(f"      (in der isolierten Arbeitskopie: {p})")
+                _human(f"      (in der isolierten Arbeitskopie: {p})")
 
-        print("Gefundene Godot-Projekte (project.godot):")
+        _human("Gefundene Godot-Projekte (project.godot):")
         if godots:
             for g in godots:
                 show(g.parent)
         else:
-            print("  (keine)")
-        print()
-        print("Gefundene Web-Projekte (index.html / package.json):")
+            _human("  (keine)")
+        _human()
+        _human("Gefundene Web-Projekte (index.html / package.json):")
         if webs:
             for w in webs:
                 show(w)
         else:
-            print("  (keine)")
-        print()
-        print("Nutze --project <oben genannter Originalpfad> um ein spezifisches Projekt zu sichten, oder --engine godot/web.")
+            _human("  (keine)")
+        _human()
+        _human("Nutze --project <oben genannter Originalpfad> um ein spezifisches Projekt zu sichten, oder --engine godot/web.")
         if copied:
-            print("Hinweis: Pfade in der isolierten Arbeitskopie werden nach dem Lauf gelöscht — nutze immer die Originalpfade.")
+            _human("Hinweis: Pfade in der isolierten Arbeitskopie werden nach dem Lauf gelöscht — nutze immer die Originalpfade.")
         return 0
     finally:
         cleanup_run_dir(run_dir, getattr(args, "keep_work", False))
@@ -5317,7 +5337,7 @@ def run_list_projects(args: argparse.Namespace, work_base: Path) -> int:
 
 def run_dry_run(args: argparse.Namespace, work_base: Path, out_dir: Path) -> int:
     """Prepare source, detect engine, verify startability — WITHOUT screenshots."""
-    print(f"[GameSight] Dry-Run (v{VERSION}) — Quelle prüfen ohne Aufnahme ...\n")
+    _human(f"[GameSight] Dry-Run (v{VERSION}) — Quelle prüfen ohne Aufnahme ...\n")
     run_dir = work_base / f"run_{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
     run_dir.mkdir(parents=True, exist_ok=True)
     problems: List[str] = []
@@ -5329,7 +5349,7 @@ def run_dry_run(args: argparse.Namespace, work_base: Path, out_dir: Path) -> int
             log(f"Quelle vorbereitet: {src_info.get('desc', 'unbekannt')} -> {iso}")
     except Exception as e:
         log(f"FEHLER beim Quellen-Vorbereiten: {e}")
-        print(f"[GameSight] DRY-RUN FEHLGESCHLAGEN: {e}")
+        _human(f"[GameSight] DRY-RUN FEHLGESCHLAGEN: {e}")
         cleanup_run_dir(run_dir, getattr(args, "keep_work", False))
         return 2
 
@@ -5363,20 +5383,20 @@ def run_dry_run(args: argparse.Namespace, work_base: Path, out_dir: Path) -> int
                 gs = find_project_godots(iso, max_depth=6, extra_skip=[out_dir])
                 if not gs:
                     problems.append("project.godot nicht gefunden")
-                    print("[GameSight] DRY-RUN: KEIN Godot-Projekt gefunden.")
+                    _human("[GameSight] DRY-RUN: KEIN Godot-Projekt gefunden.")
                 else:
                     godot_iso = gs[0].parent
                     log(f"Godot-Projektordner in Kopie: {godot_iso}")
-                    print("[GameSight] DRY-RUN: Godot-Projekt erkannt.")
+                    _human("[GameSight] DRY-RUN: Godot-Projekt erkannt.")
             else:
-                print("[GameSight] DRY-RUN: Godot-Projekt erkannt.")
+                _human("[GameSight] DRY-RUN: Godot-Projekt erkannt.")
         else:
             idx_p, _ = find_web_entry_in_copy(iso)
             if idx_p:
-                print("[GameSight] DRY-RUN: Web-Projekt erkannt (Einstiegspunkt gefunden).")
+                _human("[GameSight] DRY-RUN: Web-Projekt erkannt (Einstiegspunkt gefunden).")
             else:
                 problems.append("Web-Einstiegspunkt (index.html / package.json) nicht gefunden")
-                print("[GameSight] DRY-RUN: Web-Modus, aber Einstiegspunkt nicht sicher gefunden.")
+                _human("[GameSight] DRY-RUN: Web-Modus, aber Einstiegspunkt nicht sicher gefunden.")
 
         # Render-Voraussetzungen der Umgebung prüfen — sonst ist "Start ist möglich" eine falsche Zusage:
         hints: List[str] = []
@@ -5433,12 +5453,12 @@ def run_dry_run(args: argparse.Namespace, work_base: Path, out_dir: Path) -> int
             }
             print(json.dumps(payload, ensure_ascii=False, indent=2))
         else:
-            print("-" * 78)
+            _human("-" * 78)
             if problems:
-                print("[GameSight] DRY-RUN: Probleme gefunden — siehe oben.")
+                _human("[GameSight] DRY-RUN: Probleme gefunden — siehe oben.")
             else:
-                print("[GameSight] DRY-RUN: Projektstart ist möglich. Starte den vollen Lauf ohne --dry-run.")
-            print("-" * 78)
+                _human("[GameSight] DRY-RUN: Projektstart ist möglich. Starte den vollen Lauf ohne --dry-run.")
+            _human("-" * 78)
         return 0 if not problems else 1
     finally:
         cleanup_run_dir(run_dir, getattr(args, "keep_work", False))
@@ -5446,37 +5466,41 @@ def run_dry_run(args: argparse.Namespace, work_base: Path, out_dir: Path) -> int
 
 def print_agent_guide(out_dir: Path, summary: Dict[str, Any]) -> None:
     """Print structured, numbered instructions for the agent after the run."""
-    print()
-    print("=" * 78)
-    print("ANWEISUNG FÜR DEN KI-AGENTEN (Game Sight — direkt ausführen)")
-    print("=" * 78)
-    print("1. Prüfe vor dem Lauf die Umgebung mit --check (und --json-check für JSON).")
-    print("   Vor dem vollen Lauf kann --dry-run die Projekt-Startbarkeit prüfen (ohne Screenshots).")
-    print(f"2. Lies den Bericht: {(out_dir / 'BERICHT_FUER_AGENTEN.md').resolve()}")
+    _human()
+    _human("=" * 78)
+    _human("ANWEISUNG FÜR DEN KI-AGENTEN (Game Sight — direkt ausführen)")
+    _human("=" * 78)
+    _human("1. Prüfe vor dem Lauf die Umgebung mit --check (und --json-check für JSON).")
+    _human("   Vor dem vollen Lauf kann --dry-run die Projekt-Startbarkeit prüfen (ohne Screenshots).")
+    _human(f"2. Lies den Bericht: {(out_dir / 'BERICHT_FUER_AGENTEN.md').resolve()}")
     sheets = summary.get("contact_sheets", [])
     if sheets:
-        print("3. Lade JEDES Kontaktblatt mit deinem Werkzeug `read_file` in den Kontext:")
+        _human("3. Lade JEDES Kontaktblatt mit deinem Werkzeug `read_file` in den Kontext:")
         for s in sheets:
-            print(f"   - {s}")
-    print("4. `present_file` zeigt Bilder nur dem MENSCHEN — nicht dir!")
-    print("5. Beschreibe dem Menschen ehrlich, was du WIRKLICH auf den Bildern siehst.")
-    print("   Wenn read_file dir keine Pixel liefert, sage das offen — erfinde nichts.")
-    print(f"6. Zeige dem Menschen die Galerie mit: {(out_dir / 'galerie.html').resolve()}")
-    print("7. Wichtig bei verbundenem GitHub-Repo: Erledige das VOR Merge/Close des PRs!")
-    print("=" * 78)
-    print()
+            _human(f"   - {s}")
+    _human("4. `present_file` zeigt Bilder nur dem MENSCHEN — nicht dir!")
+    _human("5. Beschreibe dem Menschen ehrlich, was du WIRKLICH auf den Bildern siehst.")
+    _human("   Wenn read_file dir keine Pixel liefert, sage das offen — erfinde nichts.")
+    _human(f"6. Zeige dem Menschen die Galerie mit: {(out_dir / 'galerie.html').resolve()}")
+    _human("7. Wichtig bei verbundenem GitHub-Repo: Erledige das VOR Merge/Close des PRs!")
+    _human("=" * 78)
+    _human()
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_arg_parser().parse_args(argv)
+
+    # Sofort global setzen: `_json_stdout()` entscheidet damit für JEDEN Pfad (dry-run, Lauf,
+    # --check), ob Menschen-Ausgaben auf stderr gehören. Vorher wurde `_GS_ARGS` nur im
+    # --check-Zweig gesetzt — deshalb blieb stdout bei `--json-summary` weiter verunreinigt (v1.4.28).
+    global _GS_ARGS
+    _GS_ARGS = args
 
     if args.version:
         print(f"Game Sight v{VERSION}")
         return 0
 
     if args.check:
-        global _GS_ARGS
-        _GS_ARGS = args
         return run_check()
 
     _plat_note = platform_support_note()

@@ -1023,13 +1023,7 @@ class TestCheckLockReport(TmpMixin, unittest.TestCase):
         out = self.tmp / "json"
         out.mkdir()
         r = self._check(out, json_mode=True)
-        start = r.stdout.find("{")
-        end = r.stdout.rfind("}")
-        self.assertGreater(start, -1, r.stdout[-800:])
-        if end > start:
-            data = json.loads(r.stdout[start:end + 1])
-        else:  # pragma: no cover - falls die Ausgabe mehrzeilig mit Text davor kommt
-            self.skipTest("JSON-Ausgabe nicht isolierbar")
+        data = json.loads(r.stdout)  # v1.4.28: stdout ist reines JSON
         comps = data.get("components") or []
         names = [c.get("name") for c in comps]
         self.assertIn("Ausgabeordner-Sperre", names)
@@ -2852,8 +2846,7 @@ class TestHealthCheckCoverage(TmpMixin, unittest.TestCase):
         r = subprocess.run([sys.executable, str(SCRIPT), "--check", "--json-check", "--work-dir", str(eigen)],
                            capture_output=True, text=True, timeout=180)
         self.assertEqual(r.returncode, 0)
-        start = r.stdout.index("{")
-        data = json.loads(r.stdout[start:])
+        data = json.loads(r.stdout)  # v1.4.28: stdout ist reines JSON
         names = [c["name"] for c in data["components"]]
         self.assertIn("Plattform", names)
         self.assertIn("Festplatte (work-dir)", names)
@@ -3069,7 +3062,7 @@ class TestLongRunMemory(TmpMixin, unittest.TestCase):
         r = subprocess.run([sys.executable, str(SCRIPT), "--check", "--json-check"],
                            capture_output=True, text=True, timeout=180)
         self.assertEqual(r.returncode, 0, r.stdout[-300:])
-        data = json.loads(r.stdout[r.stdout.index("{"):])
+        data = json.loads(r.stdout)  # v1.4.28: stdout ist reines JSON
         names = [c["name"] for c in data["components"]]
         self.assertIn("Speicher (RSS)", names)
         info = data["components"][names.index("Speicher (RSS)")]["info"]
@@ -3443,6 +3436,68 @@ class TestDocFreshness(unittest.TestCase):
                       f"Die Spielarten-Notiz in den Grenzen muss den aktuellen Stand (v{version}) nennen")
 
 
+class TestJsonContracts(TmpMixin, unittest.TestCase):
+    """v1.4.28: Wenn `--json-*` gesetzt ist, gehört auf stdout **nur** JSON.
+
+    Anlass: `--check --json-check` schrieb erst die Komponenten-Tabelle und dann das JSON auf
+    stdout. Die in README und QA dokumentierte Agenten-Kette
+    `see_game.py --check --json-check | python3 -m json.tool` scheiterte damit an Zeile 1
+    („Expecting value: line 1 column 2"), und ein Agent, der `json.loads(stdout)` aufruft, bekam
+    eine Exception statt einer Umgebungsbeschreibung. Dasselbe galt für `--json-summary`
+    (dry-run): Logzeilen und JSON lagen gemischt auf stdout.
+    """
+
+    def _run(self, *argv):
+        return subprocess.run([sys.executable, str(SCRIPT), *argv],
+                              capture_output=True, text=True, timeout=300)
+
+    def test_json_check_stdout_is_pure_json(self):
+        r = self._run("--check", "--json-check", "--work-dir", str(self.tmp / "w"))
+        self.assertEqual(r.returncode, 0)
+        data = json.loads(r.stdout)  # ohne Vorverarbeitung: das ist der Vertrag
+        self.assertIn("version", data)
+        self.assertIn("all_ok", data)
+        self.assertTrue(all("name" in c and "ok" in c and "info" in c for c in data["components"]))
+        # Die Tabelle muss weiterhin existieren — nur eben auf stderr.
+        self.assertIn("Komponente", r.stderr)
+
+    def test_json_summary_dry_run_stdout_is_pure_json(self):
+        proj = self.tmp / "godot_menu_game"
+        proj.mkdir(parents=True, exist_ok=True)
+        (proj / "project.godot").write_text('[application]\nconfig/name="Game"\n', encoding="utf-8")
+        (proj / "main.tscn").write_text("[gd_scene format=3]\n", encoding="utf-8")
+        r = self._run("--project", str(proj), "--dry-run", "--json-summary",
+                      "--out", str(self.tmp / "out"), "--work-dir", str(self.tmp / "w"))
+        data = json.loads(r.stdout)
+        self.assertEqual(data["mode"], "dry-run")
+        self.assertIn("[GameSight]", r.stderr, "die Menschen-Logs gehören nach stderr")
+
+    def test_documented_pipeline_runs_through(self):
+        """Die in README/QA beworbene Kette muss mit einer echten Shell funktionieren."""
+        if os.name == "nt":
+            self.skipTest("Shell-Pipeline (|) ist POSIX-gebunden")
+        cmd = f'"{sys.executable}" "{SCRIPT}" --check --json-check | "{sys.executable}" -m json.tool >/dev/null'
+        r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=300)
+        self.assertEqual(r.returncode, 0, f"Pipeline scheiterte: {r.stderr[-400:]}")
+
+    def test_human_check_output_stays_on_stdout(self):
+        """Ohne JSON-Schalter bleibt alles wie für Menschen gewohnt (keine Regression)."""
+        r = self._run("--check", "--work-dir", str(self.tmp / "w"))
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("Komponente", r.stdout)
+        self.assertIn("Plattform", r.stdout)
+        with self.assertRaises(json.JSONDecodeError):
+            json.loads(r.stdout)
+
+    def test_list_projects_stays_human_readable(self):
+        r = subprocess.run([sys.executable, str(SCRIPT), "--list-projects", "--project", str(REPO_ROOT),
+                            "--no-home-search", "--out", str(self.tmp / "out"),
+                            "--work-dir", str(self.tmp / "w")],
+                           capture_output=True, text=True, timeout=300)
+        self.assertEqual(r.returncode, 0, r.stderr[-300:])
+        self.assertIn("Gefundene Godot-Projekte", r.stdout)
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 
@@ -3467,7 +3522,9 @@ class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
 
     @staticmethod
     def _json_from(stdout: str) -> dict:
-        return json.loads(stdout[stdout.index("{"):])
+        # v1.4.28: stdout ist bei --json-summary reines JSON (Menschen-Logs gehen nach stderr).
+        # Vorher stand hier ein `stdout.index("{")`-Hack, weil die Logs dazwischenfunken.
+        return json.loads(stdout)
 
     # ---- --dry-run --json-summary ----
     def test_dry_run_json_summary_is_machine_readable(self):
