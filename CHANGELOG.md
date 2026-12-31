@@ -3,6 +3,28 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.26] — 2026-12-27
+
+### Behoben (Doku + Tests, kein Produktcode)
+- **Die eigenen „Ehrlichen Grenzen" waren veraltet und widersprüchlich.** Der Abschnitt nannte für
+  macOS und Windows **135/135** Tests — das war der Stand von v1.4.5; die CI fuhr zur selben Zeit
+  **325**. Zum Vergleich: derselbe Abschnitt führte das Beenden von Prozessgruppen per
+  `taskkill /T` auf Windows als **nicht abgedeckt**, während die CI-Tabelle im selben Dokument den
+  echten `taskkill /T`-Timeout-Pfad als geprüft auswies. Ein Dokument, das sich selbst widerspricht,
+  entwertet jede andere Zahl darin — auch die korrekten.
+- **Korrigiert:** Grenzen-Abschnitt (README und QA-Bericht) nennt jetzt **330/330** für macOS und
+  Windows inklusive 16 POSIX-Skips und den `taskkill /T`-Pfad als abgedeckt; die Schnelltest-Zeile
+  nennt **330** statt 125 Tests; Kurzfazit, CI-Tabelle und Nachprüf-Befehl sind auf dem Stand von
+  **v1.4.26**.
+- **5 neue Kern-Tests (`TestDocClaims`)** verhindern den Rückfall: sie zählen die Kern-Suite selbst
+  (`unittest`-Loader, keine gepflegte Zahl) und prüfen genau die Stellen, die den **aktuellen** Stand
+  beschreiben — Grenzen-Abschnitt, Nachprüf-Befehl, Kurzfazit, CI-Tabelle, Versionsabschnitt. Ein
+  Test prüft zusätzlich den Widerspruch selbst: der „Nicht abgedeckt"-Teil darf `taskkill` nicht
+  nennen. Historische Abschnitte bleiben unangetastet, dort sind die alten Zahlen richtig.
+
+### Nicht geändert
+- Produktverhalten unverändert. **330** Kern-Tests, **791** Prüfungen bei jedem Push.
+
 ## [1.4.25] — 2026-12-27
 
 ### Behoben (CI, kein Produktcode)

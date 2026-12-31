@@ -3305,6 +3305,100 @@ class TestAnnotationCounting(unittest.TestCase):
         self.assertIn("pyyaml", block, "Windows-Job ohne pyyaml -> TestCiWiring wird übersprungen")
 
 
+class TestDocClaims(unittest.TestCase):
+    """v1.4.26: Aktuelle Zahlen in der Doku müssen zur Wirklichkeit passen.
+
+    Anlass: die README behauptete in „Ehrliche Grenzen" noch **135/135** Tests für macOS und Windows
+    (Stand v1.4.5), während die CI längst 325 fuhr — eine Aussage, die die eigene Suite um Faktor 2,4
+    unterschätzt. Dieselbe Passage behauptete außerdem, `taskkill /T` sei auf Windows **nicht**
+    abgedeckt, während die CI-Tabelle drei Abschnitte weiter unten den echten `taskkill /T`-Pfad als
+    geprüft auswies. Solche Widersprüche sind teurer als ein fehlender Satz: sie machen jede andere
+    Zahl im Dokument unglaubwürdig.
+
+    Die Tests zählen die Kern-Suite **selbst** (`unittest`-Loader) und prüfen dann nur die Stellen,
+    die den *aktuellen* Stand beschreiben — historische Abschnitte („Neu in v1.4.5") bleiben
+    unangetastet, weil dort die damaligen Zahlen korrekt sind.
+    """
+
+    def _test_count(self) -> int:
+        loader = unittest.TestLoader()
+        suite = loader.discover(str(REPO_ROOT / "tests"), pattern="test_core.py")
+
+        def walk(item):
+            if isinstance(item, unittest.TestSuite):
+                return sum(walk(t) for t in item)
+            return 1
+
+        return walk(suite)
+
+    @staticmethod
+    def _plain(text: str) -> str:
+        """Markdown-Hervorhebungen entfernen — `**macOS** (330/330)` soll wie `macOS (330/330)` zählen."""
+        return text.replace("**", "").replace("`", "")
+
+    def _section(self, text: str, start: str, end: str | None = None) -> str:
+        self.assertIn(start, text, f"Abschnitt fehlt: {start}")
+        part = text[text.index(start):]
+        if end:
+            self.assertIn(end, part, f"Abschnittsende fehlt: {end}")
+            part = part[:part.index(end)]
+        return part
+
+    def test_readme_limits_section_shows_current_numbers(self):
+        n = self._test_count()
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        limits = self._plain(self._section(readme, "## Ehrliche Grenzen"))
+        self.assertIn(f"macOS ({n}/{n})", limits,
+                      f"README nennt nicht die aktuelle Testzahl {n} für macOS")
+        self.assertIn(f"Windows ({n}/{n}", limits,
+                      f"README nennt nicht die aktuelle Testzahl {n} für Windows")
+        self.assertNotIn("135/135", limits, "Altzahl aus v1.4.5 steht noch in den Ehrlichen Grenzen")
+
+    def test_readme_does_not_contradict_its_own_ci_table(self):
+        """Der Plattform-Punkt darf `taskkill /T` nicht als ungeprüft führen — die CI prüft ihn."""
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        limits = self._section(readme, "## Ehrliche Grenzen", "\n## ")
+        bullet = limits[limits.index("**Plattform:**") - 4:] if "**Plattform:**" in limits else limits
+        bullet = bullet[:bullet.index("\n9.")] if "\n9." in bullet else bullet
+        not_covered = bullet.split("**Nicht** abgedeckt")[-1]
+        self.assertNotIn("taskkill", not_covered,
+                         "Die CI prüft den echten `taskkill /T`-Pfad (Job platform-windows) — "
+                         "die Grenzen dürfen ihn nicht als ungeprüft führen")
+        self.assertIn("`taskkill /T`", bullet,
+                      "Der Plattform-Punkt soll sagen, dass der taskkill-Pfad abgedeckt IST")
+
+    def test_qa_limits_and_selftest_are_current(self):
+        n = self._test_count()
+        qa = (REPO_ROOT / "TESTBERICHT_QA.md").read_text(encoding="utf-8")
+        limits = self._plain(self._section(qa, "## 7. Ehrliche Grenzen", "## 8."))
+        self.assertIn(f"Windows {n}/{n}", limits)
+        self.assertIn(f"macOS {n}/{n}", limits)
+        self.assertNotIn("135/135", limits, "Altzahl aus v1.4.5 steht noch in Abschnitt 7")
+        selftest = self._plain(self._section(qa, "## 9. Selbst nachprüfen"))
+        self.assertIn(f"# {n} Kern-Tests", selftest,
+                      "Der Nachprüf-Befehl muss die aktuelle Testzahl nennen")
+
+    def test_qa_summary_points_to_current_version_and_count(self):
+        n = self._test_count()
+        version = sg.VERSION
+        qa = (REPO_ROOT / "TESTBERICHT_QA.md").read_text(encoding="utf-8")
+        self.assertIn(f"**{n}** (v{version})", qa,
+                      f"Kurzfazit nennt nicht {n} Tests / v{version}")
+        self.assertIn(f"(v{version})", qa, "QA-Bericht nennt die aktuelle Version nicht")
+
+    def test_readme_ci_table_and_version_section_are_current(self):
+        n = self._test_count()
+        version = sg.VERSION
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn(f"{n} `unittest`-Kern-Tests", readme)
+        self.assertIn(f"({n} Kern-Tests ohne Engine", readme)
+        self.assertIn(f"({n} Tests", readme,
+                      "Die Schnelltest-Zeile der README nennt eine veraltete Testzahl")
+        self.assertIn(f"## Neu in v{version}", readme,
+                      "README zeigt dem Leser den aktuellen Stand nicht: "
+                      "Abschnitt 'Neu in v" + version + "' fehlt")
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 
