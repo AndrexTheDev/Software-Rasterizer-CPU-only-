@@ -3,6 +3,40 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.30] — 2026-12-27
+
+### Behoben (Produktcode)
+- **Ein unbrauchbarer `--out` wurde still umgebogen.** War `--out` eine **Datei** oder ein nicht
+  beschreibbarer Ort, legte Game Sight stattdessen `./game_sight_out` im **aktuellen Verzeichnis** an
+  und führte den **kompletten Lauf** dort aus (inklusive Godot-Download). Das Ergebnis stand dann im
+  Zweifel mitten im Git-Repo des Nutzers, während `--out` ins Leere zeigte — und niemand erfuhr,
+  dass umgeleitet wurde.
+- **`--check` hat genau das nicht gemeldet:** die Komponente `Ausgabeordner-Sperre` prüfte nur die
+  Sperrdatei und meldete einen Pfad, der eine Datei ist, als „frei" (OK). Die Vorab-Prüfung kündigte
+  den Abbruch also an, statt ihn zu verhindern.
+- **Fix (Lauf):** `prepare_out_dir()` legt den Ordner an und beweist mit einer Schreibprobe, dass er
+  nutzbar ist. Bei Fehlschlag: klare Meldung („Es wird KEIN Lauf gestartet — kein Screenshot, kein
+  Download"), **Exit-Code 2**, Notfallbericht in einem temporären Ordner **außerhalb** des
+  Wunschpfads, und unter `--json-summary` ein JSON mit `fatal_error`, `requested_out_dir` und `out_dir`.
+- **Fix (`--check`):** Nutzbarkeit wird zuerst geprüft — Datei statt Ordner oder nicht beschreibbares
+  Elternverzeichnis ergibt **FEHLT** mit Grund und Hinweis auf Exit-Code 2 (der Health-Check bleibt
+  bei rc=0, er ist eine Auskunft).
+- **Wurzel des Problems, vom CI aufgedeckt:** Der Fix machte sofort drei bestehende Tests rot, weil
+  der **Default**-Ausgabeordner auf Linux hart auf `/home/user/game_sight_out` verdrahtet war. Auf
+  einem GitHub-Runner (`HOME=/home/runner`, `/home/user` existiert nicht und ist nicht anlegbar) griff
+  vorher exakt der stille Ausweichpfad — deshalb fiel es nie auf. `default_out_dir()` folgt jetzt der
+  Regel des Arbeitsordners: `/home/user/game_sight_out`, **wenn `/home/user` existiert**, sonst
+  `~/game_sight_out` (Arena unverändert, `--help` und README angepasst).
+- **6 neue Kern-Tests** prüfen beide Seiten: die Vorab-Prüfung erkennt
+  Datei und Rechteproblem, der Lauf bricht mit rc=2 ab, **ohne** das cwd zu verschmutzen, der
+  Notfallbericht liegt außerhalb des Wunschpfads, ein gültiger Ordner funktioniert weiterhin, und
+  der Default-Ordner fällt ohne `/home/user` korrekt auf `$HOME` zurück.
+  (`TestOutputDirHonesty` + `TestPlatformDefaults`.)
+
+### Nicht geändert
+- Bedienung unverändert. **349** Kern-Tests, **829** Prüfungen bei jedem Push
+  (Lint 379 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 349).
+
 ## [1.4.29] — 2026-12-27
 
 ### Behoben (Sicherheit, Produktcode)
