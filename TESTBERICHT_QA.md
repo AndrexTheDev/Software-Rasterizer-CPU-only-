@@ -19,10 +19,10 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 |---|---|---|
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
-| Grüne Prüfungen in CI | – | ✅ **781 Prüfungen bei jedem Push + 339 im macOS-Leg (auf Abruf und wöchentlich, bestätigt)** (v1.4.24) — Lint 355 (325 Kern-Tests, Coverage **61 %** mit Schwelle 55 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Godot-Kompatibilität 23 (echter Lauf mit 4.3-stable, **3 parallele Läufe** mit 10 Prüfungen, 12 Tag-Prüfungen), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 325/325 (16 POSIX-Skips)**, **macOS 325/325 (2 Skips) + Suite 14/14** |
+| Grüne Prüfungen in CI | – | ✅ **791 Prüfungen bei jedem Push + 344 im macOS-Leg (auf Abruf und wöchentlich, bestätigt)** (v1.4.26) — Lint 360 (330 Kern-Tests, Coverage **61 %** mit Schwelle 55 %, Suite 14, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Godot-Kompatibilität 23 (echter Lauf mit 4.3-stable, **3 parallele Läufe** mit 10 Prüfungen, 12 Tag-Prüfungen), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 330/330 (16 POSIX-Skips)**, **macOS 330/330 (2 Skips) + Suite 14/14** |
 | Echte Defekte gefunden | – | **17 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
-| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **325** (v1.4.25) |
+| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **330** (v1.4.26) |
 
 ---
 
@@ -208,7 +208,7 @@ Nicht getestet (und daher nicht bewertet):
 3. **`forward_plus`/Vulkan** und **4K** — nur Rechenlogik (Auflösungsformel) geprüft, nicht gerendert.
 4. **Godot-Web-Export (Gruppe 10)** — seit v1.4.3 in der CI mit echten offiziellen Export-Templates live gebaut und im Browser gespielt; lokal hier nicht möglich (1,3-GB-Download gesperrt).
 5. **Offizielle Godot-Demos (Gruppe 12)** — seit v1.4.2 in der CI für drei Demos live gerendert (2D/UI/3D, spärlich geladen); die übrigen Demos des Sammelrepos bleiben ungeprüft.
-6. **Windows/macOS** — seit v1.4.5 läuft die engine-freie Kern-Suite auch dort (Windows 135/135 mit 4 POSIX-Skips, macOS 135/135). **Nicht** abgedeckt bleiben: Godot-/Web-Rendering ohne Xvfb, das Beenden von Prozessgruppen per `taskkill /T` und der C#-Build auf Windows. Alle Rendering-Aussagen gelten weiterhin nur für Linux.
+6. **Windows/macOS** — die engine-freie Kern-Suite läuft auch dort (Windows 330/330 mit 16 POSIX-Skips, macOS 330/330 mit 2 Skips; wöchentlich und auf Abruf). Der echte `taskkill /T`-Timeout-Pfad ist im Windows-Job geprüft (v1.4.6), seit v1.4.25 auch die gemeinsame macOS-Composite-Action. **Nicht** abgedeckt bleiben: Godot-/Web-Rendering ohne Xvfb und der C#-Build auf Windows. Alle Rendering-Aussagen gelten weiterhin nur für Linux.
 7. **Sehr große Spiele/Performance** — gemessene Laufzeiten hier: 6 Godot-Gruppen ~50 s auf dem Runner; keine Aussage über 3D-Kracher aus dem README („0,5 s pro Frame").
 8. **Concurrent-Nutzung** (zwei Instanzen gleichzeitig) und **Speicherverbrauch über lange Läufe**.
    **Volle Festplatte** ist seit v1.4.6 geprüft (`tests/test_disk_full.py`, 11 Prüfungen auf einem 24-MB-tmpfs:
@@ -271,6 +271,14 @@ Summe v1.4.5: **493 Prüfungen** (223 Linux-Jobs + 270 Plattform-Matrix) — plu
 Hinweis zur Reproduzierbarkeit: Die macOS-Läufe hingen mehrfach >15 Minuten in der Runner-Warteschlange und wurden
 von GitHub **abgebrochen** (`cancelled`) — das ist Infrastruktur, kein Testfehler; der Windows-Leg läuft in ~30 s.
 Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workflow run ci.yml`), Windows bei jedem Push.
+
+**CI-Nachweis v1.4.26 (Lauf `53020000481`):** alle sechs Jobs grün (macOS wie entworfen übersprungen).
+
+| Job | Ergebnis |
+|---|---|
+| `lint-and-core` (Job `164170583660`) | **330 Kern-Tests OK** in 19,6 s · Coverage **61 %** (Schwelle 55 %) · Suite 1+1b **14/14** · Disk-voll **16/16** · `[FAIL]-Zeilen: 0` |
+| `platform-windows` (Job `164170583777`) | **330/330 OK, 16 übersprungen** in 16,0 s — die neuen Doku-Tests laufen auch dort (plattformneutral) |
+| Wochenlauf `53021330729` (Job `164175085962`, `macos-15-intel`) | **330/330 OK (2 Skips)** in 65,8 s · Suite **14/14** (1 Skip) · Lauf `success` nach 100 s — die Doku-Tests laufen auch auf macOS |
 
 **Wochenlauf v1.4.25 (erster echter Lauf `52828239219`, ausgelöst per `gh workflow run macos-weekly.yml --ref main`):**
 
@@ -514,7 +522,7 @@ Summe v1.4.6: **422 Prüfungen** in den vier Linux-Jobs + **153** im Windows-Leg
 ## 9. Selbst nachprüfen (3 Befehle)
 
 ```bash
-python3 -m unittest discover -s tests -p "test_core.py" -v   # 135 Kern-Tests, keine Engine nötig
+python3 -m unittest discover -s tests -p "test_core.py" -v   # 330 Kern-Tests, keine Engine nötig
 python3 see_game.py --check                                  # Umgebungs-Health-Check
 gh run list --workflow=ci.yml --limit 3                      # letzte CI-Läufe
 gh api /repos/AndrexTheDev/Software-Rasterizer-CPU-only-/check-runs/<job-id>/annotations --jq '.[].message'
