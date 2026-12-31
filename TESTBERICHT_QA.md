@@ -272,6 +272,13 @@ Hinweis zur Reproduzierbarkeit: Die macOS-Läufe hingen mehrfach >15 Minuten in 
 von GitHub **abgebrochen** (`cancelled`) — das ist Infrastruktur, kein Testfehler; der Windows-Leg läuft in ~30 s.
 Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workflow run ci.yml`), Windows bei jedem Push.
 
+**CI-Nachweis v1.4.27 (Lauf `53023889875`):** alle sechs Jobs grün (macOS wie entworfen übersprungen).
+
+| Job | Ergebnis |
+|---|---|
+| `lint-and-core` (Job `164183657857`) | **333 Kern-Tests OK** in 20,4 s · Coverage **61 %** (Schwelle 55 %) · Suite 1+1b **14/14** · Disk-voll **16/16** |
+| `platform-windows` (Job `164183657161`) | **333/333 OK, 16 übersprungen** in 27,0 s |
+
 **CI-Nachweis v1.4.26 (Lauf `53020000481`):** alle sechs Jobs grün (macOS wie entworfen übersprungen).
 
 | Job | Ergebnis |
