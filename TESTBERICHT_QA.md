@@ -18,7 +18,7 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 |---|---|---|
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
-| Grüne Prüfungen in CI | – | ✅ **885 Prüfungen bei jedem Push + 391 im macOS-Leg (auf Abruf und wöchentlich, bestätigt)** (v1.4.33) — Lint 407 (377 Kern-Tests, Coverage **61 %** mit Schwelle 55 % – nicht mitgezählt, Suite 14/14 gemessen, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Godot-Kompatibilität 23 (echter Lauf mit 4.3-stable, **3 parallele Läufe** mit 10 Prüfungen, 12 Tag-Prüfungen), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 377/377 (23 POSIX-Skips)**, **macOS 377/377 (2 Skips) + Suite 14/14** |
+| Grüne Prüfungen in CI | – | ✅ **885 Prüfungen bei jedem Push + 391 im macOS-Leg (auf Abruf und wöchentlich, bestätigt)** (v1.4.33) — Lint 407 (377 Kern-Tests, Coverage **61 %** mit Schwelle 55 % – nicht mitgezählt, Suite 14/14 gemessen, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Godot-Kompatibilität 23 (echter Lauf mit 4.3-stable, **3 parallele Läufe** mit 10 Prüfungen, 12 Tag-Prüfungen), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 377/377 (25 POSIX-Skips)**, **macOS 377/377 (2 Skips) + Suite 14/14** |
 | Echte Defekte gefunden | – | **17 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
 | Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **377** (v1.4.33) |
@@ -208,7 +208,7 @@ Nicht getestet (und daher nicht bewertet):
 3. **`forward_plus`/Vulkan** und **4K** — nur Rechenlogik (Auflösungsformel) geprüft, nicht gerendert.
 4. **Godot-Web-Export (Gruppe 10)** — seit v1.4.3 in der CI mit echten offiziellen Export-Templates live gebaut und im Browser gespielt; lokal hier nicht möglich (1,3-GB-Download gesperrt).
 5. **Offizielle Godot-Demos (Gruppe 12)** — seit v1.4.2 in der CI für drei Demos live gerendert (2D/UI/3D, spärlich geladen); die übrigen Demos des Sammelrepos bleiben ungeprüft.
-6. **Windows/macOS** — die engine-freie Kern-Suite läuft auch dort (Windows 377/377 mit 23 POSIX-Skips, macOS 377/377 mit 2 Skips; wöchentlich und auf Abruf). Der echte `taskkill /T`-Timeout-Pfad ist im Windows-Job geprüft (v1.4.6), seit v1.4.25 auch die gemeinsame macOS-Composite-Action. **Nicht** abgedeckt bleiben: Godot-/Web-Rendering ohne Xvfb und der C#-Build auf Windows. Alle Rendering-Aussagen gelten weiterhin nur für Linux.
+6. **Windows/macOS** — die engine-freie Kern-Suite läuft auch dort (Windows 377/377 mit 25 POSIX-Skips, macOS 377/377 mit 2 Skips; wöchentlich und auf Abruf). Der echte `taskkill /T`-Timeout-Pfad ist im Windows-Job geprüft (v1.4.6), seit v1.4.25 auch die gemeinsame macOS-Composite-Action. **Nicht** abgedeckt bleiben: Godot-/Web-Rendering ohne Xvfb und der C#-Build auf Windows. Alle Rendering-Aussagen gelten weiterhin nur für Linux.
 7. **Sehr große Spiele/Performance** — gemessene Laufzeiten hier: 6 Godot-Gruppen ~50 s auf dem Runner; keine Aussage über 3D-Kracher aus dem README („0,5 s pro Frame").
 8. **Concurrent-Nutzung** (zwei Instanzen gleichzeitig) und **Speicherverbrauch über lange Läufe**.
    **Volle Festplatte** ist seit v1.4.6 geprüft (`tests/test_disk_full.py`, 11 Prüfungen auf einem 24-MB-tmpfs:

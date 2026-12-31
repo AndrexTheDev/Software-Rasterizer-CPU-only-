@@ -27,8 +27,10 @@ bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https:
   fehlendes x-Bit · brauchbare Binary ist kein Problem · Lauf bricht mit klarer Meldung statt
   `Permission denied` ab · `GODOT_BIN` bricht sichtbar ab · `--check` meldet kaputt/brauchbar und
   erfindet ohne Quelle keine Zeile.
-- **Zahlen ehrlich nachgezogen:** die Windows-Matrix überspringt inzwischen **23** POSIX-Tests
-  (16 alte + 4 aus v1.4.32 + 3 hier) — in README/QA stand seit v1.4.32 noch die alte 16.
+- **Zahlen ehrlich nachgezogen:** die Windows-Matrix überspringt **25** POSIX-Tests (gemessen im
+  Windows-Lauf `53044993266`: `Ran 377 tests … OK (skipped=25)`). In README/QA stand seit v1.4.32
+  noch die alte Zahl 16 — die erste Schätzung dieses Releases (23) war ebenfalls falsch und wurde
+  gegen den echten Lauf korrigiert.
 - **377** Kern-Tests, **885** Prüfungen bei jedem Push
   (Lint 407 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 377), macOS-Leg **391**.
 
