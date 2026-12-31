@@ -272,6 +272,16 @@ Hinweis zur Reproduzierbarkeit: Die macOS-Läufe hingen mehrfach >15 Minuten in 
 von GitHub **abgebrochen** (`cancelled`) — das ist Infrastruktur, kein Testfehler; der Windows-Leg läuft in ~30 s.
 Deshalb läuft der macOS-Leg seit dem Folge-Commit nur noch auf Abruf (`gh workflow run ci.yml`), Windows bei jedem Push.
 
+**CI-Nachweis v1.4.28 (Lauf `53028355213`):** alle sechs Jobs grün (macOS wie entworfen übersprungen).
+
+| Job | Ergebnis |
+|---|---|
+| `lint-and-core` (Job `164198352094`) | **338 Kern-Tests OK** in 15,5 s · Coverage **62 %** (Schwelle 55 %) · Suite 1+1b **14/14** · Disk-voll **16/16** |
+| `platform-windows` (Job `164198352408`) | **338/338 OK, 16 übersprungen** in 23,5 s — inklusive der neuen JSON-Vertragstests (die Pipeline läuft dort über `cmd.exe`, nicht per Skip) |
+
+Der Windows-Job ist hier der eigentliche Beweis: `--json-check` war **auf jeder Plattform** verunreinigt,
+und der Pipeline-Test prüft die dokumentierte Kette jetzt auch dort (`shell=True` statt `bash`).
+
 **CI-Nachweis v1.4.27 (Lauf `53023889875`):** alle sechs Jobs grün (macOS wie entworfen übersprungen).
 
 | Job | Ergebnis |
