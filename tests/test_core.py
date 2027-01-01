@@ -5534,7 +5534,9 @@ class TestAbortReportCannotFail(TmpMixin, unittest.TestCase):
         body = md.read_text(encoding="utf-8", errors="replace")
         self.assertIn("abgebrochen", body)
         self.assertIn("No space left", body)
-        self.assertIn("Screenshot", body, "der Bericht muss sagen, ob Bilder da sind")
+        # Der Wortlaut hängt von der Lage ab: ohne Browser „kein Screenshot“, mit Bildern „N Bild(er)“.
+        self.assertIn("shots/", body, "der Bericht muss die Bildlage nennen")
+        self.assertTrue("Screenshot" in body or "Bild(er)" in body, f"Bildangabe fehlt: {body!r}")
 
     def test_count_output_images_counts_only_images(self):
         self.assertEqual(sg.count_output_images(self.tmp / "gibt_es_nicht"), 0)
