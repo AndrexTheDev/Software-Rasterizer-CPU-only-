@@ -6934,7 +6934,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         elapsed = time.time() - t_start
         _imgs = count_output_images(out_dir)
         _img_note = (f"Es liegen {_imgs} bereits erzeugte Bild(er) in `shots/`."
-                     if _imgs else "Es ist noch kein Screenshot entstanden.")
+                     if _imgs else "Es liegt noch kein Screenshot in `shots/`.")
         err_md = (
             "# Game Sight — Bericht (Abbruch vor/bei der Sichtung)\n\n"
             f"Game Sight ist nach {round(elapsed,1)} s mit einem Fehler abgebrochen. {_img_note}\n"
