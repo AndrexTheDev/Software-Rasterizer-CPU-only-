@@ -3430,7 +3430,9 @@ class TestDocFreshness(unittest.TestCase):
         header = qa[:qa.index("## 1.")]
         plain = self._plain(header)
         self.assertIn(f"v{version}", plain, f"QA-Kopf nennt v{version} nicht")
-        self.assertNotIn("v1.4.4", plain, "QA-Kopf nennt eine alte Version als 'geprüfte Anwendung'")
+        # v1.4.40: „v1.4.4“ steckt als Teilstring in „v1.4.40“ — deshalb mit Grenze prüfen.
+        self.assertNotRegex(plain, r"v1\.4\.4(?!\d)",
+                            "QA-Kopf nennt eine alte Version als 'geprüfte Anwendung'")
         self.assertNotIn("Branch:", plain,
                          "Ein Branch-Name im Kopf ist nach dem Merge falsch — der Stand gehört rein")
 
@@ -4810,6 +4812,131 @@ class TestAuskunftLeavesNothing(TmpMixin, unittest.TestCase):
         self.assertIn(r.returncode, (0, 3), r.stdout[-400:] + r.stderr[-400:])
         self.assertTrue(work.is_dir(), "der echte Lauf braucht den Arbeitsordner")
         self.assertTrue((out / "report.json").is_file(), "der echte Lauf schreibt den Bericht")
+
+
+class TestEmergencyReportLocation(TmpMixin, unittest.TestCase):
+    """v1.4.40: Der Notfallbericht hat einen benannten, robusten Ort — oder gar keinen.
+
+    Anlass: `emergency_out_dir()` war ein einzelnes `mkdtemp(prefix="game_sight_notfall_")`. Schlug
+    das fehl (kein Platz im `/tmp`, read-only gemountetes Temp), starb `main()` mit einem nackten
+    Traceback statt mit einem Bericht. Und wenn es gelang, stand im JSON nur `out_dir: /tmp/…` —
+    ohne Kennzeichnung, dass dieser Ort ein **Ausweichort** und zudem **flüchtig** ist. Ein Agent
+    hätte dem Menschen einen Pfad genannt, der beim nächsten Neustart weg ist.
+    """
+
+    def test_emergency_dir_defaults_to_temp(self):
+        d = sg.emergency_out_dir()
+        self.assertIsNotNone(d)
+        try:
+            self.assertTrue(d.is_dir())
+            self.assertTrue(d.name.startswith("game_sight_notfall_"), d.name)
+            self.assertTrue(sg.emergency_dir_is_temporary(d))
+        finally:
+            sg.shutil.rmtree(str(d), ignore_errors=True)
+
+    def test_emergency_dir_falls_back_next_to_requested_out(self):
+        import tempfile as _tf
+        real = _tf.mkdtemp
+        tempdir = str(_tf.gettempdir())
+
+        def picky(*a, **kw):
+            if str(kw.get("dir") or "") == tempdir:
+                raise OSError("kein Platz im Temp-Verzeichnis")
+            return real(*a, **kw)
+
+        target = self.tmp / "projekt" / "out"
+        (self.tmp / "projekt").mkdir()
+        with mock.patch.object(sg.tempfile, "mkdtemp", picky):
+            d = sg.emergency_out_dir(prefer_near=target)
+        self.assertIsNotNone(d, "ohne Temp muss ein Ort neben --out gefunden werden")
+        try:
+            self.assertTrue(d.is_dir())
+            self.assertTrue(d.name.startswith(".game_sight_notfall_"), d.name)
+            self.assertEqual(d.parent, (self.tmp / "projekt"))
+        finally:
+            sg.shutil.rmtree(str(d), ignore_errors=True)
+
+    def test_temporary_flag_follows_the_temp_dir(self):
+        import tempfile as _tf
+        self.assertTrue(sg.emergency_dir_is_temporary(Path(_tf.gettempdir()) / "x"))
+        self.assertFalse(sg.emergency_dir_is_temporary(Path("/var/tmp/irgendwas")))
+        self.assertFalse(sg.emergency_dir_is_temporary(None))
+
+    def test_emergency_dir_returns_none_when_nothing_works(self):
+        with mock.patch.object(sg.tempfile, "mkdtemp", side_effect=OSError("voll")):
+            self.assertIsNone(sg.emergency_out_dir(prefer_near=self.tmp / "x" / "out"))
+
+    def test_main_survives_without_any_emergency_location(self):
+        import contextlib
+        import io
+        f = self.tmp / "datei.txt"
+        f.write_text("x", encoding="utf-8")
+        argv = ["see_game.py", "--project", str(REPO_ROOT), "--out", str(f), "--json-summary"]
+        buf = io.StringIO()
+        saved_args = getattr(sg, "_GS_ARGS", None)
+        try:
+            with mock.patch.object(sg, "emergency_out_dir", lambda **kw: None), \
+                    mock.patch.object(sys, "argv", argv), \
+                    contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                rc = sg.main()
+        finally:
+            # main() setzt das globale _GS_ARGS (JSON-Modus -> Logs nach stderr); ohne Rücksetzen
+            # beeinflusst das spätere Tests, die log() auf stdout erwarten.
+            sg._GS_ARGS = saved_args
+        out = buf.getvalue()
+        self.assertEqual(rc, 2)
+        self.assertNotIn("Traceback", out, "ohne Notfallort darf es keinen Traceback geben")
+        self.assertIn("kein beschreibbarer Ort", out)
+
+    def test_emergency_report_marks_itself_temporary(self):
+        d = self.tmp / "notfall"
+        d.mkdir()
+        sg.write_emergency_report(d, RuntimeError("Datei statt Ordner"),
+                                 requested_out=Path("/tmp/x"), temporary=True)
+        report = json.loads((d / "report.json").read_text(encoding="utf-8"))
+        self.assertTrue(report["out_dir_is_fallback"])
+        self.assertTrue(report["out_dir_temporary"])
+        md = (d / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertIn("temporär", md)
+
+    def test_emergency_report_in_a_normal_dir_is_not_marked_temporary(self):
+        d = self.tmp / "notfall2"
+        d.mkdir()
+        sg.write_emergency_report(d, RuntimeError("Arbeitsordner kaputt"),
+                                 requested=Path("/tmp/w"), temporary=False)
+        report = json.loads((d / "report.json").read_text(encoding="utf-8"))
+        self.assertFalse(report["out_dir_temporary"])
+        md = (d / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertNotIn("dieser Ordner ist", md)
+
+    def test_json_summary_after_out_failure_names_a_fallback(self):
+        f = self.tmp / "blocker.txt"
+        f.write_text("x", encoding="utf-8")
+        r = subprocess.run([sys.executable, str(SCRIPT), "--project", str(REPO_ROOT),
+                            "--out", str(f), "--json-summary"],
+                           capture_output=True, text=True, timeout=300)
+        self.assertEqual(r.returncode, 2)
+        data = json.loads(r.stdout)          # reines JSON trotz Fehler
+        self.assertTrue(data["out_dir_is_fallback"])
+        self.assertEqual(data["requested_out_dir"], str(f.resolve()))
+        self.assertIsNotNone(data["out_dir"])
+        self.assertTrue(Path(data["report_md"]).is_file(), data["report_md"])
+        self.assertTrue(data["out_dir_temporary"], "ein Temp-Notfallordner muss als flüchtig gelten")
+
+    def test_work_dir_failure_report_lives_in_the_real_out_dir(self):
+        blocker = self.tmp / "blocker2.txt"
+        blocker.write_text("x", encoding="utf-8")
+        out = self.tmp / "out"
+        env = dict(os.environ)
+        env["GAME_SIGHT_WORK_DIR"] = str(blocker)
+        r = subprocess.run([sys.executable, str(SCRIPT), "--project", str(REPO_ROOT),
+                            "--work-dir", str(blocker), "--out", str(out), "--json-summary"],
+                           capture_output=True, text=True, timeout=300, env=env)
+        self.assertEqual(r.returncode, 2, r.stdout[-300:] + r.stderr[-300:])
+        data = json.loads(r.stdout)
+        self.assertFalse(data["out_dir_is_fallback"],
+                         "dieser Bericht liegt im gewünschten --out, nicht in einem Ausweichort")
+        self.assertTrue((out / "BERICHT_FUER_AGENTEN.md").is_file())
 
 
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):

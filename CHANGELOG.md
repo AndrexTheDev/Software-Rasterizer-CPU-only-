@@ -3,6 +3,28 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.40] — 2026-12-27
+
+### Behoben (Produktcode)
+- **Der Notfallort war ein nacktes `mkdtemp()`.** Schlug es fehl (kein Platz im Temp, read-only
+  gemountet), starb `main()` mit einem Traceback statt mit einem Bericht.
+- **Fix:** `emergency_out_dir(prefer_near=…)` sucht in drei Stufen (System-Temp → neben `--out` →
+  cwd), prüft jeden Ort mit einer Probedatei und gibt `None` zurück, wenn keiner beschreibbar ist —
+  dann meldet Game Sight das im Klartext (rc 2, kein Traceback).
+- **Das JSON nannte einen Ausweichort wie einen normalen.** Neu `out_dir_is_fallback`,
+  `out_dir_temporary` und `report_md`; der Notfall-`report.json` markiert sich mit
+  `best_effort_report: true`, das Markdown warnt bei flüchtigen Orten. Beim unbrauchbaren
+  `--work-dir` steht `out_dir_is_fallback: false`, weil der Bericht dort im gewünschten `--out` liegt.
+
+### Nicht geändert
+- Ein Notfallbericht wird weiterhin **nicht** aufgeräumt (er ist das Ergebnis, kein Rest) — er wird
+  nur als flüchtig gekennzeichnet, wenn er im Temp-Verzeichnis liegt. Version `1.4.40`.
+
+### Tests
+- **9 neue Kern-Tests** (`TestEmergencyReportLocation`).
+- **438** Kern-Tests, **1007** Prüfungen bei jedem Push
+  (Lint 468 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 438), macOS-Leg **452**.
+
 ## [1.4.39] — 2026-12-27
 
 ### Behoben (Produktcode)
