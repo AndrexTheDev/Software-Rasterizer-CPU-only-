@@ -3,6 +3,29 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.48] — 2026-12-27
+
+### Behoben (Produktcode)
+- **Alte Bilder galten als Ergebnis des neuen Laufs.** Ein Lauf ohne Bilder lässt die Bilder des
+  vorherigen Laufs absichtlich liegen; der Bericht sagte „0 Screenshots“ und verwies trotzdem auf
+  `shots/` als „alle Einzelbilder“. Reproduziert mit drei alten PNGs: `screenshots_count = 0`,
+  3 Dateien in `shots/`, keine Warnung.
+- **Fix:** Warnung im Bericht („… aus einem **früheren** Lauf … gehören NICHT zu diesem Lauf“),
+  Abschnitt 6 sagt „`shots/` ist NICHT der Stand dieses Laufs“, `report.json` bekommt
+  `stale_shots_from_earlier_runs` (Anzahl + Dateien), die Galerie einen sichtbaren Hinweis.
+- **Fix (rc 4):** Endet der Aufruf an einer Sperre, sagt Game Sight jetzt, dass der im Ausgabeordner
+  liegende Bericht von einem früheren Lauf stammt und **nicht** überschrieben wurde.
+
+### Nicht geändert
+- `remove_stale_outputs` (ein echter Lauf **mit** Bildern räumt weiterhin auf), der rc-4-Pfad selbst,
+  Exit-Code-Vertrag. Version `1.4.48`.
+
+### Tests
+- **7 neue Kern-Tests** (`TestStaleShotsAreNotMistaken`), inkl. echtem Lauf ohne Bilder und dem
+  rc-4-Fall mit unverändertem altem Bericht.
+- **503** Kern-Tests, **1137** Prüfungen bei jedem Push
+  (Lint 533 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 503), macOS-Leg **517**.
+
 ## [1.4.47] — 2026-12-27
 
 ### Behoben (Produktcode)
