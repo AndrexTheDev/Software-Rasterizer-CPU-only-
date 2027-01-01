@@ -61,7 +61,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.42"
+VERSION = "1.4.43"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -441,6 +441,7 @@ def run_proc(
 
 
 RUN_MARKER_NAME = ".in_use.json"
+KEEP_MARKER_NAME = ".keep_work.json"
 
 
 def mark_run_dir(run_dir: Path) -> None:
@@ -469,6 +470,42 @@ def unmark_run_dir(run_dir: Path) -> None:
         (Path(run_dir) / RUN_MARKER_NAME).unlink()
     except OSError:
         pass
+
+
+def mark_kept_run_dir(run_dir: Path) -> None:
+    """Markiert einen Lauf-Ordner als „ausdrücklich behalten“ (`--keep-work`, v1.4.43).
+
+    Anlass: `--keep-work` behielt den Ordner, entfernte aber den `.in_use.json`-Marker. Für den
+    Aufräumer sah der Ordner damit wie ein Rest aus und wurde nach 72 h gelöscht — obwohl der Nutzer
+    ihn ausdrücklich zum Nachsehen behalten wollte.
+    """
+    payload = {
+        "kept": True,
+        "reason": "keep-work",
+        "pid": os.getpid(),
+        "host": _host_now(),
+        "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "version": VERSION,
+    }
+    try:
+        atomic_write_text(Path(run_dir) / KEEP_MARKER_NAME, _json_text(payload))
+    except OSError:
+        pass
+
+
+def run_dir_kept(run_dir: Path) -> Dict[str, Any]:
+    """Wurde dieser Lauf-Ordner ausdrücklich behalten? (v1.4.43)
+
+    `state`: `"kept"` (Marker vorhanden) · `"none"` (kein Marker) · `"unreadable"` (kaputt — im
+    Zweifel wie behalten, damit nichts verloren geht).
+    """
+    marker = Path(run_dir) / KEEP_MARKER_NAME
+    if not marker.is_file():
+        return {"state": "none", "info": {}}
+    info = read_run_lock(marker) or {}
+    if not info:
+        return {"state": "unreadable", "info": {}}
+    return {"state": "kept", "info": info}
 
 
 def run_dir_in_use(run_dir: Path) -> Dict[str, Any]:
@@ -547,6 +584,7 @@ def prune_stale_run_dirs(work_base: Path, min_age_hours: float = 24.0,
     das Alter zählt jetzt ab der jüngsten mtime **im Baum** (ein laufender Lauf schreibt tief innen).
     """
     removed: List[str] = []
+    kept: List[str] = []
     now = time.time()
     try:
         children = sorted(work_base.iterdir())
@@ -555,6 +593,11 @@ def prune_stale_run_dirs(work_base: Path, min_age_hours: float = 24.0,
     for child in children:
         try:
             if not child.is_dir() or not child.name.startswith("run_"):
+                continue
+            keep_state = run_dir_kept(child)
+            if keep_state.get("state") in ("kept", "unreadable"):
+                # v1.4.43: ausdrücklich behalten (--keep-work) — auch ein alter Ordner bleibt liegen.
+                kept.append(child.name)
                 continue
             usage = run_dir_in_use(child)
             state = usage.get("state")
@@ -578,6 +621,10 @@ def prune_stale_run_dirs(work_base: Path, min_age_hours: float = 24.0,
                     removed.append(child.name)
         except OSError:
             continue
+    if kept:
+        log(f"{len(kept)} Lauf-Ordner wurden mit --keep-work behalten und bleiben liegen "
+            f"({', '.join(kept[:3])}{' …' if len(kept) > 3 else ''}). Aufräumen, wenn nicht mehr "
+            f"gebraucht: rm -rf {work_base}/run_*")
     return removed
 
 
@@ -6786,6 +6833,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             log(f"Räume {len(_ACTIVE_PGIDS)} noch laufende Kindprozessgruppe(n) auf.")
             kill_active_children()
         unmark_run_dir(run_dir)
+        if args.keep_work and run_dir.exists():
+            mark_kept_run_dir(run_dir)
         cleanup_run_dir(run_dir, args.keep_work)
         cleanup_temp_work_root(work_base, work_info, getattr(args, "keep_work", False))
 

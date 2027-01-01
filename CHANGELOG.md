@@ -3,6 +3,25 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.43] — 2026-12-27
+
+### Behoben (Produktcode)
+- **Der Aufräumer löschte `--keep-work`-Ordner.** `--keep-work` entfernte den `.in_use.json`-Marker
+  (v1.4.42), sodass `prune_stale_run_dirs()` den Ordner nach 72 h als Rest ansah und löschte —
+  obwohl der Nutzer ihn ausdrücklich behalten wollte.
+- **Fix:** `--keep-work` schreibt `.keep_work.json`; `run_dir_kept()` liefert `kept`/`none`/
+  `unreadable` (im Zweifel behalten). Der Aufräumer lässt solche Ordner liegen — unabhängig von Alter
+  und Rechner — und nennt sie beim Start samt Aufräum-Hinweis (`rm -rf <work>/run_*`).
+
+### Nicht geändert
+- Schwellen (24 h/72 h), `--keep-work` selbst, das Löschen von Rest-Ordnern ohne Marker.
+  Behaltene Ordner werden nie automatisch entfernt — das ist die Zusage des Schalters. Version `1.4.43`.
+
+### Tests
+- **8 neue Kern-Tests** (`TestKeepWorkIsRespected`).
+- **467** Kern-Tests, **1065** Prüfungen bei jedem Push
+  (Lint 497 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 467), macOS-Leg **481**.
+
 ## [1.4.42] — 2026-12-27
 
 ### Behoben (Produktcode)
