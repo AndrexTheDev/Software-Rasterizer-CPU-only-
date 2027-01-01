@@ -61,7 +61,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.39"
+VERSION = "1.4.40"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -5606,13 +5606,51 @@ def prepare_out_dir(out_dir: Path, create: bool = True) -> None:
     probe.unlink()
 
 
-def emergency_out_dir() -> Path:
+def emergency_out_dir(prefer_near: Optional[Path] = None) -> Optional[Path]:
     """Sicherer Ort für den Notfallbericht, wenn `--out` unbrauchbar ist (nicht das cwd!).
 
-    Bewusst ein temporärer Ordner: ein Notfallbericht im aktuellen Verzeichnis landet im Zweifel im
-    Git-Repo des Nutzers. Der Pfad wird im Klartext gemeldet.
+    v1.4.40: Die Wahl ist jetzt **robust und benannt**. Vorher war es ein einzelnes
+    `mkdtemp(prefix="game_sight_notfall_")` — schlug das fehl (kein Platz im `/tmp`, read-only
+    gemountetes Temp, volle Platte), starb `main()` mit einem nackten Traceback statt mit einem
+    Bericht. Reihenfolge: System-Temp → neben dem gewünschten `--out` → aktuelles Verzeichnis.
+    Keiner dieser Orte beschreibbar -> `None` (der Aufrufer sagt das im Klartext).
     """
-    return Path(tempfile.mkdtemp(prefix="game_sight_notfall_"))
+    candidates: List[Tuple[Path, str]] = []
+    try:
+        candidates.append((Path(tempfile.gettempdir()), "game_sight_notfall_"))
+    except Exception:  # pragma: no cover - defensiv
+        pass
+    if prefer_near is not None:
+        near = nearest_existing_dir(Path(str(prefer_near)))
+        if near is not None:
+            candidates.append((near, ".game_sight_notfall_"))
+    try:
+        candidates.append((Path.cwd(), ".game_sight_notfall_"))
+    except Exception:  # pragma: no cover - defensiv
+        pass
+    for parent, prefix in candidates:
+        try:
+            parent.mkdir(parents=True, exist_ok=True)
+            d = Path(tempfile.mkdtemp(prefix=prefix, dir=str(parent)))
+            probe = d / f".probe_{os.getpid()}"
+            probe.write_bytes(b"x")
+            probe.unlink()
+            return d
+        except Exception:
+            continue
+    return None
+
+
+def emergency_dir_is_temporary(path: Optional[Path]) -> bool:
+    """Liegt der Notfallordner im flüchtigen Temp-Verzeichnis (verschwindet ggf. beim Neustart)?"""
+    if path is None:
+        return False
+    try:
+        p = Path(str(path)).resolve()
+        t = Path(tempfile.gettempdir()).resolve()
+        return p == t or t in p.parents
+    except Exception:  # pragma: no cover - defensiv
+        return False
 
 
 def write_emergency_report(target: Path, error: BaseException, requested_out: Optional[Path] = None,
@@ -5624,7 +5662,8 @@ def write_emergency_report(target: Path, error: BaseException, requested_out: Op
                            example: str = "/home/user/game_sight_out",
                            hints: Sequence[str] = (),
                            component: str = "Ausgabeordner-Sperre",
-                           target_note: Optional[str] = None) -> None:
+                           target_note: Optional[str] = None,
+                           temporary: bool = False) -> None:
     """Schreibt Bericht + report.json, wenn gar kein Lauf möglich war.
 
     v1.4.31: derselbe Mechanismus für beide Pflicht-Ordner — vorher galt er nur für `--out`,
@@ -5646,12 +5685,18 @@ def write_emergency_report(target: Path, error: BaseException, requested_out: Op
         + "".join(f"- {h}\n" for h in hints)
         + f"- Mit `--check` vorab prüfen: die Komponente `{component}` meldet genau das.\n\n"
         + (target_note or f"Dieser Notfallbericht liegt außerhalb des gewünschten Ordners: `{target}`") + "\n"
+        + ("**Hinweis:** dieser Ordner ist **temporär** (System-Temp). Er kann beim nächsten Neustart "
+           "oder durch Aufräumdienste verschwinden — bitte den Bericht jetzt lesen oder kopieren.\n"
+           if temporary else "")
     )
     atomic_write_text(target / "BERICHT_FUER_AGENTEN.md", md)
     info: Dict[str, Any] = {
         "version": VERSION,
         "fatal_error": str(error),
         "out_dir": str(target),
+        "out_dir_is_fallback": True,
+        "out_dir_temporary": bool(temporary),
+        "best_effort_report": True,
     }
     if requested_path is not None:
         info[requested_key] = str(requested_path)
@@ -6295,17 +6340,33 @@ def main(argv: Optional[List[str]] = None) -> int:
     except Exception as e:
         # v1.4.30: klarer Abbruch statt stiller Umleitung. Früher lief der komplette Lauf
         # (inklusive Godot-Download) in ./game_sight_out — mitten im Repo des Nutzers.
-        target = emergency_out_dir()
+        # v1.4.40: der Notfallort wird gesucht (Temp -> neben --out -> cwd) und im JSON als
+        # Ausweichort gekennzeichnet; scheitert alles, gibt es eine klare Meldung statt Traceback.
+        target = emergency_out_dir(prefer_near=out_dir)
         log(f"FEHLER: Ausgabeordner {out_dir} ist nicht nutzbar ({e}).")
         log("Es wird KEIN Lauf gestartet — kein Screenshot, kein Download.")
-        try:
-            write_emergency_report(target, e, requested_out=out_dir)
-            log(f"Notfall-Bericht geschrieben: {target / 'BERICHT_FUER_AGENTEN.md'}")
-        except Exception as e2:  # pragma: no cover - letzte Rückfalllinie
-            log(f"Notfall-Bericht konnte nicht geschrieben werden: {e2}")
+        _tmp_report = False
+        if target is None:
+            log("WARNUNG: Es wurde kein beschreibbarer Ort für einen Notfallbericht gefunden "
+                "(Temp-Verzeichnis, Umgebung von --out und Arbeitsverzeichnis sind unbrauchbar) — "
+                "es gibt daher KEINEN Bericht. Bitte Platz schaffen und erneut starten.")
+        else:
+            _tmp_report = emergency_dir_is_temporary(target)
+            try:
+                write_emergency_report(target, e, requested_out=out_dir, temporary=_tmp_report)
+                log(f"Notfall-Bericht geschrieben: {target / 'BERICHT_FUER_AGENTEN.md'}")
+                if _tmp_report:
+                    log("Achtung: dieser Ordner ist temporär (System-Temp) — er kann beim nächsten "
+                        "Neustart verschwinden. Bericht bitte jetzt lesen oder kopieren.")
+            except Exception as e2:  # pragma: no cover - letzte Rückfalllinie
+                log(f"Notfall-Bericht konnte nicht geschrieben werden: {e2}")
         if getattr(args, "json_summary", False):
             print(_json_text({"version": VERSION, "fatal_error": str(e),
-                              "requested_out_dir": str(out_dir), "out_dir": str(target)}))
+                              "requested_out_dir": str(out_dir),
+                              "out_dir": str(target) if target is not None else None,
+                              "out_dir_is_fallback": True,
+                              "out_dir_temporary": _tmp_report,
+                              "report_md": str(target / "BERICHT_FUER_AGENTEN.md") if target else None}))
         return 2
     aborted_by = install_abort_handlers()
     if aborted_by:
@@ -6330,13 +6391,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                                    requested_key="requested_work_dir", requested_label="Arbeitsordner",
                                    title="Arbeitsordner unbrauchbar", flag="--work-dir",
                                    example="/var/tmp/game_sight_work", component="work-dir beschreibbar",
+                                   temporary=False,
                                    target_note=f"Der Notfallbericht liegt im nutzbaren Ausgabeordner: `{out_dir}`")
             log(f"Notfall-Bericht geschrieben: {out_dir / 'BERICHT_FUER_AGENTEN.md'}")
         except Exception as e2:  # pragma: no cover - letzte Rückfalllinie
             log(f"Notfall-Bericht konnte nicht geschrieben werden: {e2}")
         if getattr(args, "json_summary", False):
             print(_json_text({"version": VERSION, "fatal_error": str(e),
-                              "requested_work_dir": str(requested_work), "out_dir": str(out_dir)}))
+                              "requested_work_dir": str(requested_work),
+                              "out_dir": str(out_dir), "out_dir_is_fallback": False,
+                              "out_dir_temporary": False}))
         return 2
     for stale in prune_stale_run_dirs(work_base):
         log(f"Aufgeräumt: Rest-Ordner {stale} aus einem früheren, hart abgebrochenen Lauf "
