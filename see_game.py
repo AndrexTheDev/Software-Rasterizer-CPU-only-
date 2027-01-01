@@ -48,6 +48,7 @@ import math
 import os
 import platform
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -61,7 +62,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.43"
+VERSION = "1.4.44"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -568,6 +569,18 @@ def _tree_latest_mtime(root: Path, max_entries: int = 5000) -> float:
     return newest or time.time()
 
 
+def _shell_hint_path(path: Path) -> str:
+    """Pfad so zitieren, dass ein Kopieren des Hinweises im Terminal genau diesen Pfad trifft (v1.4.44).
+
+    Ohne Zitat zerlegte ein Leerzeichen im Arbeitsordner („/media/Meine Platte/…“) den Befehl in zwei
+    Ziele; unter POSIX übernimmt das `shlex.quote`, unter Windows reichen doppelte Anführungszeichen.
+    """
+    text = str(path)
+    if os.name == "nt":
+        return f'"{text}"' if any(ch in text for ch in ' \t&()^') else text
+    return shlex.quote(text)
+
+
 def prune_stale_run_dirs(work_base: Path, min_age_hours: float = 24.0,
                          min_age_hours_full: float = 72.0) -> List[str]:
     """Räumt Rest-Ordner abgebrochener Läufe auf — aber keinen, in dem noch gearbeitet wird.
@@ -585,6 +598,7 @@ def prune_stale_run_dirs(work_base: Path, min_age_hours: float = 24.0,
     """
     removed: List[str] = []
     kept: List[str] = []
+    kept_broken: List[str] = []
     now = time.time()
     try:
         children = sorted(work_base.iterdir())
@@ -595,9 +609,14 @@ def prune_stale_run_dirs(work_base: Path, min_age_hours: float = 24.0,
             if not child.is_dir() or not child.name.startswith("run_"):
                 continue
             keep_state = run_dir_kept(child)
-            if keep_state.get("state") in ("kept", "unreadable"):
+            if keep_state.get("state") == "kept":
                 # v1.4.43: ausdrücklich behalten (--keep-work) — auch ein alter Ordner bleibt liegen.
                 kept.append(child.name)
+                continue
+            if keep_state.get("state") == "unreadable":
+                # v1.4.44: liegen bleibt er trotzdem (im Zweifel nichts löschen) — aber die Meldung
+                # darf nicht behaupten, hier hätte jemand `--keep-work` gesagt.
+                kept_broken.append(child.name)
                 continue
             usage = run_dir_in_use(child)
             state = usage.get("state")
@@ -609,6 +628,13 @@ def prune_stale_run_dirs(work_base: Path, min_age_hours: float = 24.0,
             if state == "foreign":
                 log(f"Lauf-Ordner {child.name} stammt von einem anderen Rechner "
                     f"(Host {info.get('host')}) — wird nicht angefasst.")
+                continue
+            if state == "unreadable":
+                # v1.4.44: Ein kaputter .in_use.json ist kein Beweis, dass dort niemand arbeitet
+                # (0-Byte-Platzhalter auf einem Netzlaufwerk, fremde Schreibweise, von Hand editiert).
+                # Vorher fiel dieser Fall durch und der Ordner wurde nach 72 h gelöscht.
+                log(f"Lauf-Ordner {child.name}: der Marker {RUN_MARKER_NAME} ist unlesbar — "
+                    f"bleibt liegen, bitte selbst prüfen: {child}")
                 continue
             age_h = (now - _tree_latest_mtime(child)) / 3600.0
             is_empty = not any(child.iterdir())
@@ -622,9 +648,27 @@ def prune_stale_run_dirs(work_base: Path, min_age_hours: float = 24.0,
         except OSError:
             continue
     if kept:
-        log(f"{len(kept)} Lauf-Ordner wurden mit --keep-work behalten und bleiben liegen "
-            f"({', '.join(kept[:3])}{' …' if len(kept) > 3 else ''}). Aufräumen, wenn nicht mehr "
-            f"gebraucht: rm -rf {work_base}/run_*")
+        # v1.4.44: Der Hinweis nannte `rm -rf <work>/run_*` — ein Muster, das auch Ordner
+        # laufender oder fremder Läufe trifft. Jetzt stehen die genannten Pfade selbst da.
+        shown = kept[:5]
+        targets = " ".join(_shell_hint_path(work_base / name) for name in shown)
+        rest = len(kept) - len(shown)
+        verb = "wurde" if len(kept) == 1 else "wurden"
+        log(f"{len(kept)} Lauf-Ordner {verb} mit --keep-work behalten und "
+            f"{'bleibt' if len(kept) == 1 else 'bleiben'} liegen "
+            f"({', '.join(shown)}{' …' if rest else ''}). Löschen, wenn nicht mehr gebraucht: "
+            f"rm -rf {targets}" + (f"  (+{rest} weitere aus der Liste)" if rest else ""))
+        log("Hinweis: nicht das Muster run_* löschen — dieselbe Arbeitswurzel kann Ordner "
+            "laufender oder fremder Läufe enthalten.")
+    if kept_broken:
+        n = len(kept_broken)
+        names = ', '.join(kept_broken[:3]) + (' …' if n > 3 else '')
+        if n == 1:
+            log(f"Bei 1 Lauf-Ordner ist die Behalt-Marke unlesbar ({names}) — er bleibt liegen, "
+                f"bitte selbst prüfen: {work_base}")
+        else:
+            log(f"Bei {n} Lauf-Ordnern ist die Behalt-Marke unlesbar ({names}) — sie bleiben "
+                f"liegen, bitte selbst prüfen: {work_base}")
     return removed
 
 

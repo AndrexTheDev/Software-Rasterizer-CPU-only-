@@ -5279,6 +5279,114 @@ class TestKeepWorkIsRespected(TmpMixin, unittest.TestCase):
                          "ohne --keep-work bleibt kein Lauf-Ordner zurück")
 
 
+class TestUnreadableMarkersAreHonest(TmpMixin, unittest.TestCase):
+    """v1.4.44: Ein unlesbarer Marker ist kein Beweis — weder für „frei“ noch für „--keep-work“.
+
+    Anlass (Bug #46): `run_dir_in_use()` kannte den Zustand `unreadable` (0-Byte-Platzhalter auf einem
+    Netzlaufwerk, fremde Schreibweise, von Hand editierte Datei) — der Aufräumer kannte ihn nicht und
+    fiel auf das Alter zurück: nach 72 h wurde der Ordner gelöscht, obwohl dort womöglich noch gearbeitet
+    wird. Anlass (Bug #47): der Aufräum-Hinweis endete auf `rm -rf <work>/run_*` — ein Muster, das
+    genauso den Ordner eines **laufenden** Laufs trifft. Und (Bug #48) eine unlesbare Behalt-Marke wurde
+    unter der Überschrift „mit --keep-work behalten“ gemeldet, obwohl sie nichts dergleichen sagt.
+    """
+
+    def _dir(self, name: str, in_use: Optional[str] = None, keep: Optional[str] = None,
+             age_hours: Optional[float] = 200) -> Path:
+        d = self.tmp / "work" / name
+        (d / "isolated_copy").mkdir(parents=True)
+        f = d / "isolated_copy" / "project.godot"
+        f.write_text("[application]\n", encoding="utf-8")
+        files = [f, d / "isolated_copy", d]
+        if in_use is not None:
+            m = d / sg.RUN_MARKER_NAME
+            m.write_text(in_use, encoding="utf-8")
+            files.append(m)
+        if keep is not None:
+            m = d / sg.KEEP_MARKER_NAME
+            m.write_text(keep, encoding="utf-8")
+            files.append(m)
+        if age_hours is not None:
+            old = time.time() - age_hours * 3600
+            for fp in files:
+                os.utime(fp, (old, old))
+        return d
+
+    @staticmethod
+    def _prune_text(base: Path) -> tuple:
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            removed = sg.prune_stale_run_dirs(base)
+        return removed, buf.getvalue()
+
+    def test_unreadable_in_use_marker_is_not_pruned(self):
+        d = self._dir("run_kaputt", in_use="\x00\x00kaputt")
+        removed, text = self._prune_text(self.tmp / "work")
+        self.assertEqual(removed, [], f"unlesbarer Marker darf nicht gelöscht werden: {text!r}")
+        self.assertTrue(d.exists())
+
+    def test_empty_json_in_use_marker_is_not_pruned(self):
+        d = self._dir("run_leer", in_use="{}")
+        removed, _ = self._prune_text(self.tmp / "work")
+        self.assertEqual(removed, [])
+        self.assertTrue(d.exists())
+
+    def test_unreadable_in_use_marker_is_reported(self):
+        self._dir("run_kaputt", in_use="{kaputt")
+        _, text = self._prune_text(self.tmp / "work")
+        self.assertIn("run_kaputt", text, "der übersprungene Ordner muss benannt werden")
+        self.assertIn("unlesbar", text, "der Grund muss dastehen, nicht nur das Schweigen")
+        self.assertIn("selbst prüfen", text, "der Nutzer muss wissen, dass er hier gefragt ist")
+
+    def test_readable_marker_of_a_dead_process_is_still_pruned(self):
+        """Gegenprobe: die Ehrlichkeit darf das Aufräumen nicht abschalten."""
+        dead = {"pid": 999999, "host": sg._host_now(), "pid_start": None,
+                "started": "2026-12-26 10:00:00", "version": "1.4.44"}
+        d = self._dir("run_tot", in_use=json.dumps(dead))
+        removed, _ = self._prune_text(self.tmp / "work")
+        self.assertEqual(removed, ["run_tot"])
+        self.assertFalse(d.exists())
+
+    def test_keep_hint_names_exact_paths_instead_of_a_glob(self):
+        d = self._dir("run_behalten", keep=json.dumps({"kept": True, "reason": "keep-work"}))
+        _, text = self._prune_text(self.tmp / "work")
+        hint = [ln for ln in text.splitlines() if "rm -rf" in ln]
+        self.assertEqual(len(hint), 1, f"genau ein Lösch-Hinweis erwartet: {text!r}")
+        self.assertIn(sg._shell_hint_path(d), hint[0],
+                      "der Hinweis muss den konkreten Ordner nennen")
+        self.assertNotIn("run_*", hint[0],
+                         "ein Muster im Lösch-Hinweis trifft auch Ordner laufender Läufe")
+
+    def test_keep_hint_quotes_a_path_with_spaces(self):
+        base = self.tmp / "work dir"
+        d = base / "run_behalten"
+        (d / "isolated_copy").mkdir(parents=True)
+        (d / sg.KEEP_MARKER_NAME).write_text('{"kept": true}', encoding="utf-8")
+        _, text = self._prune_text(base)
+        hint = [ln for ln in text.splitlines() if "rm -rf" in ln][0]
+        target = hint.split("rm -rf", 1)[1].strip()
+        self.assertTrue(target.startswith(("'", '"')) or " " not in target,
+                        f"ein Leerzeichen im Pfad muss zitiert werden: {target!r}")
+        self.assertIn("run_behalten", target)
+
+    def test_broken_keep_marker_is_not_reported_as_keep_work(self):
+        self._dir("run_behalten_kaputt", keep="{kaputt")
+        _, text = self._prune_text(self.tmp / "work")
+        keep_line = [ln for ln in text.splitlines() if "--keep-work" in ln]
+        self.assertEqual(keep_line, [], f"ohne lesbare Marke darf --keep-work nicht behauptet werden: {text!r}")
+        self.assertIn("Behalt-Marke unlesbar", text)
+        self.assertIn("run_behalten_kaputt", text)
+
+    def test_hint_counts_more_than_five_kept_dirs(self):
+        for i in range(7):
+            self._dir(f"run_behalten_{i}", keep=json.dumps({"kept": True}))
+        _, text = self._prune_text(self.tmp / "work")
+        line = [ln for ln in text.splitlines() if "--keep-work" in ln][0]
+        self.assertIn("7 Lauf-Ordner", line, f"alle behaltenen Ordner müssen gezählt werden: {line!r}")
+        self.assertIn("+2 weitere", line, f"was nicht genannt wird, muss gezählt werden: {line!r}")
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 
