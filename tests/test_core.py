@@ -5487,6 +5487,10 @@ class TestAbortReportCannotFail(TmpMixin, unittest.TestCase):
     **kein** Bericht — genau in dem Moment, in dem der Bericht gebraucht wird. Reproduziert mit einem
     Schreibfehler für die Berichtsdateien: `DURCHGESCHLAGEN: OSError [Errno 28]` und `out/` ohne
     Bericht. Dasselbe galt für Strg-C/SIGTERM (Abbruchbericht).
+
+    Hinweis: v1.4.46 ließ diesen Fall noch mit Code 2 enden. Seit v1.4.47 schreibt `write_reports()`
+    jeden Teil einzeln, der Bericht liegt dann benannt woanders — also gilt wieder der echte Code
+    (0 mit Bildern, 3 ohne), und Code 2 gibt es nur, wenn **nirgends** ein Bericht entsteht.
     """
 
     def _run_with_report_failure(self, out: Path, work: Path):
@@ -5515,28 +5519,31 @@ class TestAbortReportCannotFail(TmpMixin, unittest.TestCase):
             sg._GS_ARGS = old_argv
         return rc, buf.getvalue(), calls["n"]
 
-    def test_report_write_failure_returns_rc2_instead_of_raising(self):
+    def test_report_write_failure_does_not_raise(self):
+        """Seit v1.4.47 schreibt `write_reports()` jeden Teil einzeln — der Lauf lebt weiter."""
         out, work = self.tmp / "out", self.tmp / "work"
         rc, text, n = self._run_with_report_failure(out, work)
         self.assertGreater(n, 0, "der Test muss den Schreibfehler wirklich ausgelöst haben")
-        self.assertEqual(rc, 2, f"ein scheiternder Bericht ist ein Abbruch mit Code 2: {text[-600:]!r}")
+        self.assertIn(rc, (0, 3), f"kein Traceback, sondern der echte Code: {text[-600:]!r}")
+        self.assertIn("ausweichlich", text, f"der Ausweichort muss im Log stehen: {text[-600:]!r}")
 
-    def test_fallback_report_and_json_lie_together(self):
+    def test_fallback_report_and_json_are_named(self):
         out, work = self.tmp / "out", self.tmp / "work"
         rc, text, _ = self._run_with_report_failure(out, work)
-        self.assertEqual(rc, 2)
+        self.assertIn(rc, (0, 3))
         where = [ln.split("hier: ", 1)[1].split(" (")[0] for ln in text.splitlines()
                  if "liegt ausweichlich hier" in ln]
-        self.assertEqual(len(where), 2, f"Bericht und JSON müssen einen Ausweichort nennen: {text[-600:]!r}")
-        md, js = Path(where[0]), Path(where[1])
+        self.assertGreaterEqual(len(where), 2, f"Bericht und JSON müssen einen Ausweichort nennen: {text[-600:]!r}")
+        for path in where:
+            self.assertTrue(Path(path).is_file(), path)
+        md = next(Path(p) for p in where if p.endswith("BERICHT_FUER_AGENTEN.md"))
+        js = next(Path(p) for p in where if p.endswith("report.json"))
         self.assertEqual(md.parent, js.parent, "Bericht und report.json gehören in denselben Ordner")
-        self.assertTrue(md.is_file() and js.is_file())
         body = md.read_text(encoding="utf-8", errors="replace")
-        self.assertIn("abgebrochen", body)
-        self.assertIn("No space left", body)
+        self.assertIn("Hinweise zum Bericht selbst", body)
+        self.assertIn("report.json", body)
         # Der Wortlaut hängt von der Lage ab: ohne Browser „kein Screenshot“, mit Bildern „N Bild(er)“.
-        self.assertIn("shots/", body, "der Bericht muss die Bildlage nennen")
-        self.assertTrue("Screenshot" in body or "Bild(er)" in body, f"Bildangabe fehlt: {body!r}")
+        self.assertIn("shots", body, "der Bericht muss die Bildlage nennen")
 
     def test_count_output_images_counts_only_images(self):
         self.assertEqual(sg.count_output_images(self.tmp / "gibt_es_nicht"), 0)
@@ -5605,6 +5612,120 @@ class TestAbortReportCannotFail(TmpMixin, unittest.TestCase):
         self.assertIn(r.returncode, (0, 3), (r.stdout + r.stderr)[-400:])
         self.assertTrue((out / "BERICHT_FUER_AGENTEN.md").is_file())
         self.assertTrue((out / "report.json").is_file())
+
+
+class TestReportWriteFailureKeepsImages(TmpMixin, unittest.TestCase):
+    """v1.4.47: Ein Schreibfehler beim Bericht darf die fertigen Bilder nicht mitreißen.
+
+    Anlass (Bug #51): Die drei Ausgabedateien wurden am Ende von `write_reports()` mit
+    `atomic_write_text()` geschrieben. Scheiterte eine davon (Platte voll, `report.json` ist ein
+    Verzeichnis, Rechte falsch), flog die `OSError` bis in den `except`-Zweig von `main()`: der Lauf
+    endete mit Code 2, die Bild-Zählung war weg und der Agent bekam keine Erklärung, obwohl die
+    Screenshots längst auf der Platte lagen. Jetzt wird jeder Teil einzeln geschrieben, ein
+    Ausweichort benannt und der Fehler im Bericht (Abschnitt 7) festgehalten.
+    """
+
+    def _shots(self, n: int = 2):
+        out = self.tmp / "out"
+        (out / "shots").mkdir(parents=True, exist_ok=True)
+        recs = []
+        for i in range(n):
+            p = out / "shots" / f"f{i:04d}.png"
+            p.write_bytes(TINY_PNG)
+            recs.append({"tag": "start", "label": f"f{i}", "shot_file": p.name, "png_path": str(p),
+                         "has_image": True, "loaded": True})
+        return out, recs
+
+    def _write(self, blocked: str = "", n: int = 2):
+        out, recs = self._shots(n)
+        if blocked:
+            (out / blocked).mkdir()  # Verzeichnis statt Datei -> Schreiben scheitert sicher
+        args = sg.build_arg_parser().parse_args([])
+        args.engine = "web"
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            summary = sg.write_reports(out, args,
+                                       {"source_type": "local_project", "original_path": str(self.tmp)},
+                                       {"engine": "web", "records": recs, "work_base": str(self.tmp),
+                                        "project_meta": {"name": "Spiel"}}, 1.0)
+        return out, summary, buf.getvalue()
+
+    def test_blocked_json_keeps_the_image_count(self):
+        out, summary, text = self._write("report.json")
+        self.assertEqual(summary["screenshots_count"], 2, f"die Bilder dürfen nicht verschwinden: {text[-500:]!r}")
+        self.assertEqual(summary["report_write_errors"], ["report.json"])
+        self.assertTrue(summary["report_json_path"], "der Ausweichort muss benannt sein")
+        self.assertTrue(Path(summary["report_json_path"]).is_file())
+        self.assertNotEqual(Path(summary["report_json_path"]), out / "report.json")
+
+    def test_blocked_json_is_named_in_the_report(self):
+        out, summary, _ = self._write("report.json")
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertIn("Hinweise zum Bericht selbst", md)
+        self.assertIn("report.json", md.split("Hinweise zum Bericht selbst", 1)[1])
+        self.assertIn(str(summary["report_json_path"]), md, "der Ausweichort gehört in den Bericht")
+
+    def test_blocked_markdown_is_written_to_a_named_fallback(self):
+        out, summary, text = self._write("BERICHT_FUER_AGENTEN.md")
+        self.assertEqual(summary["report_write_errors"], ["BERICHT_FUER_AGENTEN.md"])
+        md_path = Path(summary["report_md_path"] or "")
+        self.assertNotEqual(md_path, out / "BERICHT_FUER_AGENTEN.md")
+        self.assertTrue(md_path.is_file(), f"der Bericht muss irgendwo liegen: {text[-500:]!r}")
+        self.assertIn("ausweichlich", text)
+
+    def test_blocked_gallery_is_noted_in_the_report(self):
+        out, summary, _ = self._write("galerie.html")
+        self.assertEqual(summary["report_write_errors"], ["galerie.html"])
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertIn("galerie.html", md.split("Hinweise zum Bericht selbst", 1)[1])
+
+    def test_no_error_when_everything_is_writable(self):
+        out, summary, _ = self._write("")
+        self.assertEqual(summary["report_write_errors"], [])
+        for name in ("BERICHT_FUER_AGENTEN.md", "report.json", "galerie.html"):
+            self.assertTrue((out / name).is_file(), name)
+        self.assertEqual(Path(summary["report_md_path"]), out / "BERICHT_FUER_AGENTEN.md")
+
+    def test_main_returns_2_when_no_report_can_be_written_anywhere(self):
+        """Ohne Bericht ist der Lauf kein Erfolg — auch dann nicht, wenn Bilder da wären."""
+        import contextlib
+        import io
+        out = self.tmp / "out2"
+        real_atomic, real_emergency = sg.atomic_write_text, sg.emergency_out_dir
+
+        def failing(path, text):
+            if str(path).startswith(str(out)):
+                raise OSError(28, "No space left on device")
+            return real_atomic(path, text)
+
+        old_argv = getattr(sg, "_GS_ARGS", None)
+        sg.atomic_write_text = failing
+        sg.emergency_out_dir = lambda prefer_near=None: None
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                rc = sg.main(["--project", str(REPO_ROOT / "tests" / "fixtures" / "web_pixel_pilot"),
+                              "--engine", "web", "--quick", "--out", str(out),
+                              "--work-dir", str(self.tmp / "work2")])
+        finally:
+            sg.atomic_write_text, sg.emergency_out_dir = real_atomic, real_emergency
+            sg._GS_ARGS = old_argv
+        self.assertEqual(rc, 2, f"ohne Bericht bleibt nur Code 2: {buf.getvalue()[-600:]!r}")
+        self.assertIn("NIRGENDS", buf.getvalue())
+
+    def test_real_run_with_blocked_json_still_writes_a_report(self):
+        out, work = self.tmp / "out3", self.tmp / "work3"
+        (out / "report.json").mkdir(parents=True)
+        r = subprocess.run([sys.executable, str(SCRIPT),
+                            "--project", str(REPO_ROOT / "tests" / "fixtures" / "web_pixel_pilot"),
+                            "--engine", "web", "--quick", "--out", str(out), "--work-dir", str(work)],
+                           capture_output=True, text=True, timeout=600)
+        self.assertIn(r.returncode, (0, 3), (r.stdout + r.stderr)[-500:])
+        md = (out / "BERICHT_FUER_AGENTEN.md")
+        self.assertTrue(md.is_file(), "der Bericht muss trotz kaputtem report.json entstehen")
+        self.assertIn("Hinweise zum Bericht selbst", md.read_text(encoding="utf-8"))
 
 
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
