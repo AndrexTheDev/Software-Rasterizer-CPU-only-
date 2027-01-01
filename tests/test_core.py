@@ -5136,6 +5136,7 @@ class TestPruneRespectsRunningRuns(TmpMixin, unittest.TestCase):
         self.assertEqual(sg.prune_stale_run_dirs(self.tmp / "work"), ["run_tot"])
         self.assertFalse(d.exists())
 
+    @unittest.skipIf(os.name == "nt", "Startzeit-Ticks gibt es nur unter Linux (/proc)")
     def test_recycled_pid_marker_allows_pruning(self):
         ticks = sg._proc_start_ticks(os.getpid())
         self.assertIsNotNone(ticks)
