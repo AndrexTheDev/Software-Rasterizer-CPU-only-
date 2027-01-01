@@ -61,7 +61,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.38"
+VERSION = "1.4.39"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -5574,17 +5574,31 @@ def build_arg_parser() -> argparse.ArgumentParser:
 _JSON_CHECK_ACTIVE = False
 
 
-def prepare_out_dir(out_dir: Path) -> None:
+def prepare_out_dir(out_dir: Path, create: bool = True) -> None:
     """Legt den Ausgabeordner an und beweist, dass er wirklich beschreibbar ist (v1.4.30).
 
     Wirft bei jedem Problem eine Ausnahme — der Aufrufer entscheidet dann **sichtbar**, was passiert.
     Vorher wurde ein unbrauchbarer `--out` still durch `./game_sight_out` ersetzt: der ganze Lauf
     (inklusive Godot-Download) lief dann im **falschen** Ordner, typischerweise mitten im
     Spiel-Repo, und `game_sight_out/` wurde bei jedem Aufruf neu dort angelegt.
+
+    `create=False` ist die Auskunfts-Variante für `--dry-run`/`--list-projects` (v1.4.39): es wird
+    **nichts** angelegt, aber genauso streng geprüft (Pfad ist keine Datei, nächster vorhandener
+    Ordner ist beschreibbar). Vorher hinterließ ein `--dry-run` einen leeren Ausgabeordner samt
+    `logs/`, obwohl er keinen Bericht schreibt.
     """
     out_dir = Path(out_dir)
     if out_dir.exists() and not out_dir.is_dir():
         raise NotADirectoryError(f"{out_dir} existiert, ist aber eine Datei — kein Ausgabeordner")
+    if not create:
+        target = out_dir if out_dir.is_dir() else nearest_existing_dir(out_dir)
+        if target is None:
+            raise NotADirectoryError(
+                f"{out_dir} liegt in keinem vorhandenen Ordner — Ausgabeordner wäre nicht anlegbar")
+        probe = target / f".gs_out_probe_{os.getpid()}"
+        probe.write_bytes(b"x")
+        probe.unlink()
+        return
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "logs").mkdir(parents=True, exist_ok=True)
     probe = out_dir / f".gs_out_probe_{os.getpid()}"
@@ -6019,8 +6033,8 @@ def run_list_projects(args: argparse.Namespace, work_base: Path) -> int:
     unnötig Zeit und Plattenplatz, und es wird hier nichts verändert.
     """
     _human(f"[GameSight] Suche alle Projekte (v{VERSION}) ...\n")
+    # v1.4.39: kein mkdir — `prepare_source` legt nur an, was es für --repo/--zip wirklich braucht.
     run_dir = work_base / f"run_{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
-    run_dir.mkdir(parents=True, exist_ok=True)
     out_dir = Path(args.out).expanduser().resolve()
     try:
         try:
@@ -6069,8 +6083,8 @@ def run_dry_run(args: argparse.Namespace, work_base: Path, out_dir: Path,
                 work_info: Optional[Dict[str, Any]] = None) -> int:
     """Prepare source, detect engine, verify startability — WITHOUT screenshots."""
     _human(f"[GameSight] Dry-Run (v{VERSION}) — Quelle prüfen ohne Aufnahme ...\n")
+    # v1.4.39: für lokale Projekte wird hier nichts angelegt (kein Arbeits-, kein Lauf-Ordner).
     run_dir = work_base / f"run_{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
-    run_dir.mkdir(parents=True, exist_ok=True)
     problems: List[str] = []
     # v1.4.37: eine zu kleine oder erfundene Arbeitsablage gehört in die Startbarkeits-Diagnose.
     if work_root_note(work_info):
@@ -6272,8 +6286,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     t_start = time.time()
     out_dir = Path(args.out).expanduser().resolve()
+    # v1.4.39: `--dry-run` und `--list-projects` beantworten nur eine Frage — sie legen weder
+    # Ausgabeordner noch Arbeitsordner an. Vorher blieben nach einem Dry-Run ein leerer
+    # Ausgabeordner (mit logs/) und ein leerer Arbeitsordner zurück.
+    _info_mode = bool(args.dry_run or args.list_projects)
     try:
-        prepare_out_dir(out_dir)
+        prepare_out_dir(out_dir, create=not _info_mode)
     except Exception as e:
         # v1.4.30: klarer Abbruch statt stiller Umleitung. Früher lief der komplette Lauf
         # (inklusive Godot-Download) in ./game_sight_out — mitten im Repo des Nutzers.
@@ -6295,7 +6313,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             + " werden aufgeräumt behandelt (Kindprozesse beendet, Bericht geschrieben).")
     _work_warn = ""
     try:
-        work_base, work_info = work_root_choice(args.work_dir)
+        work_base, work_info = work_root_choice(args.work_dir, create=not _info_mode)
         _work_warn = work_root_note(work_info)
         if _work_warn:
             log("WARNUNG: " + _work_warn)
@@ -6324,7 +6342,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         log(f"Aufgeräumt: Rest-Ordner {stale} aus einem früheren, hart abgebrochenen Lauf "
             f"(leer ab 24 h, mit Inhalt ab 72 h — Kopien alter Läufe werden nicht ewig aufbewahrt).")
     run_dir = work_base / f"run_{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
-    run_dir.mkdir(parents=True, exist_ok=True)
 
     if args.list_projects:
         rc_lp = run_list_projects(args, work_base)
@@ -6345,6 +6362,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         args.scene_timeout = 30
         log("Schnellmodus aktiviert: reduzierte Frames, keine Szenen-Stichprobe, kürzere Timeouts.")
 
+    # v1.4.39: erst der echte Lauf braucht einen Lauf-Ordner (`prepare_source` legt ihn bei
+    # --repo/--zip selbst an; die Auskunfts-Zweige oben kehren vorher zurück).
+    run_dir.mkdir(parents=True, exist_ok=True)
     try:
         lock_path = acquire_run_lock(out_dir, allow_parallel=bool(getattr(args, "allow_parallel", False)))
     except RunAlreadyActive as e:

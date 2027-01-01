@@ -285,7 +285,7 @@ Game Sight v1.2.0 brachte sechs neue Befehle; v1.3.0 ergänzt zwei weitere (--dr
 
 **Neu in v1.3.0:**
 
-- `--dry-run` — **QUELLE PRÜFEN OHNE AUFNAHME**: Quellen-Vorbereitung, Engine-Erkennung und Start-Check — aber **KEINE Screenshots**. Ideal, um vor dem eigentlichen Lauf zu prüfen, ob das Projekt startklar ist (schnell und preiswert).
+- `--dry-run` — **QUELLE PRÜFEN OHNE AUFNAHME**: Quellen-Vorbereitung, Engine-Erkennung und Start-Check — aber **KEINE Screenshots**. Ideal, um vor dem eigentlichen Lauf zu prüfen, ob das Projekt startklar ist (schnell und preiswert). Bei lokalen Projekten legt er **nichts** an — weder Arbeits- noch Ausgabeordner (v1.4.39).
 - `--json-check` — **Health-Check als Machine-Readable JSON** (statt Tabelle) — für Agenten, die den Umgebungsstatus programmatisch verarbeiten.
 
 | Befehl | Was er macht |
@@ -300,6 +300,16 @@ Game Sight v1.2.0 brachte sechs neue Befehle; v1.3.0 ergänzt zwei weitere (--dr
 Der Standard-Ausgabeordner ist persistent (nicht im flüchtigen `/tmp`): auf Linux `/home/user/game_sight_out`,
 auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `--out` oder `GAME_SIGHT_OUT`
 übersteuerbar.
+
+## Neu in v1.4.39 — Auskunft heißt: hinterlässt nichts (429 Kern-Tests)
+
+| Bereich | Was v1.4.39 bringt |
+|---|---|
+| **Gefunden: der Dry-Run baute Gerüst auf** | Nach `--dry-run` auf ein lokales Projekt blieben ein **leerer Arbeitsordner** (`/var/tmp/game_sight_work` bzw. `--work-dir`) und ein **leerer Ausgabeordner samt `logs/`** zurück — obwohl ein Dry-Run keinen Bericht schreibt. `--list-projects` legte ebenfalls einen Arbeitsordner an. Dazu kam ein zweiter, gleich benannter Lauf-Ordner: `main()` legte ihn an **und** der Dry-Run noch einmal; fiel dazwischen ein Sekundenwechsel, blieb einer liegen. |
+| **Korrigiert (`--dry-run`/`--list-projects` legen nichts an)** | `prepare_out_dir(..., create=False)` prüft genauso streng (Pfad ist keine Datei, nächster vorhandener Ordner beschreibbar), legt aber nichts an. Dieselbe Auskunfts-Variante nutzt die Ordnerwahl (`work_root_choice(create=False)`, seit v1.4.38). Beweis: `--dry-run --work-dir <neu> --out <neu>` → beide Ordner existieren danach **nicht**. |
+| **Korrigiert (kein doppelter Lauf-Ordner)** | `main()` legt den Lauf-Ordner erst für den **echten** Lauf an; Dry-Run und `--list-projects` legen nur an, was sie wirklich brauchen (`--repo`/`--zip`: klonen/entpacken) — und räumen es wieder weg. |
+| **Was bleibt** | Ein Dry-Run für `--repo`/`--zip` lädt weiterhin (er muss die Quelle sehen) und schreibt dabei sein Klon-Log in `--out/logs`; der echte Lauf legt Arbeits- und Ausgabeordner wie bisher an. Der Unterschied steht im Bericht/Log, nicht in einer stillen Annahme. |
+| **6 neue Tests + 3 geschärfte** | `TestAuskunftLeavesNothing`: Dry-Run legt weder Arbeits- noch Ausgabeordner an · `--list-projects` ebenso · `--zip`-Dry-Run nutzt einen Lauf-Ordner und räumt ihn weg · `prepare_out_dir(create=False)` legt nichts an und weist eine Datei ab · **der echte Lauf** legt beides an und schreibt `report.json`. Geschärft: `--out`/`--work-dir` werden vom Dry-Run akzeptiert, aber nicht angelegt (vorher Assertion auf „existiert“), und `--keep-work` wird am echten Lauf geprüft. |
 
 ## Neu in v1.4.38 — `--check` schreibt nichts mehr, Notordner räumen sich auf (423 Kern-Tests)
 
@@ -701,7 +711,7 @@ python3 see_game.py --project . --json-summary --guide
 
 ## Ehrliche Grenzen — was du wissen musst
 
-1. **Unterstützte Spielarten (Stand v1.4.38):** **Godot 4.x** — GDScript **und** C#/.NET auf Desktop (live getestet an 4.7.x; Binary-Auflösung und HTTP-200/206-Prüfungen für `4.3`, `4.4.1`, `4.5.2`, `4.6.3`, `4.7.2` belegt) — und **HTML5/Web-Spiele** (statisches JS/Canvas/WebGL, Vite-Builds sofern npm-Registry erreichbar, sowie **fertige Godot-Web-Exporte** mit `.wasm`/`.pck`).
+1. **Unterstützte Spielarten (Stand v1.4.39):** **Godot 4.x** — GDScript **und** C#/.NET auf Desktop (live getestet an 4.7.x; Binary-Auflösung und HTTP-200/206-Prüfungen für `4.3`, `4.4.1`, `4.5.2`, `4.6.3`, `4.7.2` belegt) — und **HTML5/Web-Spiele** (statisches JS/Canvas/WebGL, Vite-Builds sofern npm-Registry erreichbar, sowie **fertige Godot-Web-Exporte** mit `.wasm`/`.pck`).
 2. **Godot 3 (`config_version=3`):** Wird erkannt und gibt eine deutliche Warnung im Bericht aus, weil Game Sights Rendering-Aufrufe und Autoload für Godot 4 geschrieben sind. Für echte Godot-3-Projekte ist das Paket nicht optimiert.
 3. **C# / .NET (seit v1.1.0 live bewiesen — mit klaren Bedingungen):** C#-Projekte funktionieren jetzt end-to-end live (Kompilieren, Mono-Godot-Start, Button-Klick in C#-Methode, Screenshots des laufenden C#-Spiels — in unserer Suite getestet an einem C#-Projekt **ohne eigene `.csproj`** und mit abweichendem Projektnamen). Zu beachten:
    - **Kein C#-Web-Export:** Laut offizieller Godot-Doku (*"Projects written in C# using Godot 4 currently cannot be exported to the web platform"*) kann Game Sight C#-Projekte nur als **Linux-Desktop-Build mit Mono-Godot** starten, nicht über das Web-Modul.
@@ -711,7 +721,7 @@ python3 see_game.py --project . --json-summary --guide
 5. **3D auf CPU braucht Sekunden pro Frame.** `platformer_3d` lief auf Mesa llvmpipe teilweise bei ~0,5 s realer Wandzeit **pro Frame**. Deshalb macht Game Sight frühe Shots (`8,40`), kippt Frameschwellen in der Stichprobe notfalls durch `--per-scene-ms` um und bewahrt schon geschossene Bilder. Schwerste 3D-Spiele können trotzdem `Timeout=True` im Log haben — die fertigen Shots sind dann **trotzdem da**.
 6. **Weitere Engines (Unity, Unreal, Pygame) sind nicht eingebaut.** `pygame` ist in dieser Sandbox nicht installiert (geprüft: `ModuleNotFoundError`), Unity/Unreal verlangen schwere Installationen bzw. Lizenzen. Godot 4 + HTML5 decken die Spielprojekte ab, die Coding-Agenten in dieser Umgebung typischerweise bauen.
 7. **Bildannahme durch das zufällig zugewiesene Arena-Modell ist nicht in allen Sessions garantiert:** Laut offizieller Arena-Doku routet Agent Mode Sessions auf ein **zufällig gewähltes Modell** (das dir nicht angezeigt wird und bei drohendem Antwort-Fehler sogar automatisch gewechselt werden kann). Deshalb hat Game Sight sowohl kompakte Kontaktblätter als auch strukturierte Text-Infos UND den **ehrlichen Fallback**, falls `read_file` einem Modell keine Pixel in den Kontext liefert.
-8. **Plattform:** Das **Rendering** (Godot, HTML5, C#) ist nur auf **Linux** geprüft und unterstützt (Xvfb + Mesa llvmpipe, Chromium/SwiftShader) — für macOS/Windows gilt weiterhin: WSL2 oder Linux-Container. Die **engine-freie Logik** läuft dagegen in der CI zusätzlich auf **macOS** (423/423) und **Windows** (423/423, 25 POSIX-Tests übersprungen), inklusive `--check`, ZIP-Schutz, Berichten, Datei-Handling und dem echten `taskkill /T`-Pfad (Job `platform-windows`). **Nicht** abgedeckt: der Godot-/Web-Start ohne Xvfb.
+8. **Plattform:** Das **Rendering** (Godot, HTML5, C#) ist nur auf **Linux** geprüft und unterstützt (Xvfb + Mesa llvmpipe, Chromium/SwiftShader) — für macOS/Windows gilt weiterhin: WSL2 oder Linux-Container. Die **engine-freie Logik** läuft dagegen in der CI zusätzlich auf **macOS** (429/429) und **Windows** (429/429, 25 POSIX-Tests übersprungen), inklusive `--check`, ZIP-Schutz, Berichten, Datei-Handling und dem echten `taskkill /T`-Pfad (Job `platform-windows`). **Nicht** abgedeckt: der Godot-/Web-Start ohne Xvfb.
 9. **Flüchtige Dateisysteme verstehen:** In dieser Sandbox ist `/tmp` ein kleines **RAM-Dateisystem (tmpfs, ~1 GB)** und `/tmp` wie `/var/tmp` ist **nicht** Teil des persistenten Snapshots. Game Sight legt Arbeitskopien und Cache in `/var/tmp/game_sight_work` an (schnell, viel Platz, nach dem Lauf aufgeräumt — Cache kann liegen bleiben) und die fertigen Berichte/Bilder in `--out` (Empfehlung: `/home/user/...`, also im persistenten Workspace!). Beim Kopieren ins eigene Projekt auf GitHub niemals alles aus `/var/tmp` in ein Git-Repo kopieren.
 
 ## Testsuite selbst ausführen
@@ -733,7 +743,7 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
   python3 tests/run_tests.py --groups 12 --godot-demos-dir /var/tmp/godot_demos
   ```
   Die Demo-Assets landen **nicht** im Repo (Code MIT, Assets teils CC-BY — siehe `THIRD_PARTY_NOTICES.md`).
-- Zusätzliche Schnelltests ohne Engine: `python3 -m unittest discover -s tests -p "test_core.py" -v` (423 Tests, lokal gemessen 18–24 s; im CI 22–28 s)
+- Zusätzliche Schnelltests ohne Engine: `python3 -m unittest discover -s tests -p "test_core.py" -v` (429 Tests, lokal gemessen 20–26 s; im CI 22–28 s)
 - Läuft die Umgebung nicht (kein Xvfb/Browser/Netz für den Godot-Download), markiert die Suite die betroffenen Gruppen als **`[SKIP]` mit Begründung** statt als Fehler — der Exit-Code bleibt dann `0`. Auf dem CI-Runner laufen sie wirklich.
 - Härtetests auf einem echten Linux-Runner (kaputte/grenzwertige Projekte): `python3 tests/test_edge_godot.py -v` (braucht Xvfb) bzw. `python3 tests/test_edge_web.py -v` (braucht Playwright + Chromium).
 - Gruppe 10 exportiert ein reines Text-Fixture live zu einem Godot-HTML5-Web-Build und testet den Klick im Canvas. Dafür braucht sie offizielle Web-Export-Templates — am einfachsten holen mit:
@@ -749,12 +759,12 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 423 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 55 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
+| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 429 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 55 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (fünf offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
 | `godot-compat` | **älteste unterstützte Godot-Version (4.3-stable)** auf einer offiziellen Demo, **drei parallele Läufe mit gemeinsamem Cache** (`tests/check_parallel_runs.py`) + Tag-Tabelle gegen die echten Release-Tags (`tests/check_godot_tags.py`) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + **10 (echter Godot-HTML5-Export im Browser)** + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
 | `csharp-e2e` | Suite-Gruppe 8 (Mono-Godot + `dotnet build` auf der Kopie) |
-| `platform-windows` | **Windows** bei jedem Push (423 Kern-Tests ohne Engine, **Sonderdatei-/Shell-Tests sind POSIX-gebunden** — inkl. echtem `taskkill /T`-Timeout-Pfad). |
+| `platform-windows` | **Windows** bei jedem Push (429 Kern-Tests ohne Engine, **Sonderdatei-/Shell-Tests sind POSIX-gebunden** — inkl. echtem `taskkill /T`-Timeout-Pfad). |
 | `platform-macos` / `platform-macos-arm` | **macOS auf Abruf** (`workflow_dispatch`), beide über die gemeinsame Composite Action `.github/actions/core-suite`: `macos-13` und `macos-15-intel` (zwei unabhängige Warteschlangen — ein grüner Lauf genügt als Nachweis). **Zusätzlich jede Woche automatisch** über `macos-weekly.yml` (montags 05:17 UTC, dort **nur** `macos-15-intel` — ein hängender Queue-Job würde den Gesamtstatus blockieren): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |
 
 Die Ergebnisse werden über `tests/ci_annotate.py` als **Check-Run-Annotation** veröffentlicht. Das ist Absicht: CI-Rohlogs und Artifacts liegen bei GitHub auf Azure-Blob-Storage, das eine Agenten-Sandbox mit Netzwerk-Allowlist (nur `github.com`/`api.github.com`) nicht erreicht. Annotationen sind dagegen per API lesbar:
