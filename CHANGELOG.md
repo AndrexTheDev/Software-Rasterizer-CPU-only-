@@ -3,6 +3,31 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.41] — 2026-12-27
+
+### Behoben (Produktcode)
+- **Die Sperre kannte den Host, verglich ihn aber nie.** Auf einem Netzlaufwerk wurde die Sperre
+  eines anderen Rechners übernommen, sobald deren PID lokal nicht existierte — zwei Rechner schreiben
+  dann in dieselben `shots/` und `report.json`. Umgekehrt blockierte eine fremde Sperre mit zufällig
+  lebender lokaler PID mit irreführender Meldung.
+- **Fix:** zentrale Beurteilung `lock_usage()` (`free`/`busy`/`foreign`/`stale`/`unreadable`); eine
+  fremde Sperre wird **nie** automatisch übernommen und die Meldung nennt Grund und Auswege
+  (`rm …`, `--allow-parallel`, anderes `--out`). `--check` nutzt dieselbe Beurteilung.
+- **Windows-PID-Prüfung war eine Teilstring-Suche** (`1234` galt als lebend, wenn `12345` in der
+  Taskliste stand). Jetzt feldweise Auswertung von `tasklist /FO CSV /NH` mit exaktem Vergleich.
+- **Wiederverwendete PID erbte die Sperre.** Die Sperre speichert jetzt `pid_start`
+  (Startzeit-Ticks) und `_same_process()` erkennt „PID lebt, ist aber ein anderer Prozess“.
+
+### Nicht geändert
+- Sperr-Semantik und Exit-Code 4, `--allow-parallel`, das Warte-Verhalten des Cache-Locks.
+  Eine fremde Sperre kann nur noch **bewusst** entfernt werden — auf einem Netzlaufwerk ist das die
+  einzige ehrliche Option. Version `1.4.41`.
+
+### Tests
+- **12 neue Kern-Tests** (`TestRunLockHonesty`), zwei alte Fixtures auf den echten Host umgestellt.
+- **450** Kern-Tests, **1031** Prüfungen bei jedem Push
+  (Lint 480 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 450), macOS-Leg **464**.
+
 ## [1.4.40] — 2026-12-27
 
 ### Behoben (Produktcode)
