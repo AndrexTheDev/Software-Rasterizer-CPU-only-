@@ -522,10 +522,12 @@ class TestTempCleanup(TmpMixin, unittest.TestCase):
                          "Fehlgeschlagener --dry-run hinterlässt einen Lauf-Ordner")
 
     def test_keep_work_keeps_run_dir(self):
+        """v1.4.39: geprüft am echten Lauf — ein Dry-Run legt gar keinen Lauf-Ordner mehr an."""
         proj = self._proj()
         work = self.tmp / "work2"
         subprocess.run([sys.executable, str(SCRIPT), "--project", str(proj), "--work-dir", str(work),
-                        "--dry-run", "--keep-work"], capture_output=True, text=True, timeout=180, check=False)
+                        "--out", str(self.tmp / "out2"), "--keep-work"],
+                       capture_output=True, text=True, timeout=300, check=False)
         self.assertTrue(list(work.glob("run_*")), "--keep-work muss den Lauf-Ordner behalten")
 
 
@@ -3649,13 +3651,18 @@ class TestOutputDirHonesty(TmpMixin, unittest.TestCase):
         report = json.loads((target / "report.json").read_text(encoding="utf-8"))
         self.assertEqual(report["requested_out_dir"], str(f.resolve()))
 
-    def test_valid_out_dir_is_created_and_used(self):
+    def test_valid_out_dir_is_accepted_without_being_created(self):
+        """v1.4.39: der Dry-Run akzeptiert den Ordner, legt ihn aber nicht mehr an.
+
+        Vorher blieben nach einem Dry-Run ein leerer Ausgabeordner samt `logs/` und ein leerer
+        Arbeitsordner zurück — obwohl der Dry-Run keinen Bericht schreibt.
+        """
         out = self.tmp / "frischer_ordner"
         r = self._run("--project", str(REPO_ROOT), "--dry-run", "--out", str(out),
                       "--work-dir", str(self.tmp / "w"))
         self.assertIn(r.returncode, (0, 1), r.stderr[-300:])
-        self.assertTrue(out.is_dir())
-        self.assertTrue((out / "logs").is_dir())
+        self.assertFalse(out.exists(), "der Dry-Run hat den Ausgabeordner angelegt")
+        self.assertFalse((self.tmp / "w").exists(), "der Dry-Run hat den Arbeitsordner angelegt")
 
 
 class TestWorkDirHonesty(TmpMixin, unittest.TestCase):
@@ -3753,12 +3760,13 @@ class TestWorkDirHonesty(TmpMixin, unittest.TestCase):
         self.assertIn("KEIN Lauf gestartet", r.stderr)
         self.assertEqual(json.loads(r.stdout)["requested_work_dir"], str(f.resolve()))
 
-    def test_valid_work_dir_still_works(self):
+    def test_valid_work_dir_is_accepted_without_being_created(self):
+        """v1.4.39: der Ordner wird akzeptiert (nicht ersetzt) — aber erst ein echter Lauf legt ihn an."""
         w = self.tmp / "echter_arbeitsordner"
         r = self._run("--project", str(REPO_ROOT), "--dry-run", "--out", str(self.tmp / "out"),
                       "--work-dir", str(w), "--json-summary")
         self.assertIn(r.returncode, (0, 1), r.stderr[-300:])
-        self.assertTrue(w.is_dir(), "der angegebene Arbeitsordner wird angelegt")
+        self.assertFalse(w.exists(), "der Dry-Run hat den Arbeitsordner angelegt")
         self.assertNotIn("game_sight_fb_", r.stderr)
 
 
@@ -4725,6 +4733,82 @@ class TestOutputInsideProjectNote(TmpMixin, unittest.TestCase):
         sg.verify_original_untouched(src, self.tmp / "out", self.tmp / "work")
         self.assertNotIn("output_inside_project", src)
         self.assertNotIn("innerhalb", sg.original_untouched_note(src))
+
+
+class TestAuskunftLeavesNothing(TmpMixin, unittest.TestCase):
+    """v1.4.39: `--dry-run` und `--list-projects` beantworten nur eine Frage — und legen nichts an.
+
+    Anlass: nach einem Dry-Run auf ein lokales Projekt blieben ein **leerer Arbeitsordner** und ein
+    **leerer Ausgabeordner samt `logs/`** zurück, obwohl der Dry-Run keinen Bericht schreibt; ein
+    `--list-projects` legte ebenfalls einen Arbeitsordner an. Beides sah wie ein echter Lauf aus,
+    war aber nur Gerüst.
+    """
+
+    def _proj(self) -> Path:
+        p = self.tmp / "proj"
+        p.mkdir(parents=True, exist_ok=True)
+        (p / "project.godot").write_text("[application]\nconfig/name=\"Probe\"\n", encoding="utf-8")
+        (p / "main.tscn").write_text('[gd_scene format=3]\n[node name="R" type="Node2D"]\n',
+                                     encoding="utf-8")
+        return p
+
+    def _run(self, *argv, env=None):
+        return subprocess.run([sys.executable, str(SCRIPT), *argv],
+                              capture_output=True, text=True, timeout=600, env=env)
+
+    def test_dry_run_creates_neither_work_nor_out_dir(self):
+        work, out = self.tmp / "w", self.tmp / "out"
+        r = self._run("--project", str(self._proj()), "--dry-run",
+                      "--work-dir", str(work), "--out", str(out))
+        self.assertIn(r.returncode, (0, 1), r.stdout[-300:] + r.stderr[-300:])
+        self.assertFalse(work.exists(), "der Dry-Run hat den Arbeitsordner angelegt")
+        self.assertFalse(out.exists(), "der Dry-Run hat den Ausgabeordner angelegt")
+
+    def test_list_projects_creates_no_dirs(self):
+        work, out = self.tmp / "w2", self.tmp / "out2"
+        r = self._run("--list-projects", "--project", str(self.tmp),
+                      "--work-dir", str(work), "--out", str(out))
+        self.assertEqual(r.returncode, 0, r.stdout[-300:] + r.stderr[-300:])
+        self.assertFalse(work.exists())
+        self.assertFalse(out.exists())
+
+    def test_dry_run_of_a_zip_uses_a_run_dir_and_removes_it(self):
+        """Was ein Dry-Run wirklich braucht (entpacken), legt er an — und räumt es wieder weg."""
+        proj = self._proj()
+        zpath = self.tmp / "quelle.zip"
+        with zipfile.ZipFile(zpath, "w") as zf:
+            for f in proj.rglob("*"):
+                zf.write(f, f.relative_to(proj).as_posix())
+        work = self.tmp / "w3"
+        r = self._run("--zip", str(zpath), "--dry-run", "--work-dir", str(work),
+                      "--out", str(self.tmp / "out3"))
+        self.assertIn(r.returncode, (0, 1), r.stdout[-400:] + r.stderr[-400:])
+        leftovers = sorted(p.name for p in work.glob("run_*")) if work.exists() else []
+        self.assertEqual(leftovers, [], f"Dry-Run hinterlässt Lauf-Ordner: {leftovers}")
+        self.assertFalse((self.tmp / "out3").exists())
+
+    def test_prepare_out_dir_without_create_leaves_no_dir(self):
+        target = self.tmp / "tief" / "ausgabe"
+        sg.prepare_out_dir(target, create=False)
+        self.assertFalse(target.exists())
+        self.assertFalse((self.tmp / "tief").exists())
+
+    def test_prepare_out_dir_without_create_rejects_a_file(self):
+        f = self.tmp / "datei.txt"
+        f.write_text("x", encoding="utf-8")
+        with self.assertRaises(NotADirectoryError):
+            sg.prepare_out_dir(f, create=False)
+
+    def test_real_run_still_creates_out_and_work_dir(self):
+        """Keine Über-Korrektur: der echte Lauf legt beides an und schreibt den Bericht."""
+        fixture = REPO_ROOT / "tests" / "fixtures" / "web_pixel_pilot"
+        self.assertTrue(fixture.is_dir(), "Web-Fixture fehlt")
+        work, out = self.tmp / "w5", self.tmp / "out5"
+        r = self._run("--project", str(fixture), "--engine", "web",
+                      "--work-dir", str(work), "--out", str(out))
+        self.assertEqual(r.returncode, 3, r.stdout[-400:] + r.stderr[-400:])
+        self.assertTrue(work.is_dir(), "der echte Lauf braucht den Arbeitsordner")
+        self.assertTrue((out / "report.json").is_file(), "der echte Lauf schreibt den Bericht")
 
 
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):

@@ -3,6 +3,28 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.39] — 2026-12-27
+
+### Behoben (Produktcode)
+- **`--dry-run` und `--list-projects` hinterließen Gerüst.** Nach einem Dry-Run auf ein lokales
+  Projekt blieben ein leerer Arbeitsordner und ein leerer Ausgabeordner samt `logs/` zurück, obwohl
+  kein Bericht entsteht; `--list-projects` legte ebenfalls einen Arbeitsordner an. Zusätzlich legte
+  `main()` einen Lauf-Ordner an, den der Dry-Run selbst noch einmal anlegte (bei Sekundenwechsel
+  blieb einer liegen).
+- **Fix:** `prepare_out_dir(..., create=False)` prüft ohne anzulegen; die Ordnerwahl läuft im
+  Auskunfts-Modus (`work_root_choice(create=False)`); `main()` legt den Lauf-Ordner erst für den
+  echten Lauf an. `--repo`/`--zip` legen weiterhin an, was sie zum Prüfen brauchen, und räumen es weg.
+
+### Nicht geändert
+- Prüfschärfe (Pfad ist keine Datei, Schreibbarkeit per Probedatei), Schwellen, Exit-Codes,
+  JSON-Vertrag. Der echte Lauf legt Arbeits- und Ausgabeordner unverändert an. Version `1.4.39`.
+
+### Tests
+- **6 neue Kern-Tests** (`TestAuskunftLeavesNothing`) und **3 geschärfte** (`--out`/`--work-dir`
+  werden akzeptiert, aber nicht angelegt; `--keep-work` am echten Lauf geprüft).
+- **429** Kern-Tests, **989** Prüfungen bei jedem Push
+  (Lint 459 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 429), macOS-Leg **443**.
+
 ## [1.4.38] — 2026-12-27
 
 ### Behoben (Produktcode)
