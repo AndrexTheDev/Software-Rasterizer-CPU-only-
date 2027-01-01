@@ -3,6 +3,30 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.47] — 2026-12-27
+
+### Behoben (Produktcode)
+- **Ein Schreibfehler beim Bericht riss den ganzen Lauf mit.** `write_reports()` schrieb Bericht,
+  `report.json` und Galerie in einem Rutsch; scheiterte einer (Platte voll, `report.json` ist ein
+  Verzeichnis, Rechte falsch), flog die `OSError` in den `except`-Zweig von `main()` — Exit-Code 2,
+  Bild-Zählung weg, keine Erklärung, obwohl die Bilder längst auf der Platte lagen.
+- **Fix:** jeder der drei Teile wird über `safe_write_report()` geschrieben (mit Ausweichort), Fehler
+  werden gesammelt und im neuen **Abschnitt 7 „Hinweise zum Bericht selbst“** benannt — inklusive des
+  Ortes, an dem der Teil wirklich liegt.
+- **Fix (Exit-Code):** Ist der Bericht **nirgends** schreibbar, gibt es Code 2 mit klarem Satz. Liegt er
+  nur woanders, bleibt der normale Code (0/3), weil die Bilder da sind und der Ort im Log und im
+  Bericht steht. `--json-summary` nennt `report_write_errors` und den echten `report_md`-Pfad.
+
+### Nicht geändert
+- Exit-Code-Vertrag (0/1/2/3/4), Notfallort-Wahl aus v1.4.40, `--json-summary`-Struktur (nur zwei
+  Felder mehr). Version `1.4.47`.
+
+### Tests
+- **7 neue Kern-Tests** (`TestReportWriteFailureKeepsImages`), inkl. echtem Lauf mit blockiertem
+  `report.json`.
+- **496** Kern-Tests, **1123** Prüfungen bei jedem Push
+  (Lint 526 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 496), macOS-Leg **510**.
+
 ## [1.4.46] — 2026-12-27
 
 ### Behoben (Produktcode)

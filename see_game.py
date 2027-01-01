@@ -62,7 +62,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.46"
+VERSION = "1.4.47"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -5646,10 +5646,32 @@ def write_reports(
     md.append("")
 
     md_path = out_dir / "BERICHT_FUER_AGENTEN.md"
-    atomic_write_text(md_path, "\n".join(md) + "\n")
+    # v1.4.47: Ein Schreibfehler hier hat den ganzen Lauf mitgerissen — inklusive der Bilder, die längst
+    # auf der Platte lagen. Jetzt wird jeder der drei Teile einzeln geschrieben, gescheiterte Teile
+    # werden gesammelt und im Bericht benannt; der Lauf entscheidet danach ehrlich über seinen Exit-Code.
+    _write_errors: List[str] = []
+    _write_notes: List[str] = []
+
+    def _note_part(name: str, where: Optional[Path], primary: Path) -> None:
+        """Nicht am Wunschort = Fehler (auch wenn ein Ausweichort gefunden wurde)."""
+        if where is None:
+            _write_errors.append(name)
+            _write_notes.append(f"`{name}` konnte **nirgends** geschrieben werden.")
+        elif Path(where) != Path(primary):
+            _write_errors.append(name)
+            _write_notes.append(f"`{name}` liegt ausweichlich hier: `{where}`")
 
     # ---- report.json ----
-    atomic_write_text(out_dir / "report.json", json.dumps(proj_summary, ensure_ascii=False, indent=2, default=_r_str))
+    _json_primary = out_dir / "report.json"
+    _json_where = safe_write_report(
+        _json_primary, json.dumps(proj_summary, ensure_ascii=False, indent=2, default=_r_str),
+        label="report.json", near=out_dir)
+    _note_part("report.json", _json_where, _json_primary)
+    # Liegt `report.json` schon ausweichlich, gehören Galerie und Bericht daneben — nicht in einen
+    # dritten Temp-Ordner (v1.4.47).
+    _fallback_home: Optional[Path] = None
+    if _json_where is not None and Path(_json_where) != _json_primary:
+        _fallback_home = Path(_json_where).parent
 
     # ---- galerie.html (selbst-enthalten, ohne externes CSS/JS/Bilder -> funktioniert im Offline-Vorschau-iframe!) ----
     html: List[str] = []
@@ -5738,8 +5760,41 @@ Untersucht wurde eine isolierte Kopie — {_html_esc(md_plain(original_untouched
     html.append("</details>")
     html.append(f'<div class="meta">Maschinenlesbar: <code>{_html_esc(str((out_dir / "report.json").resolve()))}</code> · Bericht für Agenten: <code>{_html_esc(str(md_path.resolve()))}</code></div>')
     html.append("</div></body></html>")
-    atomic_write_text(out_dir / "galerie.html", "\n".join(html))
+    _gal_primary = out_dir / "galerie.html"
+    _gal_where = safe_write_report(_gal_primary, "\n".join(html), label="galerie.html", near=out_dir,
+                                   fallback_dir=_fallback_home)
+    _note_part("galerie.html", _gal_where, _gal_primary)
 
+    # v1.4.47: Was nicht geschrieben werden konnte, steht im Bericht — sonst zeigt er auf Dateien,
+    # die es nicht gibt (dieselbe Regel wie v1.4.33: keinen Grund behaupten, den man nicht geschrieben hat).
+    if _write_errors:
+        md.append("")
+        md.append("## 7. Hinweise zum Bericht selbst")
+        md.append("")
+        md.append("- Diese Teile stehen **nicht** am gewohnten Ort im Ausgabeordner: "
+                  + ", ".join(f"`{e}`" for e in _write_errors) + ".")
+        for note in _write_notes:
+            md.append(f"- {note}")
+        md.append("- Ursache steht im Log (`WARNUNG:` …). Die Bilder in `shots/` sind davon nicht betroffen.")
+        md.append("")
+    _md_where = safe_write_report(md_path, "\n".join(md) + "\n", label="Bericht", near=out_dir,
+                                  fallback_dir=_fallback_home)
+    _note_part("BERICHT_FUER_AGENTEN.md", _md_where, md_path)
+
+    proj_summary["report_write_errors"] = _write_errors
+    proj_summary["report_md_path"] = str(_md_where) if _md_where is not None else None
+    proj_summary["report_json_path"] = str(_json_where) if _json_where is not None else None
+    proj_summary["galerie_path"] = str(_gal_where) if _gal_where is not None else None
+    # v1.4.47: `report.json` muss genau das enthalten, was `write_reports()` zurückgibt (Invariante aus
+    # v1.4.24). Die neuen Felder entstehen aber erst hier — deshalb wird die Datei einmal aktualisiert,
+    # wenn sie am Wunschort liegt. Liegt sie woanders, bleibt sie wie geschrieben (der Ausweichort und
+    # der Grund stehen im Bericht und im Log).
+    if _json_where is not None and Path(_json_where) == _json_primary:
+        try:
+            atomic_write_text(_json_primary, json.dumps(proj_summary, ensure_ascii=False, indent=2,
+                                                         default=_r_str))
+        except OSError as e:
+            log(f"WARNUNG: report.json konnte nach dem Abschluss nicht aktualisiert werden ({e}).")
     return proj_summary
 
 
@@ -6875,6 +6930,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             log(f"Original unverändert (geprüft: {src_info.get('original_fingerprint_after', {}).get('files')} Dateien, "
                 f"Fingerabdruck vor/nach identisch).")
         summary = write_reports(out_dir, args, src_info, res, elapsed)
+        _rw_errors = summary.get("report_write_errors") or []
+        if _rw_errors:
+            log("WARNUNG: Teile des Berichts konnten nicht am gewünschten Ort geschrieben werden: "
+                + ", ".join(_rw_errors) + ".")
+            _md_seen = summary.get("report_md_path")
+            if _md_seen and Path(_md_seen) != (out_dir / "BERICHT_FUER_AGENTEN.md"):
+                log(f"Der Bericht liegt ausweichlich hier: {_md_seen}")
 
         if args.json_summary:
             jsum = {
@@ -6885,7 +6947,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "contact_sheets": summary.get("contact_sheets", []),
                 "problems_count": len(summary.get("problems", [])),
                 "elapsed_s": round(elapsed, 1),
-                "report_md": str(out_dir / "BERICHT_FUER_AGENTEN.md"),
+                "report_md": summary.get("report_md_path") or str(out_dir / "BERICHT_FUER_AGENTEN.md"),
+                "report_write_errors": _rw_errors,
                 "galerie_html": str(out_dir / "galerie.html"),
             }
             print(_json_text(jsum))
@@ -6899,7 +6962,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         log(f"FERTIG in {round(elapsed,1)}s! {summary['screenshots_count']} Screenshots, {len(summary['contact_sheets'])} Kontaktblatt/Blätter.")
         for sp in summary["contact_sheets"]:
             log(f"Kontaktblatt (bitte mit read_file ansehen!): {sp}")
-        log(f"Bericht für den Agenten: {(out_dir / 'BERICHT_FUER_AGENTEN.md').resolve()}")
+        if summary.get("report_md_path"):
+            log(f"Bericht für den Agenten: {Path(summary['report_md_path']).resolve()}")
+        else:
+            # v1.4.47: ohne Bericht ist der Lauf kein Erfolg — der Agent bekäme sonst nur Bilder ohne
+            # jede Erklärung. Exit-Code 2 heißt genau das: Bericht nötig, Bericht nicht da.
+            log("FEHLER: Der Bericht konnte NIRGENDS geschrieben werden (kein Platz, keine Rechte) — "
+                "Exit-Code 2. Die Bilder in shots/ bleiben, wo sie sind.")
+            return 2
         log(f"Galerie für den Menschen (mit present_file zeigbar): {(out_dir / 'galerie.html').resolve()}")
         return 3 if int(summary.get("screenshots_count") or 0) == 0 else 0
     except KeyboardInterrupt as e:
