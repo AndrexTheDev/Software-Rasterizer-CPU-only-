@@ -3,6 +3,35 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.35] — 2026-12-27
+
+### Behoben (Produktcode)
+- **`--check` behauptete eine Prüfsummen-Prüfung, die nie stattfand.** Die Zeile `Godot im Cache`
+  prüfte nur die **Existenz** von `.verified_sha512.json`. Stand darin
+  `"checksum": "unverified:keine Prüfsumme in SHA512-SUMS.txt"` (der Normalfall, wenn die
+  Prüfsummenliste nicht erreichbar war), meldete der Health-Check dennoch `(SHA-512 verifiziert)`.
+- **Fix:** `cached_binary_integrity()` liest den Nachweis und liefert vier ehrliche Zustände
+  (`SHA-512 verifiziert`, `SHA-512 NICHT verifiziert (<Grund>)`, `ohne Prüfsummen-Nachweis`,
+  `Prüfsummen-Nachweis unlesbar (<Fehler>)`); `--check` gibt genau das aus.
+- **Der Ausweich-Cache schwieg.** Ohne Kandidaten mit >= 1,2 GB freiem Platz legte
+  `ensure_godot_binary()` still einen `mkdtemp()`-Ordner an — der Download landete dann womöglich im
+  kleinen RAM-`tmpfs`, ohne Warnung und ohne `--check`-Zeile.
+- **Fix:** gemeinsame Wahl `godot_cache_dir()` mit Kennzeichnung „Ausweichordner“, laute Warnung im
+  Lauf (Pfad, Grund, Abhilfe `--work-dir`) und neue `--check`-Zeile `Godot-Download-Ziel` mit Pfad und
+  freiem Platz bzw. `FEHLT` samt Ausweichordner. Die Zeile legt nichts an.
+
+### Tests
+- **9 neue Kern-Tests (`TestCacheIntegrityHonesty`)**: unverifizierter Nachweis wird als nicht
+  verifiziert angezeigt, verifizierter als verifiziert, fehlender/kaputter Nachweis benannt ·
+  `cached_binary_integrity()` für alle Zustände · `godot_cache_dir()` mit/ohne Platz ·
+  `--check`-Zeile nennt Pfad und GB bzw. warnt mit `--work-dir`-Hinweis.
+- **393** Kern-Tests, **917** Prüfungen bei jedem Push
+  (Lint 423 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 393), macOS-Leg **407**.
+
+### Nicht geändert
+- Bedienung unverändert; ein tatsächlich verifizierter Cache wird weiter genutzt, ein unverifizierter
+  ebenfalls (er ist nutzbar) — nur die Aussage darüber stimmt jetzt. Version `1.4.35`.
+
 ## [1.4.34] — 2026-12-27
 
 ### Behoben (Produktcode)

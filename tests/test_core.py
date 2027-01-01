@@ -4153,6 +4153,113 @@ class TestToolDiagnosisHonesty(TmpMixin, unittest.TestCase):
         self.assertFalse([w for w in report["warnings"] if w.startswith("Kontaktblatt")], report["warnings"])
 
 
+class TestCacheIntegrityHonesty(TmpMixin, unittest.TestCase):
+    """v1.4.35: Der Health-Check darf keine Prüfsummen-Prüfung behaupten, die nie stattfand.
+
+    Anlass: `--check` zeigte „(SHA-512 verifiziert)“, sobald die Datei `.verified_sha512.json`
+    **existierte** — auch wenn darin `"checksum": "unverified:keine Prüfsumme in SHA512-SUMS.txt"`
+    stand. Nachweisbar mit einem Cache-Ordner, einer Datei `Godot_v…` und genau diesem Nachweis:
+    der Check meldete „SHA-512 verifiziert“ für ein nie geprüftes Binary.
+
+    Zweiter Teil: hatte kein Cache-Kandidat genug Platz, wählte `ensure_godot_binary()` still einen
+    `mkdtemp()`-Ordner (oft das kleine RAM-`tmpfs`) — ohne Warnung und ohne Zeile in `--check`.
+    """
+
+    def _run(self, *argv, env=None):
+        return subprocess.run([sys.executable, str(SCRIPT), *argv],
+                              capture_output=True, text=True, timeout=600, env=env)
+
+    def _cache_with(self, meta: str | None, name: str = "Godot_v4.7.2-stable_linux.x86_64") -> Path:
+        bin_dir = self.tmp / "work" / "godot_cache" / "4.7.2-stable"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        exe = bin_dir / name
+        exe.write_bytes(b"fakebinary")
+        exe.chmod(0o755)
+        meta_file = bin_dir / ".verified_sha512.json"
+        if meta is not None:
+            meta_file.write_text(meta, encoding="utf-8")
+        return exe
+
+    def _cache_row(self) -> dict:
+        r = self._run("--check", "--json-check", "--work-dir", str(self.tmp / "work"))
+        self.assertEqual(r.returncode, 0, "der Health-Check bleibt bei rc=0 (Auskunft, kein Gate)")
+        data = json.loads(r.stdout)
+        return next(c for c in data["components"] if c["name"] == "Godot im Cache")
+
+    # ---- Prüfsummen-Nachweis ----
+    def test_unverified_cache_binary_is_not_called_verified(self):
+        self._cache_with('{"checksum": "unverified:keine Prüfsumme in SHA512-SUMS.txt"}')
+        row = self._cache_row()
+        self.assertIn("NICHT verifiziert", row["info"])
+        self.assertIn("keine Prüfsumme", row["info"])
+        self.assertNotIn("— SHA-512 verifiziert", row["info"])
+
+    def test_verified_cache_binary_is_called_verified(self):
+        self._cache_with('{"checksum": "verified:abc123"}')
+        row = self._cache_row()
+        self.assertIn("— SHA-512 verifiziert", row["info"])
+
+    def test_cache_binary_without_record_says_so(self):
+        self._cache_with(None)
+        row = self._cache_row()
+        self.assertIn("ohne Prüfsummen-Nachweis", row["info"])
+        self.assertNotIn("verifiziert", row["info"])
+
+    def test_cache_binary_with_broken_record_says_unreadable(self):
+        self._cache_with("kein json")
+        row = self._cache_row()
+        self.assertIn("unlesbar", row["info"])
+
+    def test_integrity_helper_covers_all_four_states(self):
+        exe = self._cache_with('{"checksum": "verified:abc"}')
+        self.assertEqual(sg.cached_binary_integrity(exe), ("SHA-512 verifiziert", True))
+        (exe.parent / ".verified_sha512.json").write_text('{"checksum": "unverified:Grund X"}', encoding="utf-8")
+        text, ok = sg.cached_binary_integrity(exe)
+        self.assertFalse(ok)
+        self.assertIn("NICHT verifiziert", text)
+        self.assertIn("Grund X", text)
+        (exe.parent / ".verified_sha512.json").unlink()
+        self.assertEqual(sg.cached_binary_integrity(exe), ("ohne Prüfsummen-Nachweis", False))
+
+    # ---- Download-Ziel ----
+    def test_cache_dir_uses_work_base_when_space_is_available(self):
+        d, is_temp = sg.godot_cache_dir(self.tmp / "work")
+        self.assertFalse(is_temp)
+        self.assertEqual(d, self.tmp / "work" / "godot_cache")
+        self.assertTrue(d.is_dir())
+
+    def test_cache_dir_falls_back_loudly_when_nothing_has_space(self):
+        class Tiny:
+            free = 100 * 1024 ** 2  # 100 MB
+
+        with mock.patch.object(sg.shutil, "disk_usage", return_value=Tiny()):
+            d, is_temp = sg.godot_cache_dir(self.tmp / "work")
+        try:
+            self.assertTrue(is_temp, "ohne Platz muss der Ausweichordner erkennbar sein")
+            self.assertIn("godot_cache_", d.name)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_check_row_for_download_target_names_path_and_space(self):
+        (self.tmp / "work").mkdir(exist_ok=True)
+        name, ok, info = sg.godot_download_target_row(self.tmp / "work")
+        self.assertEqual(name, "Godot-Download-Ziel")
+        self.assertTrue(ok, info)
+        self.assertIn(str(self.tmp / "work" / "godot_cache"), info)
+        self.assertIn("GB frei", info)
+
+    def test_check_row_warns_about_temp_fallback(self):
+        class Tiny:
+            free = 100 * 1024 ** 2
+
+        with mock.patch.object(sg.shutil, "disk_usage", return_value=Tiny()):
+            name, ok, info = sg.godot_download_target_row(self.tmp / "work")
+        self.assertEqual(name, "Godot-Download-Ziel")
+        self.assertFalse(ok, info)
+        self.assertIn("Ausweichordner", info)
+        self.assertIn("--work-dir", info)
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 

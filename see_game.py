@@ -61,7 +61,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.34"
+VERSION = "1.4.35"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -1590,6 +1590,62 @@ def resolve_godot_tag(minor: Optional[str], explicit_ver: Optional[str]) -> str:
     return fallback or DEFAULT_GODOT_TAG
 
 
+def cached_binary_integrity(bin_path: Path) -> Tuple[str, bool]:
+    """Liest den Prüfsummen-Nachweis einer Cache-Binary und sagt ehrlich, was er belegt (v1.4.35).
+
+    Vorher genügte `--check` die **Existenz** von `.verified_sha512.json` für die Aussage
+    „SHA-512 verifiziert“ — auch dann, wenn darin `"checksum": "unverified:keine Prüfsumme in
+    SHA512-SUMS.txt"` stand. Damit behauptete der Health-Check eine Integritätsprüfung, die nie
+    stattgefunden hat (nachweisbar mit einem Cache-Ordner und einer Datei mit diesem Inhalt).
+
+    Rückgabe: (Text für die Anzeige, ist_wirklich_verifiziert).
+    """
+    meta = Path(bin_path).parent / ".verified_sha512.json"
+    if not meta.is_file():
+        return "ohne Prüfsummen-Nachweis", False
+    try:
+        data = json.loads(meta.read_text(encoding="utf-8", errors="replace"))
+        state = str(data.get("checksum") or "")
+    except Exception as e:
+        return f"Prüfsummen-Nachweis unlesbar ({type(e).__name__})", False
+    if state.startswith("verified:"):
+        return "SHA-512 verifiziert", True
+    if state.startswith("unverified:"):
+        reason = state.split(":", 1)[1].strip() or "Grund unbekannt"
+        return f"SHA-512 NICHT verifiziert ({reason})", False
+    if not state:
+        return "Prüfsummen-Nachweis ohne Prüfsumme", False
+    return f"SHA-512 NICHT verifiziert (unerwarteter Nachweis: {state[:40]})", False
+
+
+def godot_cache_dir(work_base: Path, create: bool = True) -> Tuple[Path, bool]:
+    """Wählt den Cache-Ordner für den Godot-Download (v1.4.35).
+
+    Rückgabe: (Ordner, ist_ausweich_temp). Vorher fiel die Wahl still auf `mkdtemp()` zurück, wenn
+    kein Kandidat genug Platz hatte — der Download landete dann womöglich im kleinen RAM-`tmpfs`,
+    ohne dass irgendwo stand, dass der Wunschordner verworfen wurde.
+    """
+    for cd in (Path(work_base) / "godot_cache", Path.home() / ".cache" / "game_sight" / "godot"):
+        try:
+            if create:
+                cd.resolve()
+                cd.mkdir(parents=True, exist_ok=True)
+                if shutil.disk_usage(cd).free / (1024 ** 3) >= 1.2:
+                    return cd, False
+            else:
+                # Nur nachsehen (kein mkdir in --check): ein noch nicht existierender Cache-Ordner
+                # ist in Ordnung, wenn der Elternordner genug Platz hat.
+                probe = cd if cd.exists() else cd.parent
+                if not probe.exists():
+                    continue
+                if shutil.disk_usage(probe).free / (1024 ** 3) >= 1.2:
+                    return cd, False
+        except Exception:
+            continue
+    tmp = Path(tempfile.mkdtemp(prefix="godot_cache_"))
+    return tmp, True
+
+
 def fetch_release_sums(tag: str, dest: Path) -> Dict[str, str]:
     """Lädt die offizielle SHA512-SUMS.txt einer Godot-Release (klein) und parst sie.
 
@@ -1766,17 +1822,12 @@ def ensure_godot_binary(args: argparse.Namespace, minor: Optional[str], work_bas
                 if minor is None or minor in vs:
                     return p, f"im PATH gefunden ({vs})"
     # Cache auf echter Festplatte (nicht im tmpfs /tmp, das oft nur 1 GB hat):
-    for cd in (work_base / "godot_cache", Path.home() / ".cache" / "game_sight" / "godot"):
-        try:
-            cd = cd.resolve()
-            cd.mkdir(parents=True, exist_ok=True)
-            if shutil.disk_usage(cd).free / (1024 ** 3) >= 1.2:
-                cache_dir = cd
-                break
-        except Exception:
-            continue
-    else:
-        cache_dir = Path(tempfile.mkdtemp(prefix="godot_cache_"))
+    cache_dir, cache_is_temp = godot_cache_dir(work_base)
+    if cache_is_temp:
+        log(f"WARNUNG: kein Godot-Cache-Ordner mit >= 1,2 GB freiem Platz gefunden "
+            f"({work_base / 'godot_cache'}, ~/.cache/game_sight/godot) — der Download "
+            f"({tag}) landet in einem temporären Ausweichordner: {cache_dir}. "
+            f"Bei zu wenig Platz bricht der Download ab; Abhilfe: --work-dir auf ein größeres Laufwerk.")
 
     # Wichtig (live per HTTP 206 verifiziert am 20.12.2026):
     # - Standard-ZIP auf GitHub heißt: Godot_v<tag>_linux.x86_64.zip (Binary ebenso flach im Archiv-Root)
@@ -5323,6 +5374,25 @@ def diagnose_module(label: str, module: str, fallback_hint: str) -> Tuple[str, b
                               f"Ursache beheben statt neu installieren")
 
 
+def godot_download_target_row(work_base: Path) -> Tuple[str, bool, str]:
+    """`--check`-Zeile für das Ziel eines Godot-Downloads (v1.4.35).
+
+    Sagt auch dann die Wahrheit, wenn kein Kandidat genug Platz hat und der Download in einen
+    temporären Ausweichordner ginge — vorher geschah das ohne jede Zeile in `--check`.
+    """
+    try:
+        cdir, is_temp = godot_cache_dir(work_base, create=False)
+        probe = cdir if cdir.exists() else cdir.parent
+        free = shutil.disk_usage(probe).free / (1024 ** 3)
+        if is_temp:
+            return ("Godot-Download-Ziel", False,
+                    f"kein Kandidat mit >= 1,2 GB frei -> Ausweichordner {cdir} ({free:.1f} GB frei); "
+                    f"Abhilfe: --work-dir auf ein größeres Laufwerk zeigen lassen")
+        return "Godot-Download-Ziel", True, f"{cdir} ({free:.1f} GB frei)"
+    except Exception as e:
+        return "Godot-Download-Ziel", False, f"nicht prüfbar: {e}"
+
+
 def run_check() -> int:
     """Environment health-check: tells the agent what is ready and what is missing."""
     global _JSON_CHECK_ACTIVE
@@ -5527,12 +5597,16 @@ def run_check() -> int:
         if cached:
             notes = []
             for c in cached[:3]:
-                notes.append(Path(c).name + (" (SHA-512 verifiziert)" if (Path(c).parent / ".verified_sha512.json").is_file() else ""))
+                status, _verified = cached_binary_integrity(Path(c))
+                notes.append(f"{Path(c).name} — {status}")
             results.append(("Godot im Cache", True, ", ".join(notes)))
         else:
             results.append(("Godot im Cache", False, "noch kein Binary geladen -> wird beim ersten Godot-Lauf geholt"))
     except Exception as e:
         results.append(("Godot im Cache", False, str(e)))
+
+    # Wohin würde ein Godot-Download gehen? (v1.4.35 — vorher schwieg der Ausweichordner)
+    results.append(godot_download_target_row(work_base_for_inspection()))
 
     try:
         rss = current_rss_mb()
