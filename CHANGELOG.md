@@ -3,6 +3,37 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.34] — 2026-12-27
+
+### Behoben (Produktcode)
+- **`--check` meldete jede Import-Panne als „nicht installiert“.** Die Zeilen `Pillow` und
+  `Playwright` fingen **jede** Ausnahme mit demselben Text ab. Ein installiertes, aber defektes
+  Pillow (`ImportError: libjpeg.so.62: cannot open shared object file`) wurde damit als „nicht
+  installiert“ ausgegeben — der Rat, es zu installieren, führt nie zum Ziel, weil die echte Ursache
+  nie genannt wird.
+- **Fix:** `diagnose_module()` unterscheidet jetzt drei Fälle — fehlt (Modul selbst nicht da) ·
+  unvollständig (fehlende Abhängigkeit, mit Namen) · installiert aber defekt (Typ + Meldung, plus
+  Hinweis, die Ursache zu beheben statt neu zu installieren). Gilt für Pillow und Playwright.
+- **Die Begründung für ein fehlendes Kontaktblatt fehlte im Bericht.** `BERICHT_FUER_AGENTEN.md`
+  verweist auf „siehe Begründung unter Fehler/Hinweise“, die Begründung
+  (`Pillow nicht verfügbar oder fehlgeschlagen …`) ging aber nur über `log()` an die Konsole — im
+  JSON-Modus nach stderr. `report.json`, `galerie.html` und der Markdown-Bericht enthielten nichts.
+- **Fix:** `make_contact_sheets()` nimmt ein optionales `problems`-Ziel, `write_reports()` übernimmt
+  diese Gründe in `warnings` (JSON, Galerie, Markdown, Konsole). Der Verweis im Bericht stimmt damit.
+
+### Tests
+- **7 neue Kern-Tests (`TestToolDiagnosisHonesty`)**: kaputtes Pillow → „defekt“ mit `libjpeg.so.62`
+  (und gerade **nicht** „nicht installiert“) · fehlendes Pillow → „nicht installiert“ ·
+  unvollständiges → nennt die fehlende Abhängigkeit · kaputtes Playwright → „defekt“ ·
+  `diagnose_module` direkt für alle Fälle · ohne Pillow steht die Begründung in `report.json` **und**
+  im Markdown · mit Pillow entsteht ein Blatt ohne erfundene Warnung.
+- **384** Kern-Tests, **899** Prüfungen bei jedem Push
+  (Lint 414 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 384), macOS-Leg **398**.
+
+### Nicht geändert
+- Bedienung unverändert; das Verhalten ohne Pillow (Godot-Fallback, sonst Einzelbilder) bleibt, nur
+  die Begründung ist jetzt auch maschinenlesbar. Version `1.4.34`.
+
 ## [1.4.33] — 2026-12-27
 
 ### Behoben (Produktcode)

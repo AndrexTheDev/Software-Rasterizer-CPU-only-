@@ -4033,6 +4033,126 @@ class TestExplicitGodotBinary(TmpMixin, unittest.TestCase):
                           "ohne --godot-bin/GODOT_BIN gibt es nichts zu prüfen")
 
 
+class TestToolDiagnosisHonesty(TmpMixin, unittest.TestCase):
+    """v1.4.34: „nicht installiert“ darf nicht heißen „kaputt installiert“.
+
+    Anlass: `--check` meldete für **jede** Ausnahme beim Import „nicht installiert“. Wer Pillow
+    installiert hat und beim Import an einer fehlenden Systembibliothek scheitert
+    (`ImportError: libjpeg.so.62: cannot open shared object file`), bekam also den Rat, etwas zu
+    installieren, das längst da ist — die Ursache blieb unsichtbar.
+
+    Zweiter Teil: die Begründung, warum **kein** Kontaktblatt entstand, ging nur über `log()` an die
+    Konsole (im JSON-Modus nach stderr). `report.json`/`galerie.html`/`BERICHT_FUER_AGENTEN.md`
+    verwiesen aber auf „siehe Begründung unter Fehler/Hinweise“ — wo nichts stand.
+    """
+
+    def _run(self, *argv, env=None):
+        return subprocess.run([sys.executable, str(SCRIPT), *argv],
+                              capture_output=True, text=True, timeout=600, env=env)
+
+    def _fake_module(self, name: str, body: str) -> str:
+        """Legt ein Python-Paket an, das beim Import genau `body` ausführt; gibt das PYTHONPATH zurück."""
+        root = self.tmp / ("fakepath_" + name.replace(".", "_"))
+        pkg = root / name
+        pkg.mkdir(parents=True, exist_ok=True)
+        (pkg / "__init__.py").write_text(body, encoding="utf-8")
+        return str(root)
+
+    def _env_with_path(self, path: str) -> dict:
+        env = dict(os.environ)
+        env["PYTHONPATH"] = path
+        return env
+
+    def _check_row(self, name: str, env=None) -> dict:
+        r = self._run("--check", "--json-check", env=env)
+        self.assertEqual(r.returncode, 0, "der Health-Check bleibt bei rc=0 (Auskunft, kein Gate)")
+        data = json.loads(r.stdout)
+        return next(c for c in data["components"] if c["name"] == name)
+
+    # ---- --check: Ursache statt Pauschalurteil ----
+    def test_broken_pillow_is_not_reported_as_missing(self):
+        path = self._fake_module("PIL", "raise ImportError('libjpeg.so.62: cannot open shared object file')\n")
+        row = self._check_row("Pillow", env=self._env_with_path(path))
+        self.assertFalse(row["ok"], row)
+        self.assertIn("defekt", row["info"])
+        self.assertIn("libjpeg.so.62", row["info"])
+        self.assertNotIn("nicht installiert", row["info"])
+
+    def test_missing_pillow_still_says_not_installed(self):
+        path = self._fake_module("PIL", "raise ModuleNotFoundError('No module named PIL', name='PIL')\n")
+        row = self._check_row("Pillow", env=self._env_with_path(path))
+        self.assertFalse(row["ok"], row)
+        self.assertIn("nicht installiert", row["info"])
+
+    def test_incomplete_pillow_names_the_missing_dependency(self):
+        path = self._fake_module("PIL", "raise ModuleNotFoundError('No module named jpeg_backend', name='jpeg_backend')\n")
+        row = self._check_row("Pillow", env=self._env_with_path(path))
+        self.assertFalse(row["ok"], row)
+        self.assertIn("unvollständig", row["info"])
+        self.assertIn("jpeg_backend", row["info"])
+
+    def test_broken_playwright_is_not_reported_as_missing(self):
+        path = self._fake_module("playwright", "raise RuntimeError('Symbol nicht gefunden: glibc 2.34')\n")
+        row = self._check_row("Playwright", env=self._env_with_path(path))
+        self.assertFalse(row["ok"], row)
+        self.assertIn("defekt", row["info"])
+        self.assertIn("glibc 2.34", row["info"])
+
+    def test_diagnose_module_covers_the_three_cases(self):
+        with mock.patch.object(sg.importlib, "import_module", side_effect=ModuleNotFoundError("x", name="PIL")):
+            label, ok, info = sg.diagnose_module("Pillow", "PIL", "Fallback")
+        self.assertEqual((label, ok), ("Pillow", False))
+        self.assertIn("nicht installiert", info)
+        with mock.patch.object(sg.importlib, "import_module", side_effect=OSError("kaputt")):
+            _, ok2, info2 = sg.diagnose_module("Pillow", "PIL", "Fallback")
+        self.assertFalse(ok2)
+        self.assertIn("OSError: kaputt", info2)
+
+    # ---- Kontaktblatt-Begründung im Bericht ----
+    def _shot(self) -> str:
+        p = self.tmp / "shot.png"
+        p.write_bytes(bytes.fromhex(
+            "89504e470d0a1a0a0000000d49484452000000010000000108020000009077"
+            "3dfa0000000c4944415408d763f8ffff3f0005fe02fea7357b9c0000000049454e44ae426082"))
+        return str(p)
+
+    def _res(self) -> dict:
+        return {"engine": "godot", "work_base": str(self.tmp), "project_meta": {"name": "Spiel"},
+                "records": [{"has_image": True, "png_path": self._shot(), "tag": "start", "frame": 1,
+                             "ui_texts": ["a"]}],
+                "runs": [{"tag": "start", "log_analysis": {"errors": []}}],
+                "warnings_report": [], "godot_bin": "", "resolution_used": None}
+
+    def _write(self, out: Path) -> dict:
+        args = sg.build_arg_parser().parse_args([])
+        args.engine = "godot"
+        return sg.write_reports(out, args, {"source_type": "local_project", "original_path": str(self.tmp)},
+                                self._res(), 1.0)
+
+    def test_contact_sheet_reason_reaches_the_report(self):
+        out = self.tmp / "out_broken_pil"
+        with mock.patch.dict(sys.modules, {"PIL": None}):
+            self._write(out)
+        report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["contact_sheets"], [])
+        joined = " ".join(report["warnings"])
+        self.assertIn("Kontaktblatt", joined)
+        self.assertIn("PIL", joined, "die Ursache muss im Bericht stehen, nicht nur im Log")
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertIn("Kontaktblatt", md)
+
+    def test_working_pillow_produces_sheets_without_warning(self):
+        try:
+            import PIL  # noqa: F401
+        except Exception:
+            self.skipTest("Pillow fehlt in dieser Umgebung")
+        out = self.tmp / "out_ok_pil"
+        summary = self._write(out)
+        self.assertTrue(summary["contact_sheets"], "mit Pillow muss ein Kontaktblatt entstehen")
+        report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        self.assertFalse([w for w in report["warnings"] if w.startswith("Kontaktblatt")], report["warnings"])
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 

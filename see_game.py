@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import importlib
 import json
 import math
 import os
@@ -60,7 +61,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.33"
+VERSION = "1.4.34"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -3018,6 +3019,7 @@ def make_contact_sheets(
     cols: int = 3,
     tile_w: int = 420,
     tile_h: int = 250,
+    problems: Optional[List[str]] = None,
 ) -> Tuple[List[str], Dict[int, Dict[str, Any]]]:
     """
     Baut nummerierte Kontaktblätter. Gibt (pfade_zu_bildern, legende_map_global_nr -> info) zurück.
@@ -3103,10 +3105,18 @@ def make_contact_sheets(
             sheet_paths.append(sp)
         return [str(p.resolve()) for p in sheet_paths], legend
     except Exception as e:
-        log(f"Pillow nicht verfügbar oder fehlgeschlagen ({e}) -> Kontaktblatt-Fallback über Godot Image-Klasse.")
+        _msg = (f"Kontaktblatt: Pillow nicht verfügbar oder fehlgeschlagen ({type(e).__name__}: {e}) "
+                f"-> Fallback über die Godot-Image-Klasse (ohne Schrift).")
+        log(_msg)
+        if problems is not None:
+            problems.append(_msg)
 
     if not godot_bin:
-        log("Fallback-Kontaktblatt nicht möglich (kein Pillow und kein Godot-Binary für die Image-Klasse) -> nenne Einzelbildpfade im Bericht.")
+        _msg = ("Kontaktblatt: weder Pillow noch ein Godot-Binary verfügbar -> es gibt KEIN "
+                "Sammelbild, nur die Einzelbilder (Pfade im Bericht).")
+        log(_msg)
+        if problems is not None:
+            problems.append(_msg)
         return [], legend
 
     # Fallback ohne Pillow: Godot --headless mit Image.create/blit_rect (Pixel funktionieren im headless-Image-Kontext!)
@@ -4584,9 +4594,11 @@ def write_reports(
     env_fb = res.get("env_for_tools") or make_isolated_env(Path(res.get("work_base") or tempfile.gettempdir()))
     wb = Path(res.get("work_base") or tempfile.gettempdir())
     sheet_paths: List[str] = []
+    sheet_problems: List[str] = []  # v1.4.34: Begründung landet im Bericht, nicht nur im Log
     legend: Dict[int, Dict[str, Any]] = {i: it for i, it in enumerate(items_for_sheet, 1)}
     if items_for_sheet:
-        sheet_paths, legend = make_contact_sheets(items_for_sheet, out_dir, godot_bin_for_fb, env_fb, wb)
+        sheet_paths, legend = make_contact_sheets(items_for_sheet, out_dir, godot_bin_for_fb, env_fb, wb,
+                                                  problems=sheet_problems)
         # Alte Kontaktblätter früherer Läufe wegräumen — nur wenn dieser Lauf selbst welche erzeugt hat.
         stale_sheets = remove_stale_outputs(out_dir, keep_shots=set(),
                                             keep_sheets={Path(p).resolve() for p in sheet_paths},
@@ -4609,6 +4621,10 @@ def write_reports(
         all_problems.append({"category": cat, "message": msg[:400], "location": (loc or "")[:240]})
 
     warnings_list: List[str] = list(res["warnings_report"])
+    # v1.4.34: Der Bericht verweist bei fehlendem Kontaktblatt auf „Fehler/Hinweise“ — dort muss die
+    # Begründung auch stehen. Vorher ging sie ausschließlich über log() an die Konsole (im JSON-Modus
+    # nach stderr) und fehlte in report.json/galerie.html/BERICHT_FUER_AGENTEN.md.
+    warnings_list.extend(sheet_problems)
     if _notes:
         warnings_list.append(
             "Der Bericht enthielt unbrauchbare Rohdaten (" + str(len(_notes)) + " Korrektur(en), z. B. "
@@ -5284,6 +5300,29 @@ def _check_work_root() -> Optional[str]:
     return getattr(_GS_ARGS, "work_dir", None) if "_GS_ARGS" in globals() else None
 
 
+def diagnose_module(label: str, module: str, fallback_hint: str) -> Tuple[str, bool, str]:
+    """Sagt ehrlich, WARUM ein Python-Modul nicht nutzbar ist (v1.4.34).
+
+    Vorher stand bei jeder Ausnahme „nicht installiert“ — auch wenn das Paket installiert war und
+    beim Import an einer fehlenden Systembibliothek scheiterte (z. B.
+    `ImportError: libjpeg.so.62: cannot open shared object file`). Wer dann das Paket einfach
+    aktualisiert, kommt nie weiter, weil die Ursache nie genannt wird.
+    """
+    try:
+        mod = importlib.import_module(module)
+        return label, True, str(getattr(mod, "__version__", "installiert"))
+    except ModuleNotFoundError as e:
+        missing = (getattr(e, "name", "") or "").strip()
+        top = module.split(".")[0]
+        if not missing or missing == top:
+            return label, False, f"nicht installiert -> {fallback_hint}"
+        return label, False, (f"unvollständig installiert (fehlt: {missing}) -> {fallback_hint}; "
+                              f"Paket {module} neu installieren statt nur zu aktualisieren")
+    except Exception as e:
+        return label, False, (f"installiert, aber defekt ({type(e).__name__}: {e}) -> {fallback_hint}; "
+                              f"Ursache beheben statt neu installieren")
+
+
 def run_check() -> int:
     """Environment health-check: tells the agent what is ready and what is missing."""
     global _JSON_CHECK_ACTIVE
@@ -5304,19 +5343,10 @@ def run_check() -> int:
     else:
         results.append(("Plattform", True, f"Linux ({platform.machine()}), voll unterstützt"))
 
-    # Pillow
-    try:
-        import PIL
-        results.append(("Pillow", True, getattr(PIL, "__version__", "installed")))
-    except Exception:
-        results.append(("Pillow", False, "nicht installiert -> Godot-Image-Fallback für Kontaktblätter"))
-
+    # Pillow — ehrliche Diagnose: fehlt / unvollständig / installiert aber defekt (v1.4.34)
+    results.append(diagnose_module("Pillow", "PIL", "Godot-Image-Fallback für Kontaktblätter"))
     # Playwright
-    try:
-        import playwright  # noqa: F401
-        results.append(("Playwright", True, "installiert"))
-    except Exception:
-        results.append(("Playwright", False, "nicht installiert -> Chromium-CLI-Fallback für Web-Screenshots"))
+    results.append(diagnose_module("Playwright", "playwright", "Chromium-CLI-Fallback für Web-Screenshots"))
 
     # Chromium / Chrome — ein ausdrückliches --chrome wird geprüft, nicht ignoriert (v1.4.32)
     chrome_arg = getattr(_GS_ARGS, "chrome", "") if "_GS_ARGS" in globals() else ""

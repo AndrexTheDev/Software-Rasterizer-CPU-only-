@@ -301,6 +301,16 @@ Der Standard-Ausgabeordner ist persistent (nicht im flüchtigen `/tmp`): auf Lin
 auf macOS `~/game_sight_out`, auf Windows `%LOCALAPPDATA%/game_sight_out`. Mit `--out` oder `GAME_SIGHT_OUT`
 übersteuerbar.
 
+## Neu in v1.4.34 — „nicht installiert“ heißt nicht mehr „kaputt installiert“ (384 Kern-Tests)
+
+| Bereich | Was v1.4.34 bringt |
+|---|---|
+| **Gefunden: `--check` diagnostizierte jede Import-Panne als „nicht installiert“** | Die Zeilen `Pillow` und `Playwright` fingen **jede** Ausnahme mit demselben Text ab. Reproduziert mit einem installierten, aber defekten Pillow (`ImportError: libjpeg.so.62: cannot open shared object file`): der Health-Check sagte trotzdem „nicht installiert -> Godot-Image-Fallback“. Wer daraufhin installiert oder aktualisiert, kommt nie weiter — die echte Ursache (fehlende Systembibliothek, unvollständige Installation) wurde nie genannt. |
+| **Korrigiert (`--check`)** | Neue Diagnose `diagnose_module()` unterscheidet drei Fälle: **fehlt** (`ModuleNotFoundError` auf das Paket selbst) → „nicht installiert“ · **unvollständig** (fehlende Abhängigkeit) → „unvollständig installiert (fehlt: jpeg_backend)“ · **installiert, aber defekt** → „installiert, aber defekt (ImportError: libjpeg.so.62 …)“ inklusive Hinweis, die Ursache zu beheben statt neu zu installieren. Gilt für Pillow **und** Playwright. |
+| **Gefunden: die Begründung fehlte genau dort, wo der Bericht auf sie verweist** | Ohne Kontaktblatt schreibt `BERICHT_FUER_AGENTEN.md`: „Es wurde kein zusammenhängendes Kontaktblatt erzeugt (siehe Begründung unter Fehler/Hinweise)“. Die Begründung (`Pillow nicht verfügbar oder fehlgeschlagen …`) ging aber nur über `log()` an die Konsole — im JSON-Modus nach stderr. In `report.json`, `galerie.html` und im Markdown-Bericht stand **nichts**. |
+| **Korrigiert (Bericht)** | `make_contact_sheets()` nimmt ein optionales `problems`-Ziel und meldet dort, *warum* es kein Blatt gibt (Pillow-Fehler inkl. Typ/Meldung, bzw. „weder Pillow noch Godot-Binary“). `write_reports()` übernimmt diese Gründe in `warnings` — also in JSON, Galerie, Markdown und Konsolenbericht. Der Verweis „siehe Begründung unter Fehler/Hinweise“ stimmt damit. |
+| **7 neue Tests** | `TestToolDiagnosisHonesty`: kaputtes Pillow wird als **defekt** (mit `libjpeg.so.62`) gemeldet, fehlendes als „nicht installiert“, unvollständiges nennt die fehlende Abhängigkeit, kaputtes Playwright als defekt · `diagnose_module` deckt die drei Fälle direkt ab · ohne Pillow enthält `report.json` **und** das Markdown die Begründung · mit Pillow entsteht ein Blatt **ohne** solche Warnung (keine erfundenen Warnungen). |
+
 ## Neu in v1.4.33 — auch die Godot-Binary wird geprüft, nicht nur gesucht (377 Kern-Tests)
 
 | Bereich | Was v1.4.33 bringt |
@@ -648,7 +658,7 @@ python3 see_game.py --project . --json-summary --guide
 
 ## Ehrliche Grenzen — was du wissen musst
 
-1. **Unterstützte Spielarten (Stand v1.4.33):** **Godot 4.x** — GDScript **und** C#/.NET auf Desktop (live getestet an 4.7.x; Binary-Auflösung und HTTP-200/206-Prüfungen für `4.3`, `4.4.1`, `4.5.2`, `4.6.3`, `4.7.2` belegt) — und **HTML5/Web-Spiele** (statisches JS/Canvas/WebGL, Vite-Builds sofern npm-Registry erreichbar, sowie **fertige Godot-Web-Exporte** mit `.wasm`/`.pck`).
+1. **Unterstützte Spielarten (Stand v1.4.34):** **Godot 4.x** — GDScript **und** C#/.NET auf Desktop (live getestet an 4.7.x; Binary-Auflösung und HTTP-200/206-Prüfungen für `4.3`, `4.4.1`, `4.5.2`, `4.6.3`, `4.7.2` belegt) — und **HTML5/Web-Spiele** (statisches JS/Canvas/WebGL, Vite-Builds sofern npm-Registry erreichbar, sowie **fertige Godot-Web-Exporte** mit `.wasm`/`.pck`).
 2. **Godot 3 (`config_version=3`):** Wird erkannt und gibt eine deutliche Warnung im Bericht aus, weil Game Sights Rendering-Aufrufe und Autoload für Godot 4 geschrieben sind. Für echte Godot-3-Projekte ist das Paket nicht optimiert.
 3. **C# / .NET (seit v1.1.0 live bewiesen — mit klaren Bedingungen):** C#-Projekte funktionieren jetzt end-to-end live (Kompilieren, Mono-Godot-Start, Button-Klick in C#-Methode, Screenshots des laufenden C#-Spiels — in unserer Suite getestet an einem C#-Projekt **ohne eigene `.csproj`** und mit abweichendem Projektnamen). Zu beachten:
    - **Kein C#-Web-Export:** Laut offizieller Godot-Doku (*"Projects written in C# using Godot 4 currently cannot be exported to the web platform"*) kann Game Sight C#-Projekte nur als **Linux-Desktop-Build mit Mono-Godot** starten, nicht über das Web-Modul.
@@ -658,7 +668,7 @@ python3 see_game.py --project . --json-summary --guide
 5. **3D auf CPU braucht Sekunden pro Frame.** `platformer_3d` lief auf Mesa llvmpipe teilweise bei ~0,5 s realer Wandzeit **pro Frame**. Deshalb macht Game Sight frühe Shots (`8,40`), kippt Frameschwellen in der Stichprobe notfalls durch `--per-scene-ms` um und bewahrt schon geschossene Bilder. Schwerste 3D-Spiele können trotzdem `Timeout=True` im Log haben — die fertigen Shots sind dann **trotzdem da**.
 6. **Weitere Engines (Unity, Unreal, Pygame) sind nicht eingebaut.** `pygame` ist in dieser Sandbox nicht installiert (geprüft: `ModuleNotFoundError`), Unity/Unreal verlangen schwere Installationen bzw. Lizenzen. Godot 4 + HTML5 decken die Spielprojekte ab, die Coding-Agenten in dieser Umgebung typischerweise bauen.
 7. **Bildannahme durch das zufällig zugewiesene Arena-Modell ist nicht in allen Sessions garantiert:** Laut offizieller Arena-Doku routet Agent Mode Sessions auf ein **zufällig gewähltes Modell** (das dir nicht angezeigt wird und bei drohendem Antwort-Fehler sogar automatisch gewechselt werden kann). Deshalb hat Game Sight sowohl kompakte Kontaktblätter als auch strukturierte Text-Infos UND den **ehrlichen Fallback**, falls `read_file` einem Modell keine Pixel in den Kontext liefert.
-8. **Plattform:** Das **Rendering** (Godot, HTML5, C#) ist nur auf **Linux** geprüft und unterstützt (Xvfb + Mesa llvmpipe, Chromium/SwiftShader) — für macOS/Windows gilt weiterhin: WSL2 oder Linux-Container. Die **engine-freie Logik** läuft dagegen in der CI zusätzlich auf **macOS** (377/377) und **Windows** (377/377, 25 POSIX-Tests übersprungen), inklusive `--check`, ZIP-Schutz, Berichten, Datei-Handling und dem echten `taskkill /T`-Pfad (Job `platform-windows`). **Nicht** abgedeckt: der Godot-/Web-Start ohne Xvfb.
+8. **Plattform:** Das **Rendering** (Godot, HTML5, C#) ist nur auf **Linux** geprüft und unterstützt (Xvfb + Mesa llvmpipe, Chromium/SwiftShader) — für macOS/Windows gilt weiterhin: WSL2 oder Linux-Container. Die **engine-freie Logik** läuft dagegen in der CI zusätzlich auf **macOS** (384/384) und **Windows** (384/384, 25 POSIX-Tests übersprungen), inklusive `--check`, ZIP-Schutz, Berichten, Datei-Handling und dem echten `taskkill /T`-Pfad (Job `platform-windows`). **Nicht** abgedeckt: der Godot-/Web-Start ohne Xvfb.
 9. **Flüchtige Dateisysteme verstehen:** In dieser Sandbox ist `/tmp` ein kleines **RAM-Dateisystem (tmpfs, ~1 GB)** und `/tmp` wie `/var/tmp` ist **nicht** Teil des persistenten Snapshots. Game Sight legt Arbeitskopien und Cache in `/var/tmp/game_sight_work` an (schnell, viel Platz, nach dem Lauf aufgeräumt — Cache kann liegen bleiben) und die fertigen Berichte/Bilder in `--out` (Empfehlung: `/home/user/...`, also im persistenten Workspace!). Beim Kopieren ins eigene Projekt auf GitHub niemals alles aus `/var/tmp` in ein Git-Repo kopieren.
 
 ## Testsuite selbst ausführen
@@ -680,7 +690,7 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
   python3 tests/run_tests.py --groups 12 --godot-demos-dir /var/tmp/godot_demos
   ```
   Die Demo-Assets landen **nicht** im Repo (Code MIT, Assets teils CC-BY — siehe `THIRD_PARTY_NOTICES.md`).
-- Zusätzliche Schnelltests ohne Engine: `python3 -m unittest discover -s tests -p "test_core.py" -v` (377 Tests, lokal gemessen 16–22 s; im CI 20–26 s)
+- Zusätzliche Schnelltests ohne Engine: `python3 -m unittest discover -s tests -p "test_core.py" -v` (384 Tests, lokal gemessen 18–24 s; im CI 22–28 s)
 - Läuft die Umgebung nicht (kein Xvfb/Browser/Netz für den Godot-Download), markiert die Suite die betroffenen Gruppen als **`[SKIP]` mit Begründung** statt als Fehler — der Exit-Code bleibt dann `0`. Auf dem CI-Runner laufen sie wirklich.
 - Härtetests auf einem echten Linux-Runner (kaputte/grenzwertige Projekte): `python3 tests/test_edge_godot.py -v` (braucht Xvfb) bzw. `python3 tests/test_edge_web.py -v` (braucht Playwright + Chromium).
 - Gruppe 10 exportiert ein reines Text-Fixture live zu einem Godot-HTML5-Web-Build und testet den Klick im Canvas. Dafür braucht sie offizielle Web-Export-Templates — am einfachsten holen mit:
@@ -696,12 +706,12 @@ python3 tests/run_tests.py --godot-demos-dir /pfad/zu/godot-demo-projekten --web
 
 | Job | Inhalt |
 |---|---|
-| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 377 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 55 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
+| `lint-and-core` | `compileall`, `ruff check .` (Konfiguration aus `pyproject.toml`), 384 `unittest`-Kern-Tests (Coverage-Bericht mit Schwelle 55 %), Suite-Gruppen 1 + 1b (ohne Engine), **Disk-voll-Test** (tmpfs) |
 | `godot-e2e` | Suite-Gruppen 2,3,4,6,7,9 + **12 (fünf offizielle Demos, spärlich geladen)** + `tests/test_edge_godot.py` (kaputte/grenzwertige Projekte) |
 | `godot-compat` | **älteste unterstützte Godot-Version (4.3-stable)** auf einer offiziellen Demo, **drei parallele Läufe mit gemeinsamem Cache** (`tests/check_parallel_runs.py`) + Tag-Tabelle gegen die echten Release-Tags (`tests/check_godot_tags.py`) |
 | `web-e2e` | Suite-Gruppen 5 + 11 + **10 (echter Godot-HTML5-Export im Browser)** + `tests/test_edge_web.py` (JS-Fehler, 404, Canvas ohne DOM-Button) |
 | `csharp-e2e` | Suite-Gruppe 8 (Mono-Godot + `dotnet build` auf der Kopie) |
-| `platform-windows` | **Windows** bei jedem Push (377 Kern-Tests ohne Engine, **Sonderdatei-/Shell-Tests sind POSIX-gebunden** — inkl. echtem `taskkill /T`-Timeout-Pfad). |
+| `platform-windows` | **Windows** bei jedem Push (384 Kern-Tests ohne Engine, **Sonderdatei-/Shell-Tests sind POSIX-gebunden** — inkl. echtem `taskkill /T`-Timeout-Pfad). |
 | `platform-macos` / `platform-macos-arm` | **macOS auf Abruf** (`workflow_dispatch`), beide über die gemeinsame Composite Action `.github/actions/core-suite`: `macos-13` und `macos-15-intel` (zwei unabhängige Warteschlangen — ein grüner Lauf genügt als Nachweis). **Zusätzlich jede Woche automatisch** über `macos-weekly.yml` (montags 05:17 UTC, dort **nur** `macos-15-intel` — ein hängender Queue-Job würde den Gesamtstatus blockieren): der macOS-Runner-Pool ist knapp, Pushes hingen dort länger als 15 Minuten in der Warteschlange und wurden von GitHub abgebrochen. Engine-Rendering bleibt Linux vorbehalten. |
 
 Die Ergebnisse werden über `tests/ci_annotate.py` als **Check-Run-Annotation** veröffentlicht. Das ist Absicht: CI-Rohlogs und Artifacts liegen bei GitHub auf Azure-Blob-Storage, das eine Agenten-Sandbox mit Netzwerk-Allowlist (nur `github.com`/`api.github.com`) nicht erreicht. Annotationen sind dagegen per API lesbar:
