@@ -61,7 +61,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.35"
+VERSION = "1.4.36"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -977,6 +977,133 @@ def _tree_size_bytes(root: Path, limit_bytes: int) -> int:
     return total
 
 
+def original_tree_fingerprint(root: Path, out_dir: Optional[Path] = None,
+                              max_files: int = 200_000) -> Dict[str, Any]:
+    """Fingerabdruck eines Projektordners für den Nachweis „Original unverändert“ (v1.4.36).
+
+    Zählt Dateien/Bytes und hasht die sortierte Liste `(relativer Pfad, Größe, mtime_ns)`. Das
+    erkennt Hinzufügen, Löschen, Ersetzen und Änderungen; es ist bewusst **kein** Inhalts-Hash
+    (der wäre bei großen Projekten zu teuer). `.git` und der eigene Ausgabeordner bleiben außen vor.
+    Leere Verzeichnisse zählen nicht mit (sie erscheinen nur über ihre Dateien) — im Bericht steht
+    deshalb „Dateien“, nicht „Einträge“.
+    """
+    root = Path(root)
+    out_abs = Path(out_dir).resolve() if out_dir else None
+    files = 0
+    total = 0
+    truncated = False
+    h = hashlib.sha256()
+    try:
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            d = Path(dirpath)
+            keep = []
+            for name in sorted(dirnames):
+                sub = d / name
+                if name == ".git":
+                    continue
+                try:
+                    if out_abs is not None and sub.resolve() == out_abs:
+                        continue
+                except Exception:
+                    pass
+                keep.append(name)
+            dirnames[:] = keep
+            for name in sorted(filenames):
+                f = d / name
+                try:
+                    st = f.lstat()
+                except Exception:
+                    continue
+                try:
+                    rel = f.relative_to(root).as_posix()
+                except Exception:
+                    rel = str(f)
+                files += 1
+                total += int(st.st_size)
+                h.update(f"{rel}\0{st.st_size}\0{st.st_mtime_ns}\n".encode("utf-8", "replace"))
+                if files >= max_files:
+                    truncated = True
+                    break
+            if truncated:
+                break
+    except Exception as e:  # pragma: no cover - exotische Dateisysteme
+        return {"files": files, "bytes": total, "sha256": "", "error": f"{type(e).__name__}: {e}"}
+    return {"files": files, "bytes": total, "sha256": h.hexdigest(), "truncated": truncated}
+
+
+def _n_files(n: Any) -> str:
+    """1 Datei / 2 Dateien — kleine Sache, aber im Bericht liest es sich sonst falsch."""
+    try:
+        return f"{int(n)} Datei" if int(n) == 1 else f"{int(n)} Dateien"
+    except Exception:
+        return "? Dateien"
+
+
+def _mb(n: Any) -> str:
+    try:
+        return f"{float(n) / (1024 ** 2):.1f} MB"
+    except Exception:
+        return "? MB"
+
+
+def original_untouched_note(src_info: Dict[str, Any]) -> str:
+    """Sagt, was der Bericht über das Original behaupten darf — mit oder ohne Beleg (v1.4.36).
+
+    Vorher stand `original_untouched: True` fest im Code und der Bericht behauptete „wurde nicht
+    verändert“, ohne dass irgendetwas geprüft wurde.
+    """
+    before = src_info.get("original_fingerprint_before")
+    after = src_info.get("original_fingerprint_after")
+    if not src_info.get("original_path"):
+        return ""
+    if before and after:
+        if src_info.get("original_untouched") is True:
+            return (f"Dein Originalprojekt wurde **nicht** verändert (geprüft: Fingerabdruck vor und "
+                    f"nach dem Lauf identisch — {_n_files(after.get('files'))}, {_mb(after.get('bytes'))}).")
+        extra = src_info.get("original_change_hint") or ""
+        return (f"**Achtung:** Dein Originalprojekt hat sich **während** des Laufs geändert "
+                f"({before.get('files')} -> {after.get('files')} Dateien, "
+                f"{_mb(before.get('bytes'))} -> {_mb(after.get('bytes'))}). "
+                f"{extra or 'Game Sight arbeitet ausschließlich auf der Kopie — die Änderung kam von außen (Editor, Build, git).'} "
+                f"Bitte prüfen, ob das erwartet war.")
+    return ("Dein Originalprojekt wurde nicht verändert (Game Sight arbeitet ausschließlich auf einer "
+            "Kopie; kein Fingerabdruck-Vergleich möglich).")
+
+
+def verify_original_untouched(src_info: Dict[str, Any], out_dir: Optional[Path] = None,
+                              work_base: Optional[Path] = None) -> Optional[str]:
+    """Misst das Original nach dem Lauf und setzt `original_untouched` ehrlich (v1.4.36).
+
+    Rückgabe: Warnung für den Bericht, wenn sich das Original während des Laufs geändert hat.
+    """
+    before = src_info.get("original_fingerprint_before")
+    path = src_info.get("original_path")
+    if not before or not path:
+        return None
+    try:
+        after = original_tree_fingerprint(Path(str(path)), out_dir)
+    except Exception as e:  # pragma: no cover - defensiv
+        src_info["original_fingerprint_error"] = f"{type(e).__name__}: {e}"
+        return None
+    src_info["original_fingerprint_after"] = after
+    same = (before.get("sha256") == after.get("sha256")
+            and before.get("files") == after.get("files")
+            and before.get("bytes") == after.get("bytes"))
+    src_info["original_untouched"] = bool(same)
+    if same:
+        return None
+    try:
+        if work_base is not None and Path(str(work_base)).resolve().is_relative_to(Path(str(path)).resolve()):
+            src_info["original_change_hint"] = ("Hinweis: dein --work-dir liegt INNERHALB des Projektordners — "
+                                                "die Änderungen dort stammen von Game Sight selbst und sind erwartet.")
+    except Exception:
+        pass
+    return (f"Original unverändert? NEIN — der Ordner {path} hat sich während des Laufs geändert "
+            f"({before.get('files')} -> {after.get('files')} Dateien, "
+            f"{_mb(before.get('bytes'))} -> {_mb(after.get('bytes'))}). Game Sight arbeitet nur auf "
+            f"einer Kopie, die Änderung kam also von außen.")
+
+
 def copy_project_to(src_dir: Path, dst_dir: Path, out_dir: Optional[Path] = None) -> List[str]:
     """Kopiert das Projekt isoliert. Gibt Hinweise zu übersprungenen Einträgen zurück (leer = alles kopiert)."""
     if dst_dir.exists():
@@ -1410,11 +1537,16 @@ def prepare_source(args: argparse.Namespace, run_dir: Path, out_dir: Path,
                     p = wsubs[0]
         if not copy_source:
             src_info.update({"source_type": "local_project", "original_path": str(p),
-                             "original_untouched": True, "copy_skipped": True})
+                             "copy_skipped": True})
+            # v1.4.36: auch der Dry-Run misst statt zu behaupten (er liest direkt im Original).
+            src_info["original_fingerprint_before"] = original_tree_fingerprint(p, out_dir)
+            src_info["original_untouched"] = True
             return p, src_info
         iso = run_dir / "isolated_copy"
+        # v1.4.36: Fingerabdruck VOR dem Kopieren — damit „Original unverändert“ belegbar ist.
+        src_info["original_fingerprint_before"] = original_tree_fingerprint(p, out_dir)
         note_copy_warnings(copy_project_to(p, iso, out_dir=out_dir), src_info)
-        src_info.update({"source_type": "local_project", "original_path": str(p), "original_untouched": True})
+        src_info.update({"source_type": "local_project", "original_path": str(p)})
         return iso, src_info
 
     # Automatische Suche in cwd und Workspace (/home/user)
@@ -1458,9 +1590,12 @@ def prepare_source(args: argparse.Namespace, run_dir: Path, out_dir: Path,
         )
     if not copy_source:
         src_info.update({"source_type": "auto_discovered", "found_at": str(chosen),
-                         "original_untouched": True, "copy_skipped": True})
+                         "copy_skipped": True})
+        src_info["original_fingerprint_before"] = original_tree_fingerprint(chosen, out_dir)
+        src_info["original_untouched"] = True
         return chosen, src_info
     iso = run_dir / "isolated_copy"
+    src_info["original_fingerprint_before"] = original_tree_fingerprint(chosen, out_dir)
     note_copy_warnings(copy_project_to(chosen, iso, out_dir=out_dir), src_info)
     src_info.update({
         "source_type": "auto_discovered", "found_at": str(chosen),
@@ -4811,7 +4946,8 @@ def write_reports(
     md.append("")
     md.append(f"- **Engine:** {('Godot ' + res.get('godot_version_str', '') if engine == 'godot' else ('Web/HTML5 (' + res.get('browser_backend', '') + ')'))}")
     md.append(f"- **Quelle:** `{proj_summary['source_hint_orig_path']}`")
-    md.append(f"- **Wie untersucht:** Ausschließlich auf einer **isolierten Kopie** (`{src_info.get('original_path') and 'Kopie aus --project' or 'Arbeitskopie in /var/tmp'}`)! Dein Originalprojekt im Workspace wurde **nicht** mit `.godot`, Builds oder Eingriffen verändert.")
+    _orig_note = original_untouched_note(src_info)
+    md.append(f"- **Wie untersucht:** Ausschließlich auf einer **isolierten Kopie** (`{src_info.get('original_path') and 'Kopie aus --project' or 'Arbeitskopie in /var/tmp'}`)! {_orig_note}")
     md.append(f"- **Ergebnis in Zahlen:** **{len(with_img)} echte Screenshots** auf **{len(sheet_paths)} Kontaktblatt/Blättern**, {len(all_problems)} gemeldete Fehlermeldung(en) aus Logs (gruppiert siehe unten), Laufzeit **{round(elapsed_s, 1)} s**.")
     md.append(f"- **Render-Weg:** `{proj_summary['render_method']}` bei Auflösung `{res.get('resolution_used')}` (2D/3D-Echtzeil-Pixel aus dem laufenden Viewport, nicht simulierte Mockups!).")
     if stale.get("shots") or stale.get("sheets"):
@@ -5030,7 +5166,7 @@ a {{ color:#7cb8ff; }}
 </style></head><body><div class="wrap">
 <h1>Game Sight — Visuelle Galerie</h1>
 <div class="meta">Projekt: <strong>{proj_name}</strong> · Quelle: <code>{_html_esc(proj_summary['source_hint_orig_path'])}</code><br>
-Untersucht wurde eine isolierte Kopie — dein Originalprojekt wurde nicht verändert. Laufzeit: {round(elapsed_s,1)}s.</div>
+Untersucht wurde eine isolierte Kopie — {_html_esc(md_plain(original_untouched_note(src_info) or "dein Originalprojekt wurde nicht verändert.", 400))} Laufzeit: {round(elapsed_s,1)}s.</div>
 <div class="badges">
 <span class="badge">Engine: {_html_esc(('Godot ' + res.get('godot_version','')) if engine == 'godot' else 'Web/HTML5')}</span>
 <span class="badge">{len(with_img)} Screenshots auf {len(sheet_paths)} Kontaktblatt/Blättern</span>
@@ -5864,6 +6000,12 @@ def run_dry_run(args: argparse.Namespace, work_base: Path, out_dir: Path) -> int
         for h in hints:
             log(f"Hinweis: {h}")
 
+        # v1.4.36: „original_untouched“ ist auch im Dry-Run ein Messwert, keine Zusage.
+        _dry_warn = verify_original_untouched(src_info, out_dir, work_base)
+        if _dry_warn:
+            problems.append(_dry_warn)
+            log("WARNUNG: " + _dry_warn)
+
         if args.json_summary:
             payload = {
                 "version": VERSION,
@@ -6051,6 +6193,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             res = inspect_web(iso, args, out_dir, work_base, run_dir)
 
         elapsed = time.time() - t_start
+        # v1.4.36: „Original unverändert“ wird gemessen, nicht behauptet.
+        _orig_warn = verify_original_untouched(src_info, out_dir, work_base)
+        if _orig_warn:
+            res.setdefault("warnings_report", []).append(_orig_warn)
+            log("WARNUNG: " + _orig_warn)
+        elif src_info.get("original_fingerprint_before") is not None:
+            log(f"Original unverändert (geprüft: {src_info.get('original_fingerprint_after', {}).get('files')} Dateien, "
+                f"Fingerabdruck vor/nach identisch).")
         summary = write_reports(out_dir, args, src_info, res, elapsed)
 
         if args.json_summary:
