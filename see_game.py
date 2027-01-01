@@ -62,7 +62,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.47"
+VERSION = "1.4.48"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -5271,6 +5271,18 @@ def write_reports(
         remove_sheets=False,
     )
 
+    # v1.4.48: Hat dieser Lauf keine Bilder, bleiben die Bilder eines früheren Laufs absichtlich liegen
+    # (so war es gedacht — ein Lauf ohne Bilder soll den alten Stand nicht löschen). Bisher sagte der
+    # Bericht dann „0 Screenshots“ und verwies trotzdem auf `shots/` als „alle Einzelbilder“: ein Agent
+    # hätte fremde Bilder als Ergebnis dieses Laufs präsentiert. Jetzt wird der Unterschied benannt.
+    leftover_shots: List[str] = []
+    if not with_img:
+        try:
+            leftover_shots = sorted(f.name for f in (out_dir / "shots").iterdir()
+                                    if f.is_file() and f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"))
+        except OSError:
+            leftover_shots = []
+
     items_for_sheet: List[Dict[str, Any]] = []
     rec_to_num: Dict[int, int] = {}
     for idx, r in enumerate(with_img, start=1):
@@ -5320,6 +5332,13 @@ def write_reports(
         all_problems.append({"category": cat, "message": msg[:400], "location": (loc or "")[:240]})
 
     warnings_list: List[str] = list(res["warnings_report"])
+    if leftover_shots:
+        warnings_list.append(
+            f"In `shots/` liegen {len(leftover_shots)} Bild(er) aus einem **früheren** Lauf "
+            f"({', '.join(leftover_shots[:3])}{' …' if len(leftover_shots) > 3 else ''}). Sie gehören "
+            f"NICHT zu diesem Lauf — dieser Lauf hat 0 Screenshots erzeugt. Bitte nicht als Ergebnis "
+            f"dieses Laufs zeigen.")
+
     # v1.4.34: Der Bericht verweist bei fehlendem Kontaktblatt auf „Fehler/Hinweise“ — dort muss die
     # Begründung auch stehen. Vorher ging sie ausschließlich über log() an die Konsole (im JSON-Modus
     # nach stderr) und fehlte in report.json/galerie.html/BERICHT_FUER_AGENTEN.md.
@@ -5429,6 +5448,8 @@ def write_reports(
         "screenshots_count": len(with_img),
         "contact_sheets": [str(Path(p).resolve()) for p in sheet_paths],
         "stale_removed": stale,
+        "stale_shots_from_earlier_runs": {"count": len(leftover_shots),
+                                          "files": leftover_shots[:20]},
         "warnings": warnings_list,
         "problems": all_problems,
         "problem_counts_by_cat": {},
@@ -5641,7 +5662,12 @@ def write_reports(
     md.append("- **Kontaktblatt-Dateien (zum Herunterladen oder erneuten Hochladen in einen anderen Chat — JPG/PNG sind offizielle Arena-Upload-Formate, Limit 25 MB/Datei):**")
     for sp in sheet_paths:
         md.append(f"  - `{sp}`")
-    md.append(f"- **Alle Einzelbilder in Originalgröße:** `{str((out_dir / 'shots').resolve())}`")
+    if leftover_shots:
+        md.append(f"- **`shots/` ist NICHT der Stand dieses Laufs:** dort liegen {len(leftover_shots)} "
+                  f"Bild(er) aus einem früheren Lauf. Dieser Lauf hat 0 Bilder erzeugt — zeige keine "
+                  f"dieser Dateien als Ergebnis.")
+    else:
+        md.append(f"- **Alle Einzelbilder in Originalgröße:** `{str((out_dir / 'shots').resolve())}`")
     md.append(f"- **Vollständige Logs und JSON-Daten:** `{str((out_dir / 'logs').resolve())}` und `{str((out_dir / 'report.json').resolve())}`")
     md.append("")
 
@@ -5744,6 +5770,10 @@ Untersucht wurde eine isolierte Kopie — {_html_esc(md_plain(original_untouched
         html.append("</details>")
 
     html.append(f'<details class="card" open><summary>Warnungen &amp; Fehler ({len(warnings_list)} Hinweise, {len(all_problems)} Fehlermeldungen)</summary>')
+    if leftover_shots:
+        html.append(f'<div class="warn">Achtung: In <code>shots/</code> liegen {len(leftover_shots)} '
+                    f'Bild(er) aus einem früheren Lauf. Dieser Lauf hat 0 Bilder erzeugt — diese Dateien '
+                    f'gehören NICHT zu diesem Lauf.</div>')
     for w in warnings_list[:20]:
         html.append(f'<div class="warn">{_html_esc(w)}</div>')
     if all_problems:
@@ -6871,6 +6901,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         lock_path = acquire_run_lock(out_dir, allow_parallel=bool(getattr(args, "allow_parallel", False)))
     except RunAlreadyActive as e:
         log(str(e))
+        # v1.4.48: Im Ausgabeordner kann der Bericht eines FRÜHEREN Laufs liegen. Er beschreibt diesen
+        # Lauf nicht — ohne diesen Satz hielt ein Agent ihn für das Ergebnis seines Aufrufs.
+        _old_md = out_dir / "BERICHT_FUER_AGENTEN.md"
+        if _old_md.exists():
+            log(f"Der dort liegende Bericht ({_old_md}) stammt von einem früheren Lauf und wurde NICHT "
+                f"überschrieben — er beschreibt diesen Aufruf nicht.")
         cleanup_run_dir(run_dir, False)
         cleanup_temp_work_root(work_base, work_info, getattr(args, "keep_work", False))
         return EXIT_ALREADY_RUNNING

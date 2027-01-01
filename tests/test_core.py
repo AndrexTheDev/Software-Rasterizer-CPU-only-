@@ -5728,6 +5728,122 @@ class TestReportWriteFailureKeepsImages(TmpMixin, unittest.TestCase):
         self.assertIn("Hinweise zum Bericht selbst", md.read_text(encoding="utf-8"))
 
 
+class TestStaleShotsAreNotMistaken(TmpMixin, unittest.TestCase):
+    """v1.4.48: Bilder eines früheren Laufs dürfen nicht als Ergebnis dieses Laufs durchgehen.
+
+    Anlass (Bug #52): Ein Lauf ohne Bilder lässt die Bilder des vorherigen Laufs absichtlich in
+    `shots/` liegen (das ist gewollt — ein Lauf ohne Bilder soll den alten Stand nicht löschen). Der
+    Bericht sagte dann aber „0 Screenshots“ und verwies gleichzeitig auf `shots/` als „alle
+    Einzelbilder“. Reproduziert mit drei alten PNGs im Ausgabeordner: `screenshots_count = 0`,
+    `shots/` mit 3 Dateien, **keine** Warnung — ein Agent hätte fremde Bilder als Ergebnis gezeigt.
+    """
+
+    def _old_shots(self, n: int = 3) -> list:
+        out = self.tmp / "out"
+        (out / "shots").mkdir(parents=True, exist_ok=True)
+        names = []
+        for i in range(1, n + 1):
+            p = out / "shots" / f"f{i:04d}.png"
+            p.write_bytes(TINY_PNG)
+            names.append(p.name)
+        return names
+
+    def _write(self, recs=None):
+        out = self.tmp / "out"
+        args = sg.build_arg_parser().parse_args([])
+        args.engine = "web"
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            summary = sg.write_reports(out, args,
+                                       {"source_type": "local_project", "original_path": str(self.tmp)},
+                                       {"engine": "web", "records": recs or [], "work_base": str(self.tmp),
+                                        "project_meta": {"name": "Spiel"}}, 1.0)
+        return out, summary
+
+    def test_old_shots_are_named_in_the_report(self):
+        self._old_shots(3)
+        out, _ = self._write()
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertIn("NICHT der Stand dieses Laufs", md, "der Bericht muss den Unterschied benennen")
+        self.assertNotIn("**Alle Einzelbilder in Originalgröße:**", md,
+                         "der Bericht darf nicht so tun, als wären es die Bilder dieses Laufs")
+
+    def test_json_names_the_stale_shots(self):
+        names = self._old_shots(3)
+        out, summary = self._write()
+        self.assertEqual(summary["stale_shots_from_earlier_runs"]["count"], 3)
+        self.assertEqual(summary["stale_shots_from_earlier_runs"]["files"], names)
+        data = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["stale_shots_from_earlier_runs"]["count"], 3)
+
+    def test_warning_is_raised(self):
+        self._old_shots(2)
+        _, summary = self._write()
+        hits = [w for w in summary["warnings"] if "früheren" in w and "NICHT" in w]
+        self.assertTrue(hits, f"die Warnung fehlt: {summary['warnings']!r}")
+
+    def test_gallery_shows_the_warning(self):
+        self._old_shots(2)
+        out, _ = self._write()
+        html = (out / "galerie.html").read_text(encoding="utf-8")
+        self.assertIn("aus einem früheren Lauf", html)
+        self.assertIn("NICHT zu diesem Lauf", html)
+
+    def test_own_images_are_not_called_stale(self):
+        out = self.tmp / "out"
+        (out / "shots").mkdir(parents=True, exist_ok=True)
+        recs = []
+        for i in range(2):
+            p = out / "shots" / f"eigen{i}.png"
+            p.write_bytes(TINY_PNG)
+            recs.append({"tag": "start", "label": f"eigen{i}", "shot_file": p.name, "png_path": str(p),
+                         "has_image": True, "loaded": True})
+        _, summary = self._write(recs)
+        self.assertEqual(summary["stale_shots_from_earlier_runs"]["count"], 0)
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertIn("**Alle Einzelbilder in Originalgröße:**", md)
+
+    def test_real_run_without_images_names_the_old_ones(self):
+        names = self._old_shots(3)
+        out = self.tmp / "out"
+        r = subprocess.run([sys.executable, str(SCRIPT),
+                            "--project", str(REPO_ROOT / "tests" / "fixtures" / "web_pixel_pilot"),
+                            "--engine", "web", "--quick", "--out", str(out),
+                            "--work-dir", str(self.tmp / "work")],
+                           capture_output=True, text=True, timeout=600)
+        self.assertIn(r.returncode, (0, 3), (r.stdout + r.stderr)[-500:])
+        if r.returncode == 3:  # kein Browser: dann bleiben die alten Bilder liegen
+            data = json.loads((out / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(data["screenshots_count"], 0)
+            self.assertEqual(data["stale_shots_from_earlier_runs"]["files"], names)
+        else:  # CI mit Browser: eigener Lauf ersetzt den alten Stand
+            data = json.loads((out / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(data["stale_shots_from_earlier_runs"]["count"], 0)
+
+    def test_lock_says_the_old_report_was_not_overwritten(self):
+        """v1.4.48 (Bug #53): rc 4 mit liegengebliebenem Bericht — der gehört zum alten Lauf."""
+        out, work = self.tmp / "out2", self.tmp / "work2"
+        out.mkdir(parents=True)
+        old_md = out / "BERICHT_FUER_AGENTEN.md"
+        old_md.write_text("# Bericht von gestern\n", encoding="utf-8")
+        lock = sg.acquire_run_lock(out)  # Sperre des eigenen Prozesses, bleibt bis zum finally
+        try:
+            r = subprocess.run([sys.executable, str(SCRIPT),
+                                "--project", str(REPO_ROOT / "tests" / "fixtures" / "web_pixel_pilot"),
+                                "--engine", "web", "--quick", "--out", str(out), "--work-dir", str(work)],
+                               capture_output=True, text=True, timeout=600)
+        finally:
+            sg.release_run_lock(lock)
+        self.assertEqual(r.returncode, 4, (r.stdout + r.stderr)[-500:])
+        text = r.stdout + r.stderr
+        self.assertIn("früheren Lauf", text, f"der Hinweis auf den alten Bericht fehlt: {text[-400:]!r}")
+        self.assertIn("NICHT", text)
+        self.assertEqual(old_md.read_text(encoding="utf-8"), "# Bericht von gestern\n",
+                         "der alte Bericht darf nicht überschrieben werden")
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 
