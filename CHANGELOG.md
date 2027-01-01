@@ -3,6 +3,31 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.42] — 2026-12-27
+
+### Behoben (Produktcode)
+- **Der Aufräumer kannte nur das Alter.** `prune_stale_run_dirs()` entschied über die mtime des
+  Ordners selbst; ein Lauf schreibt aber tief innen weiter (`isolated_copy/…`). Zusammen mit der Uhr
+  eines anderen Rechners (Netzlaufwerk) konnte so die Projektkopie eines **laufenden** Laufs gelöscht
+  werden.
+- **Fix:** jeder echte Lauf schreibt `.in_use.json` (PID, Host, `pid_start`, Startzeit) und entfernt
+  ihn am Ende; `run_dir_in_use()` liefert `live`/`foreign`/`stale`/`none`/`unreadable`. `live` bleibt
+  liegen (mit Begründung im Log), `foreign` wird nie angefasst (Regel aus v1.4.41).
+- **Alter zählt jetzt ab der jüngsten mtime im Baum** (gedeckelt auf 5000 Einträge): frischer Inhalt
+  tief innen schützt den Ordner.
+- `--keep-work` behält den Ordner **ohne** Marker zurück, damit er beim nächsten Lauf nicht als
+  „läuft noch“ gilt.
+
+### Nicht geändert
+- Schwellen (24 h leer / 72 h voll), Auswahl der Ordner (`run_*`), `--keep-work`. Ordner einer
+  älteren Version ohne Marker werden weiterhin nach Alter aufgeräumt. Version `1.4.42`.
+
+### Tests
+- **9 neue Kern-Tests** (`TestPruneRespectsRunningRuns`); der bestehende Helper
+  `TestStaleRunDirCleanup._mk` setzt jetzt auch die mtime der Inhalte (realistischer Rest-Ordner).
+- **459** Kern-Tests, **1049** Prüfungen bei jedem Push
+  (Lint 489 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 459), macOS-Leg **473**.
+
 ## [1.4.41] — 2026-12-27
 
 ### Behoben (Produktcode)

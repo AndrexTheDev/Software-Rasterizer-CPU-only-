@@ -61,7 +61,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.41"
+VERSION = "1.4.42"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -440,9 +440,100 @@ def run_proc(
     return p.returncode, out, err, timed_out
 
 
+RUN_MARKER_NAME = ".in_use.json"
+
+
+def mark_run_dir(run_dir: Path) -> None:
+    """Schreibt Host/PID/Startzeit in den Lauf-Ordner — „hier arbeitet gerade jemand“ (v1.4.42).
+
+    Vorher hatte der Aufräumer nur das Alter des Ordners als Signal. Auf einem Netzlaufwerk (oder bei
+    falsch gestellter Uhr eines anderen Rechners) konnte ein **laufender** Lauf damit alt aussehen und
+    samt Projektkopie gelöscht werden.
+    """
+    payload = {
+        "pid": os.getpid(),
+        "host": _host_now(),
+        "pid_start": _proc_start_ticks(os.getpid()),
+        "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "version": VERSION,
+    }
+    try:
+        atomic_write_text(Path(run_dir) / RUN_MARKER_NAME, _json_text(payload))
+    except OSError:
+        pass
+
+
+def unmark_run_dir(run_dir: Path) -> None:
+    """Entfernt den Marker wieder (best effort; `--keep-work` behält den Ordner ohne Marker)."""
+    try:
+        (Path(run_dir) / RUN_MARKER_NAME).unlink()
+    except OSError:
+        pass
+
+
+def run_dir_in_use(run_dir: Path) -> Dict[str, Any]:
+    """Ist dieser Lauf-Ordner gerade in Benutzung? (v1.4.42)
+
+    `state`: `"none"` (kein Marker, z. B. Ordner einer älteren Version) · `"live"` (Prozess lebt hier)
+    · `"foreign"` (Marker von einem **anderen Rechner** — nie anfassen) · `"stale"` (Prozess weg oder
+    PID wiederverwendet) · `"unreadable"` (Marker kaputt: im Zweifel wie „kein Marker“).
+    """
+    marker = Path(run_dir) / RUN_MARKER_NAME
+    if not marker.is_file():
+        return {"state": "none", "info": {}}
+    info = read_run_lock(marker) or {}
+    if not info:
+        return {"state": "unreadable", "info": {}}
+    host = str(info.get("host") or "")
+    if host and host != _host_now():
+        return {"state": "foreign", "info": info}
+    if not _pid_alive(info.get("pid")):
+        return {"state": "stale", "info": info, "reason": "Prozess läuft nicht mehr"}
+    ticks = info.get("pid_start")
+    if isinstance(ticks, int) and not _same_process(int(info.get("pid")), ticks):
+        return {"state": "stale", "info": info,
+                "reason": "PID lebt, gehört aber einem anderen Prozess (PID wiederverwendet)"}
+    return {"state": "live", "info": info}
+
+
+def _tree_latest_mtime(root: Path, max_entries: int = 5000) -> float:
+    """Jüngste mtime im Baum (höchstens `max_entries` Einträge) — Aktivitätssignal für den Aufräumer.
+
+    Die mtime des Ordners selbst bleibt beim Anlegen stehen; ein laufender Lauf schreibt aber tief
+    innen (`isolated_copy/…`) weiter. Deshalb zählt der ganze Baum, gedeckelt, damit ein riesiger
+    Rest-Ordner den Start nicht ausbremst.
+    """
+    newest = 0.0
+    try:
+        newest = root.stat().st_mtime
+    except OSError:
+        pass
+    count = 0
+    stack: List[Path] = [root]
+    while stack and count < max_entries:
+        d = stack.pop()
+        try:
+            entries = list(os.scandir(d))
+        except OSError:
+            continue
+        for e in entries:
+            count += 1
+            try:
+                m = e.stat(follow_symlinks=False).st_mtime
+                if m > newest:
+                    newest = m
+                if e.is_dir(follow_symlinks=False):
+                    stack.append(Path(e.path))
+            except OSError:
+                continue
+            if count >= max_entries:
+                break
+    return newest or time.time()
+
+
 def prune_stale_run_dirs(work_base: Path, min_age_hours: float = 24.0,
                          min_age_hours_full: float = 72.0) -> List[str]:
-    """Räumt Rest-Ordner abgebrochener Läufe auf.
+    """Räumt Rest-Ordner abgebrochener Läufe auf — aber keinen, in dem noch gearbeitet wird.
 
     Zwei Stufen, damit weder Platz noch fremder Inhalt unnötig verloren geht:
     - **leere** `run_*`-Ordner ab `min_age_hours` (24 h, wie bisher),
@@ -450,27 +541,43 @@ def prune_stale_run_dirs(work_base: Path, min_age_hours: float = 24.0,
       Ohne die zweite Stufe blieb eine komplette Projektkopie für immer liegen — bei wiederholten Läufen
       ein echter Plattenfresser (siehe Disk-voll-Test).
     Andere Ordner (`godot_cache`, `isolated_home`, …) werden nie angefasst.
+
+    v1.4.42: Das Alter allein war ein zu schwaches Signal. Ein Lauf-Ordner mit `.in_use.json` eines
+    **laufenden** Prozesses bleibt liegen, einer von einem **anderen Rechner** wird nie angefasst, und
+    das Alter zählt jetzt ab der jüngsten mtime **im Baum** (ein laufender Lauf schreibt tief innen).
     """
     removed: List[str] = []
     now = time.time()
     try:
-        for child in work_base.iterdir():
-            if not child.is_dir() or not child.name.startswith("run_"):
-                continue
-            try:
-                age_h = (now - child.stat().st_mtime) / 3600.0
-                is_empty = not any(child.iterdir())
-                if is_empty and age_h >= min_age_hours:
-                    child.rmdir()
-                    removed.append(child.name)
-                elif not is_empty and age_h >= min_age_hours_full:
-                    shutil.rmtree(child, ignore_errors=True)
-                    if not child.exists():
-                        removed.append(child.name)
-            except OSError:
-                continue
+        children = sorted(work_base.iterdir())
     except OSError:
         return removed
+    for child in children:
+        try:
+            if not child.is_dir() or not child.name.startswith("run_"):
+                continue
+            usage = run_dir_in_use(child)
+            state = usage.get("state")
+            info = usage.get("info") or {}
+            if state == "live":
+                log(f"Lauf-Ordner {child.name} gehört zu einem laufenden Prozess "
+                    f"(PID {info.get('pid')}) — bleibt unangetastet.")
+                continue
+            if state == "foreign":
+                log(f"Lauf-Ordner {child.name} stammt von einem anderen Rechner "
+                    f"(Host {info.get('host')}) — wird nicht angefasst.")
+                continue
+            age_h = (now - _tree_latest_mtime(child)) / 3600.0
+            is_empty = not any(child.iterdir())
+            if is_empty and age_h >= min_age_hours:
+                child.rmdir()
+                removed.append(child.name)
+            elif not is_empty and age_h >= min_age_hours_full:
+                shutil.rmtree(child, ignore_errors=True)
+                if not child.exists():
+                    removed.append(child.name)
+        except OSError:
+            continue
     return removed
 
 
@@ -6539,6 +6646,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     # v1.4.39: erst der echte Lauf braucht einen Lauf-Ordner (`prepare_source` legt ihn bei
     # --repo/--zip selbst an; die Auskunfts-Zweige oben kehren vorher zurück).
     run_dir.mkdir(parents=True, exist_ok=True)
+    mark_run_dir(run_dir)
     try:
         lock_path = acquire_run_lock(out_dir, allow_parallel=bool(getattr(args, "allow_parallel", False)))
     except RunAlreadyActive as e:
@@ -6677,6 +6785,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if _ACTIVE_PGIDS:
             log(f"Räume {len(_ACTIVE_PGIDS)} noch laufende Kindprozessgruppe(n) auf.")
             kill_active_children()
+        unmark_run_dir(run_dir)
         cleanup_run_dir(run_dir, args.keep_work)
         cleanup_temp_work_root(work_base, work_info, getattr(args, "keep_work", False))
 
