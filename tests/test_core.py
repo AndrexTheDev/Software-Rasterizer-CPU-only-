@@ -1602,8 +1602,10 @@ class TestRunLock(TmpMixin, unittest.TestCase):
 
     def test_stale_lock_of_dead_process_is_taken_over(self):
         lock = self.tmp / sg.LOCK_FILE_NAME
-        lock.write_text(json.dumps({"pid": self._dead_pid(), "host": "alt", "started": "gestern",
-                                    "out_dir": str(self.tmp)}), encoding="utf-8")
+        # v1.4.41: derselbe Host — eine Sperre eines *fremden* Rechners wird nicht mehr übernommen.
+        lock.write_text(json.dumps({"pid": self._dead_pid(), "host": sg._host_now(),
+                                    "started": "gestern", "out_dir": str(self.tmp)}),
+                        encoding="utf-8")
         got = sg.acquire_run_lock(self.tmp)
         self.assertEqual(got, lock)
         self.assertEqual(sg.read_run_lock(lock)["pid"], os.getpid())
@@ -1646,7 +1648,8 @@ class TestRunLock(TmpMixin, unittest.TestCase):
     def test_cli_refuses_with_exit_code_4(self):
         out = self.tmp / "out"
         out.mkdir()
-        (out / sg.LOCK_FILE_NAME).write_text(json.dumps({"pid": os.getpid(), "host": "h",
+        # v1.4.41: derselbe Host und eine *lebende* PID — sonst gilt die Sperre als Karteileiche.
+        (out / sg.LOCK_FILE_NAME).write_text(json.dumps({"pid": os.getpid(), "host": sg._host_now(),
                                                          "started": "jetzt", "out_dir": str(out)}),
                                              encoding="utf-8")
         r = subprocess.run([sys.executable, str(SCRIPT), "--project", str(self.tmp / "nix"),
@@ -4937,6 +4940,149 @@ class TestEmergencyReportLocation(TmpMixin, unittest.TestCase):
         self.assertFalse(data["out_dir_is_fallback"],
                          "dieser Bericht liegt im gewünschten --out, nicht in einem Ausweichort")
         self.assertTrue((out / "BERICHT_FUER_AGENTEN.md").is_file())
+
+
+class TestRunLockHonesty(TmpMixin, unittest.TestCase):
+    """v1.4.41: Die Sperrdatei wird nach Host und PID-Identität beurteilt.
+
+    Anlass: `acquire_run_lock()` schrieb den Host in `.game_sight.lock`, **verglich ihn aber nie**.
+    Auf einem Netzlaufwerk (oder in einem Container mit eigenem PID-Namensraum) heißt das:
+    - Die Sperre eines **anderen Rechners** wurde übernommen, sobald ihre PID hier nicht existierte —
+      zwei Rechner schreiben dann in dieselben `shots/` und `report.json`.
+    - Umgekehrt blockierte eine fremde Sperre, deren PID hier zufällig lebte, mit der irreführenden
+      Meldung „Es läuft bereits ein Game-Sight-Lauf".
+    Dazu: `_pid_alive()` prüfte Windows per Teilstring (`1234` in `12345`), und eine wiederverwendete
+    PID erbte die Sperre eines toten Laufs, weil nur die Zahl verglichen wurde. Der Cache-Lock macht
+    es daneben längst richtig („fremder Rechner -> im Zweifel respektieren").
+    """
+
+    def _lock(self, **fields) -> Path:
+        out = self.tmp / "out"
+        out.mkdir(exist_ok=True)
+        lock = out / sg.LOCK_FILE_NAME
+        payload = {"pid": 999999, "host": sg._host_now(),
+                   "started": "2026-12-27 10:00:00", "out_dir": str(out), "version": "1.4.41"}
+        payload.update(fields)
+        lock.write_text(json.dumps(payload), encoding="utf-8")
+        return lock
+
+    def test_foreign_lock_is_never_taken_over(self):
+        lock = self._lock(pid=999999, host="anderer-rechner.example")
+        before = lock.read_text(encoding="utf-8")
+        with self.assertRaises(sg.RunAlreadyActive) as ctx:
+            sg.acquire_run_lock(lock.parent)
+        msg = str(ctx.exception)
+        self.assertEqual(ctx.exception.state, "foreign")
+        self.assertIn("anderen Rechner", msg)
+        self.assertIn("NICHT automatisch", msg)
+        self.assertEqual(lock.read_text(encoding="utf-8"), before,
+                         "die fremde Sperre darf nicht verändert oder gelöscht werden")
+
+    def test_foreign_lock_with_a_live_local_pid_still_says_foreign(self):
+        lock = self._lock(pid=os.getpid(), host="anderer-rechner.example")
+        with self.assertRaises(sg.RunAlreadyActive) as ctx:
+            sg.acquire_run_lock(lock.parent)
+        self.assertEqual(ctx.exception.state, "foreign",
+                         "eine fremde Sperre ist fremd, egal ob die PID hier lebt")
+
+    def test_stale_lock_of_this_host_is_taken_over(self):
+        lock = self._lock(pid=999999)
+        path = sg.acquire_run_lock(lock.parent)
+        self.assertEqual(path, lock)
+        data = json.loads(lock.read_text(encoding="utf-8"))
+        self.assertEqual(data["pid"], os.getpid())
+        self.assertEqual(data["host"], sg._host_now())
+
+    @unittest.skipIf(os.name == "nt", "Startzeit-Ticks gibt es nur unter Linux (/proc)")
+    def test_recycled_pid_is_treated_as_stale(self):
+        ticks = sg._proc_start_ticks(os.getpid())
+        self.assertIsNotNone(ticks)
+        lock = self._lock(pid=os.getpid(), pid_start=int(ticks) + 4242)
+        path = sg.acquire_run_lock(lock.parent)
+        self.assertEqual(path, lock, "eine wiederverwendete PID darf nicht ewig blockieren")
+
+    @unittest.skipIf(os.name == "nt", "Startzeit-Ticks gibt es nur unter Linux (/proc)")
+    def test_a_real_run_with_matching_start_time_still_blocks(self):
+        ticks = sg._proc_start_ticks(os.getpid())
+        lock = self._lock(pid=os.getpid(), pid_start=ticks)
+        with self.assertRaises(sg.RunAlreadyActive) as ctx:
+            sg.acquire_run_lock(lock.parent)
+        self.assertEqual(ctx.exception.state, "busy")
+
+    def test_lock_payload_records_host_and_pid_start(self):
+        out = self.tmp / "out"
+        out.mkdir()
+        sg.acquire_run_lock(out)
+        data = json.loads((out / sg.LOCK_FILE_NAME).read_text(encoding="utf-8"))
+        self.assertEqual(data["host"], sg._host_now())
+        self.assertIn("pid_start", data, "ohne Startzeit ist die PID nicht eindeutig")
+
+    def test_unreadable_lock_blocks_while_fresh(self):
+        out = self.tmp / "out"
+        out.mkdir()
+        (out / sg.LOCK_FILE_NAME).write_text("{kaputt", encoding="utf-8")
+        with self.assertRaises(sg.RunAlreadyActive) as ctx:
+            sg.acquire_run_lock(out)
+        self.assertEqual(ctx.exception.state, "unreadable")
+        self.assertIn("nicht lesbar", str(ctx.exception))
+
+    def test_unreadable_old_lock_is_a_cartei_leiche(self):
+        out = self.tmp / "out"
+        out.mkdir()
+        lock = out / sg.LOCK_FILE_NAME
+        lock.write_text("{kaputt", encoding="utf-8")
+        old = time.time() - (sg.LOCK_STALE_SECONDS + 30)
+        os.utime(lock, (old, old))
+        self.assertEqual(sg.acquire_run_lock(out), lock)
+
+    def test_lock_usage_states(self):
+        self.assertEqual(sg.lock_usage(self.tmp / "gibt_es_nicht" / sg.LOCK_FILE_NAME)["state"], "free")
+        lock = self._lock(host="anderer-rechner.example")
+        self.assertEqual(sg.lock_usage(lock)["state"], "foreign")
+        lock = self._lock(pid=999999)
+        self.assertEqual(sg.lock_usage(lock)["state"], "stale")
+
+    def test_check_row_names_a_foreign_lock(self):
+        out = self.tmp / "out"
+        out.mkdir()
+        (out / sg.LOCK_FILE_NAME).write_text(json.dumps({
+            "pid": 999999, "host": "anderer-rechner.example",
+            "started": "2026-12-27 10:00:00", "out_dir": str(out)}), encoding="utf-8")
+        r = subprocess.run([sys.executable, str(SCRIPT), "--check", "--json-check", "--out", str(out)],
+                           capture_output=True, text=True, timeout=600)
+        data = json.loads(r.stdout)
+        row = next((c for c in data["components"] if c.get("name") == "Ausgabeordner-Sperre"), None)
+        self.assertIsNotNone(row)
+        self.assertFalse(row["ok"], f"eine fremde Sperre ist nicht „frei“: {row}")
+        self.assertIn("anderen Rechner", row["info"])
+
+    def test_check_row_frees_a_stale_lock(self):
+        out = self.tmp / "out"
+        out.mkdir()
+        (out / sg.LOCK_FILE_NAME).write_text(json.dumps({
+            "pid": 999999, "host": sg._host_now(),
+            "started": "2026-12-27 10:00:00", "out_dir": str(out)}), encoding="utf-8")
+        r = subprocess.run([sys.executable, str(SCRIPT), "--check", "--json-check", "--out", str(out)],
+                           capture_output=True, text=True, timeout=600)
+        data = json.loads(r.stdout)
+        row = next((c for c in data["components"] if c.get("name") == "Ausgabeordner-Sperre"), None)
+        self.assertTrue(row["ok"])
+        self.assertIn("wird übernommen", row["info"])
+
+    def test_windows_pid_check_is_exact(self):
+        class _R:
+            stdout = '"notepad.exe","12345","Console","1","1.234 K"\r\n'
+
+        real_run = sg.subprocess.run
+        try:
+            with mock.patch.object(sg, "_IS_WINDOWS", True), \
+                    mock.patch.object(sg.subprocess, "run", lambda *a, **k: _R()):
+                self.assertFalse(sg._pid_alive(1234),
+                                 "PID 1234 darf nicht als lebend gelten, nur weil 12345 in der Liste steht")
+                _R.stdout = '"notepad.exe","1234","Console","1","1.234 K"\r\n'
+                self.assertTrue(sg._pid_alive(1234))
+        finally:
+            sg.subprocess.run = real_run
 
 
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):

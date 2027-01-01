@@ -61,7 +61,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.40"
+VERSION = "1.4.41"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -785,21 +785,39 @@ LOCK_STALE_SECONDS = 10.0  # unlesbare Sperre gilt erst nach 10 s als Karteileic
 class RunAlreadyActive(RuntimeError):
     """Ein anderer Game-Sight-Lauf schreibt gerade in denselben Ausgabeordner."""
 
-    def __init__(self, lock_path: Path, info: Dict[str, Any]):
+    def __init__(self, lock_path: Path, info: Dict[str, Any], state: str = "busy",
+                 note: str = ""):
         self.lock_path = lock_path
         self.info = info
+        self.state = state
+        self.note = note
         super().__init__(self._message())
 
     def _message(self) -> str:
         pid = self.info.get("pid", "?")
         host = self.info.get("host", "?")
         started = self.info.get("started", "?")
-        out = self.info.get("out_dir", "?")
+        out = self.info.get("out_dir", self.lock_path.parent)
+        if self.state == "foreign":
+            # v1.4.41: auf einem geteilten Ordner ist die PID des anderen Rechners hier sinnlos.
+            return (f"Der Ausgabeordner {out} ist von einem Lauf auf einem **anderen Rechner** gesperrt "
+                    f"(Host {host}, PID {pid}, gestartet {started}). Ob dort noch etwas läuft, kann "
+                    f"Game Sight von hier aus nicht prüfen — deshalb wird diese Sperre NICHT "
+                    f"automatisch übernommen (sonst schrieben zwei Rechner in dieselben Bilder und "
+                    f"Berichte). Wenn du sicher bist, dass dort nichts mehr läuft: Sperre löschen "
+                    f"(rm '{self.lock_path}') oder bewusst parallel starten (--allow-parallel). "
+                    f"Andernfalls ein anderes --out wählen.")
+        if self.state == "unreadable":
+            return (f"Die Sperrdatei {self.lock_path} ist gerade nicht lesbar (ein anderer Lauf schreibt "
+                    f"sie vermutlich oder ein fremdes Werkzeug hat sie angelegt). Nichts wurde "
+                    f"verändert — bitte in ein paar Sekunden erneut versuchen. Bleibt sie bestehen: "
+                    f"rm '{self.lock_path}'.")
+        extra = f" {self.note}" if self.note else ""
         hint = ("Läuft der andere Lauf nicht mehr, kann die Sperre gelöscht werden: "
                 f"rm '{self.lock_path}'. Oder bewusst parallel starten: --allow-parallel.")
         return (f"Es läuft bereits ein Game-Sight-Lauf für den Ausgabeordner {out} "
                 f"(PID {pid} auf {host}, gestartet {started}) — Abbruch, damit sich die Berichte und "
-                f"Screenshots zweier Läufe nicht vermischen. {hint}")
+                f"Screenshots zweier Läufe nicht vermischen.{extra} {hint}")
 
 
 def _pid_alive(pid: Any) -> bool:
@@ -811,12 +829,20 @@ def _pid_alive(pid: Any) -> bool:
     if pid_i <= 0:
         return False
     if _IS_WINDOWS:
+        # v1.4.41: exakter Treffer statt Teilstring. Vorher galt PID 1234 als „lebt“, sobald
+        # 12345 in der Taskliste stand — eine tote Sperre konnte so ewig blockieren.
         try:
-            r = subprocess.run(["tasklist", "/FI", f"PID eq {pid_i}"], capture_output=True,
-                               text=True, encoding="utf-8", errors="replace", timeout=15)
-            return str(pid_i) in (r.stdout or "")
+            r = subprocess.run(["tasklist", "/FI", f"PID eq {pid_i}", "/FO", "CSV", "/NH"],
+                               capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=15)
+            out = r.stdout or ""
         except Exception:
             return True
+        for row in out.splitlines():
+            fields = [f.strip().strip('"') for f in row.split(",")]
+            if len(fields) >= 2 and fields[1] == str(pid_i):
+                return True
+        return False
     try:
         os.kill(pid_i, 0)
     except ProcessLookupError:
@@ -844,6 +870,58 @@ def _lock_is_old(lock_path: Path, min_age_s: float = LOCK_STALE_SECONDS) -> bool
         return False
 
 
+def _host_now() -> str:
+    """Rechnername, wie er in Sperrdateien steht (leer -> "?")."""
+    try:
+        return platform.node() or "?"
+    except Exception:  # pragma: no cover - defensiv
+        return "?"
+
+
+def lock_age_s(lock_path: Path) -> Optional[float]:
+    """Alter der Sperrdatei in Sekunden (None, wenn nicht messbar)."""
+    try:
+        return max(0.0, time.time() - lock_path.stat().st_mtime)
+    except OSError:
+        return None
+
+
+def lock_usage(lock_path: Path) -> Dict[str, Any]:
+    """Wer hält diese Sperre wirklich? (v1.4.41)
+
+    Rückgabe: `{"state": …, "info": …, "reason": …, "age_s": …}` mit `state`:
+      · `"free"`      — keine Sperrdatei
+      · `"busy"`      — gleicher Rechner, der Prozess lebt (und ist wirklich noch derselbe)
+      · `"foreign"`   — Sperre von einem **anderen Rechner**: hier nicht prüfbar
+      · `"stale"`     — Prozess weg oder PID inzwischen neu vergeben
+      · `"unreadable"`— leer/kaputt; erst nach `LOCK_STALE_SECONDS` übernehmbar
+
+    Anlass: `acquire_run_lock()` schrieb den Host in die Sperre, **verglich ihn aber nie** — auf
+    einem Netzlaufwerk wurde die Sperre eines anderen Rechners übernommen, sobald deren PID hier
+    nicht existierte (zwei Läufe schreiben dann in denselben Ordner). Der Cache-Lock machte es
+    daneben schon richtig („fremder Rechner -> im Zweifel respektieren“).
+    """
+    if not lock_path.exists():
+        return {"state": "free", "info": {}}
+    info = read_run_lock(lock_path) or {}
+    age = lock_age_s(lock_path)
+    if not info:
+        return {"state": "unreadable", "info": {}, "age_s": age,
+                "stale": age is not None and age >= LOCK_STALE_SECONDS}
+    host = str(info.get("host") or "")
+    if host and host != _host_now():
+        return {"state": "foreign", "info": info, "age_s": age}
+    pid = info.get("pid")
+    if not _pid_alive(pid):
+        return {"state": "stale", "info": info, "age_s": age,
+                "reason": "Prozess läuft nicht mehr"}
+    ticks = info.get("pid_start")
+    if isinstance(ticks, int) and not _same_process(int(pid), ticks):
+        return {"state": "stale", "info": info, "age_s": age,
+                "reason": "PID lebt, gehört aber einem anderen Prozess (PID wiederverwendet)"}
+    return {"state": "busy", "info": info, "age_s": age}
+
+
 def acquire_run_lock(out_dir: Path, allow_parallel: bool = False) -> Optional[Path]:
     """Sperrt den Ausgabeordner für diesen Lauf. Gibt den Sperrpfad zurück (oder None bei --allow-parallel).
 
@@ -856,7 +934,10 @@ def acquire_run_lock(out_dir: Path, allow_parallel: bool = False) -> Optional[Pa
     lock_path = out_dir / LOCK_FILE_NAME
     payload = {
         "pid": os.getpid(),
-        "host": platform.node() or "?",
+        "host": _host_now(),
+        # v1.4.41: Startzeit-Ticks machen die PID eindeutig (eine wiederverwendete PID erbt sonst
+        # die Sperre eines toten Laufs und blockiert den Ordner, bis der neue Prozess endet).
+        "pid_start": _proc_start_ticks(os.getpid()),
         "started": time.strftime("%Y-%m-%d %H:%M:%S"),
         "out_dir": str(out_dir),
         "version": VERSION,
@@ -865,15 +946,22 @@ def acquire_run_lock(out_dir: Path, allow_parallel: bool = False) -> Optional[Pa
         try:
             fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
         except FileExistsError:
-            info = read_run_lock(lock_path) or {}
+            usage = lock_usage(lock_path)
+            state = str(usage.get("state"))
+            info = usage.get("info") or {}
             if attempt == 1:
-                if info and not _pid_alive(info.get("pid")):
-                    log(f"Alte Sperre von PID {info.get('pid')} (Prozess läuft nicht mehr) wird übernommen.")
-                elif not info and _lock_is_old(lock_path):
+                if state == "stale":
+                    log(f"Alte Sperre von PID {info.get('pid')} wird übernommen "
+                        f"({usage.get('reason') or 'Prozess läuft nicht mehr'}).")
+                elif state == "unreadable" and usage.get("stale"):
                     # Leere/kaputte Sperre (Absturz beim Schreiben, fremdes Werkzeug): erst nach
                     # LOCK_STALE_SECONDS übernehmen — ein anderer Lauf schreibt sie evtl. gerade.
                     log(f"Unlesbare Sperre {lock_path.name} ist älter als {LOCK_STALE_SECONDS:.0f} s "
                         f"und wird als Karteileiche übernommen.")
+                elif state == "foreign":
+                    raise RunAlreadyActive(lock_path, info, state="foreign") from None
+                elif state == "unreadable":
+                    raise RunAlreadyActive(lock_path, info, state="unreadable") from None
                 else:
                     raise RunAlreadyActive(lock_path, info) from None
                 try:
@@ -881,7 +969,7 @@ def acquire_run_lock(out_dir: Path, allow_parallel: bool = False) -> Optional[Pa
                 except OSError:
                     pass
                 continue
-            raise RunAlreadyActive(lock_path, info) from None
+            raise RunAlreadyActive(lock_path, info, state=state) from None
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, indent=2)
         return lock_path
@@ -5903,14 +5991,36 @@ def run_check() -> int:
             pass
         else:
             lock_path = out_for_check / LOCK_FILE_NAME
-            info = read_run_lock(lock_path) if lock_path.exists() else None
-            if info and _pid_alive(info.get("pid")):
+            usage = lock_usage(lock_path)
+            state = str(usage.get("state"))
+            info = usage.get("info") or {}
+            if state == "free":
+                results.append(("Ausgabeordner-Sperre", True, f"{out_for_check} frei"))
+            elif state == "busy":
                 results.append(("Ausgabeordner-Sperre", False,
                                 f"{out_for_check} ist von PID {info.get('pid')} belegt (seit {info.get('started', '?')}) "
                                 f"-> dieser Lauf würde mit Exit-Code {EXIT_ALREADY_RUNNING} abbrechen; "
                                 f"entweder warten oder --allow-parallel/anderes --out nutzen"))
-            else:
-                results.append(("Ausgabeordner-Sperre", True, f"{out_for_check} frei"))
+            elif state == "foreign":
+                # v1.4.41: vorher stand hier „frei“, wenn die fremde PID lokal nicht existierte.
+                results.append(("Ausgabeordner-Sperre", False,
+                                f"{out_for_check} ist von einem **anderen Rechner** gesperrt "
+                                f"(Host {info.get('host')}, PID {info.get('pid')}, seit {info.get('started', '?')}) "
+                                f"-> von hier nicht prüfbar; ein Lauf würde mit Exit-Code "
+                                f"{EXIT_ALREADY_RUNNING} abbrechen. Sicher löschen: rm '{lock_path}'"))
+            elif state == "stale":
+                results.append(("Ausgabeordner-Sperre", True,
+                                f"{out_for_check} frei (alte Sperre von PID {info.get('pid')} wird "
+                                f"übernommen: {usage.get('reason') or 'Prozess läuft nicht mehr'})"))
+            else:  # unreadable
+                if usage.get("stale"):
+                    results.append(("Ausgabeordner-Sperre", True,
+                                    f"{out_for_check} frei (unlesbare Sperre älter als "
+                                    f"{LOCK_STALE_SECONDS:.0f} s gilt als Karteileiche)"))
+                else:
+                    results.append(("Ausgabeordner-Sperre", False,
+                                    f"{lock_path} ist gerade nicht lesbar (ein anderer Lauf schreibt "
+                                    f"sie evtl.) -> gleich erneut prüfen"))
     except Exception as e:
         results.append(("Ausgabeordner-Sperre", False, f"nicht prüfbar: {e}"))
 
