@@ -5188,6 +5188,97 @@ class TestPruneRespectsRunningRuns(TmpMixin, unittest.TestCase):
         self.assertIn("laufenden Prozess", text, f"das Überspringen muss begründet werden: {text!r}")
 
 
+class TestKeepWorkIsRespected(TmpMixin, unittest.TestCase):
+    """v1.4.43: `--keep-work` behält den Ordner wirklich — auch gegen den Aufräumer.
+
+    Anlass: `--keep-work` ließ den Lauf-Ordner stehen, entfernte aber den `.in_use.json`-Marker
+    (v1.4.42). Für `prune_stale_run_dirs()` sah der Ordner damit wie ein Rest aus und wurde nach 72 h
+    gelöscht — obwohl der Nutzer ihn ausdrücklich zum Nachsehen behalten hatte.
+    """
+
+    def _kept_dir(self, name: str, keep: bool = True, age_hours: float = 200,
+                  keep_content: str = "", host: Optional[str] = None) -> Path:
+        d = self.tmp / "work" / name
+        (d / "isolated_copy").mkdir(parents=True)
+        f = d / "isolated_copy" / "project.godot"
+        f.write_text("[application]\n", encoding="utf-8")
+        old = time.time() - age_hours * 3600
+        files = [f, d / "isolated_copy", d]
+        if keep:
+            marker = d / sg.KEEP_MARKER_NAME
+            marker.write_text(keep_content or json.dumps({
+                "kept": True, "reason": "keep-work", "host": host or sg._host_now(),
+                "pid": 1, "started": "2026-12-27 10:00:00"}), encoding="utf-8")
+            files.append(marker)
+        for fp in files:
+            os.utime(fp, (old, old))
+        return d
+
+    def test_kept_dir_survives_pruning(self):
+        d = self._kept_dir("run_behalten")
+        self.assertEqual(sg.prune_stale_run_dirs(self.tmp / "work"), [])
+        self.assertTrue(d.exists(), "ein mit --keep-work behaltenes Verzeichnis darf nicht gelöscht werden")
+
+    def test_kept_dir_of_another_host_survives_too(self):
+        d = self._kept_dir("run_behalten_fremd", host="anderer-rechner.example")
+        self.assertEqual(sg.prune_stale_run_dirs(self.tmp / "work"), [])
+        self.assertTrue(d.exists())
+
+    def test_broken_keep_marker_counts_as_kept(self):
+        """Im Zweifel behalten: ein kaputter Marker darf kein Löschen auslösen."""
+        d = self._kept_dir("run_behalten_kaputt", keep_content="{kaputt")
+        self.assertEqual(sg.prune_stale_run_dirs(self.tmp / "work"), [])
+        self.assertTrue(d.exists())
+
+    def test_rest_dir_without_keep_marker_is_still_removed(self):
+        d = self._kept_dir("run_rest", keep=False)
+        self.assertEqual(sg.prune_stale_run_dirs(self.tmp / "work"), ["run_rest"])
+        self.assertFalse(d.exists())
+
+    def test_pruning_reports_kept_dirs(self):
+        self._kept_dir("run_behalten")
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            sg.prune_stale_run_dirs(self.tmp / "work")
+        text = buf.getvalue()
+        self.assertIn("--keep-work behalten", text)
+        self.assertIn("rm -rf", text, "der Hinweis muss sagen, wie man sie wieder loswird")
+
+    def test_run_dir_kept_states(self):
+        self.assertEqual(sg.run_dir_kept(self.tmp / "gibt_es_nicht")["state"], "none")
+        d = self._kept_dir("run_zustand")
+        self.assertEqual(sg.run_dir_kept(d)["state"], "kept")
+        (d / sg.KEEP_MARKER_NAME).write_text("{kaputt", encoding="utf-8")
+        self.assertEqual(sg.run_dir_kept(d)["state"], "unreadable")
+
+    def test_keep_work_run_leaves_a_keep_marker(self):
+        fixture = REPO_ROOT / "tests" / "fixtures" / "web_pixel_pilot"
+        self.assertTrue(fixture.is_dir(), "Web-Fixture fehlt")
+        work, out = self.tmp / "w", self.tmp / "out"
+        r = subprocess.run([sys.executable, str(SCRIPT), "--project", str(fixture), "--engine", "web",
+                            "--quick", "--work-dir", str(work), "--out", str(out), "--keep-work"],
+                           capture_output=True, text=True, timeout=600)
+        self.assertIn(r.returncode, (0, 3), r.stdout[-400:] + r.stderr[-400:])
+        runs = sorted(work.glob("run_*"))
+        self.assertTrue(runs)
+        for d in runs:
+            self.assertTrue((d / sg.KEEP_MARKER_NAME).is_file(),
+                            "--keep-work muss den Ordner als „behalten“ markieren")
+            self.assertFalse((d / sg.RUN_MARKER_NAME).exists(),
+                             "der In-Benutzung-Marker darf nach dem Lauf nicht stehen bleiben")
+
+    def test_normal_run_leaves_no_keep_marker(self):
+        fixture = REPO_ROOT / "tests" / "fixtures" / "web_pixel_pilot"
+        work, out = self.tmp / "w2", self.tmp / "out2"
+        subprocess.run([sys.executable, str(SCRIPT), "--project", str(fixture), "--engine", "web",
+                        "--quick", "--work-dir", str(work), "--out", str(out)],
+                       capture_output=True, text=True, timeout=600)
+        self.assertEqual(sorted(work.glob("run_*")), [],
+                         "ohne --keep-work bleibt kein Lauf-Ordner zurück")
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 
