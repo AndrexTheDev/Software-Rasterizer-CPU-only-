@@ -3,6 +3,28 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.45] — 2026-12-27
+
+### Behoben (Produktcode)
+- **`--dry-run` und `--list-projects` haben gelöscht.** Das Aufräumen lief vor den Auskunfts-Zweigen;
+  ein 100 h alter `run_rest_alt` war nach einem Dry-Run weg (samt Projektkopie). Beide Modi sagen seit
+  v1.4.39, dass sie nichts anlegen — gelöscht haben sie trotzdem, ohne ein Wort darüber.
+- **Fix:** `prune_stale_run_dirs(..., delete=False)` beantwortet nur „was würde weg?“ (keine Löschung,
+  kein Log). Die Auskunfts-Zweige nutzen das; gelöscht wird erst im echten Lauf.
+- **Fix (Sichtbarkeit):** Bleibt etwas liegen, sagt der Dry-Run es —
+  `Auskunftsmodus: es wird nichts gelöscht — 2 Rest-Ordner … bleiben liegen (…); ein echter Lauf räumt
+  sie auf.` Stille wäre die nächste Halbwahrheit.
+
+### Nicht geändert
+- Schwellen (24 h leer / 72 h voll), Behalten-Marker, Regel für lebende und fremde Läufe; `--check`
+  kehrte schon vorher zurück und fasst weiterhin nichts an. Version `1.4.45`.
+
+### Tests
+- **7 neue Kern-Tests** (`TestInfoModesDoNotPrune`), inkl. Gegenprobe, dass ein echter Lauf weiterhin
+  aufräumt.
+- **482** Kern-Tests, **1095** Prüfungen bei jedem Push
+  (Lint 512 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 482), macOS-Leg **496**.
+
 ## [1.4.44] — 2026-12-27
 
 ### Behoben (Produktcode)

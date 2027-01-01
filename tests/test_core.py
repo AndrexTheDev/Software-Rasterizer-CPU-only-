@@ -5387,6 +5387,98 @@ class TestUnreadableMarkersAreHonest(TmpMixin, unittest.TestCase):
         self.assertIn("+2 weitere", line, f"was nicht genannt wird, muss gezählt werden: {line!r}")
 
 
+class TestInfoModesDoNotPrune(TmpMixin, unittest.TestCase):
+    """v1.4.45: `--dry-run` und `--list-projects` beantworten nur eine Frage — sie löschen nichts.
+
+    Anlass (Bug #49): Das Aufräumen lief **vor** den Auskunfts-Zweigen. Beide Modi versprechen seit
+    v1.4.39, nichts anzulegen — sie haben aber Rest-Ordner früherer Läufe entfernt, samt Projektkopie.
+    Reproduziert mit einem 100 h alten `run_rest_alt`:
+
+        vorher: ['run_rest_alt']  →  --dry-run  →  nachher: LEER
+
+    Wer also nur fragte „ist das Spiel startbar?“, verlor dabei die Kopie eines abgebrochenen Laufs,
+    die er noch ansehen wollte. Regel jetzt: Auskunft heißt Auskunft — und wenn etwas liegen bleibt,
+    sagt Game Sight es.
+    """
+
+    def _rest(self, name: str, empty: bool = False, age_hours: float = 100) -> Path:
+        d = self.tmp / "work" / name
+        d.mkdir(parents=True)
+        files = [d]
+        if not empty:
+            (d / "isolated_copy").mkdir()
+            f = d / "isolated_copy" / "project.godot"
+            f.write_text("[application]\n", encoding="utf-8")
+            files += [f, d / "isolated_copy"]
+        old = time.time() - age_hours * 3600
+        for fp in files:
+            os.utime(fp, (old, old))
+        return d
+
+    def _cli(self, *args):
+        return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
+                              timeout=600)
+
+    def test_prune_with_delete_false_leaves_everything(self):
+        empty = self._rest("run_rest_leer", empty=True)
+        full = self._rest("run_rest_voll")
+        pending = sg.prune_stale_run_dirs(self.tmp / "work", delete=False)
+        self.assertEqual(sorted(pending), ["run_rest_leer", "run_rest_voll"],
+                         "die Frage „was würde weg?“ muss beantwortet werden")
+        self.assertTrue(empty.exists() and full.exists(), "ohne delete darf nichts verschwinden")
+
+    def test_prune_with_delete_false_is_silent(self):
+        """Ein Auskunftsmodus, der über aufgeräumte Ordner redet, wäre eine falsche Zusage."""
+        self._rest("run_rest_voll")
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            sg.prune_stale_run_dirs(self.tmp / "work", delete=False)
+        self.assertEqual(buf.getvalue(), "", f"delete=False darf nichts loggen: {buf.getvalue()!r}")
+
+    def test_dry_run_keeps_stale_run_dir(self):
+        d = self._rest("run_rest_alt")
+        r = self._cli("--project", str(REPO_ROOT / "tests" / "fixtures" / "web_pixel_pilot"),
+                      "--engine", "web", "--dry-run", "--work-dir", str(self.tmp / "work"),
+                      "--out", str(self.tmp / "out"))
+        self.assertIn(r.returncode, (0, 1), (r.stdout + r.stderr)[-400:])
+        self.assertTrue(d.exists(), "der Dry-Run darf keinen Rest-Ordner löschen")
+
+    def test_dry_run_reports_pending_stale_dirs(self):
+        self._rest("run_rest_alt")
+        r = self._cli("--project", str(REPO_ROOT / "tests" / "fixtures" / "web_pixel_pilot"),
+                      "--engine", "web", "--dry-run", "--work-dir", str(self.tmp / "work"),
+                      "--out", str(self.tmp / "out"))
+        text = r.stdout + r.stderr
+        self.assertIn("nichts gelöscht", text, f"der Hinweis fehlt: {text[-500:]!r}")
+        self.assertIn("1 Rest-Ordner", text)
+        self.assertIn("run_rest_alt", text)
+
+    def test_list_projects_keeps_stale_run_dir(self):
+        d = self._rest("run_rest_alt")
+        r = self._cli("--list-projects", "--work-dir", str(self.tmp / "work"),
+                      "--out", str(self.tmp / "out"))
+        self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-400:])
+        self.assertTrue(d.exists(), "--list-projects darf keinen Rest-Ordner löschen")
+
+    def test_check_mode_keeps_stale_run_dir(self):
+        d = self._rest("run_rest_alt")
+        r = self._cli("--check", "--work-dir", str(self.tmp / "work"), "--out", str(self.tmp / "out"))
+        self.assertTrue(d.exists(), "--check schreibt (und löscht) nichts")
+        self.assertNotIn("Aufgeräumt:", r.stdout + r.stderr)
+
+    def test_real_run_still_prunes(self):
+        """Gegenprobe: die Auskunftssperre darf das Aufräumen nicht dauerhaft abschalten."""
+        d = self._rest("run_rest_alt")
+        r = self._cli("--project", str(REPO_ROOT / "tests" / "fixtures" / "web_pixel_pilot"),
+                      "--engine", "web", "--quick", "--work-dir", str(self.tmp / "work"),
+                      "--out", str(self.tmp / "out"))
+        self.assertIn(r.returncode, (0, 3), (r.stdout + r.stderr)[-400:])
+        self.assertFalse(d.exists(), "ein echter Lauf räumt Rest-Ordner weiterhin auf")
+        self.assertIn("Aufgeräumt: Rest-Ordner run_rest_alt", r.stdout + r.stderr)
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 

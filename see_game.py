@@ -62,7 +62,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.44"
+VERSION = "1.4.45"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -582,7 +582,7 @@ def _shell_hint_path(path: Path) -> str:
 
 
 def prune_stale_run_dirs(work_base: Path, min_age_hours: float = 24.0,
-                         min_age_hours_full: float = 72.0) -> List[str]:
+                         min_age_hours_full: float = 72.0, delete: bool = True) -> List[str]:
     """Räumt Rest-Ordner abgebrochener Läufe auf — aber keinen, in dem noch gearbeitet wird.
 
     Zwei Stufen, damit weder Platz noch fremder Inhalt unnötig verloren geht:
@@ -595,7 +595,11 @@ def prune_stale_run_dirs(work_base: Path, min_age_hours: float = 24.0,
     v1.4.42: Das Alter allein war ein zu schwaches Signal. Ein Lauf-Ordner mit `.in_use.json` eines
     **laufenden** Prozesses bleibt liegen, einer von einem **anderen Rechner** wird nie angefasst, und
     das Alter zählt jetzt ab der jüngsten mtime **im Baum** (ein laufender Lauf schreibt tief innen).
+
+    v1.4.44: `delete=False` beantwortet nur die Frage „was würde aufgeräumt?“ — nichts wird angefasst
+    und nichts geloggt. Genau das brauchen `--dry-run` und `--list-projects` (v1.4.45).
     """
+    _say = log if delete else (lambda *_a, **_k: None)
     removed: List[str] = []
     kept: List[str] = []
     kept_broken: List[str] = []
@@ -622,29 +626,32 @@ def prune_stale_run_dirs(work_base: Path, min_age_hours: float = 24.0,
             state = usage.get("state")
             info = usage.get("info") or {}
             if state == "live":
-                log(f"Lauf-Ordner {child.name} gehört zu einem laufenden Prozess "
+                _say(f"Lauf-Ordner {child.name} gehört zu einem laufenden Prozess "
                     f"(PID {info.get('pid')}) — bleibt unangetastet.")
                 continue
             if state == "foreign":
-                log(f"Lauf-Ordner {child.name} stammt von einem anderen Rechner "
+                _say(f"Lauf-Ordner {child.name} stammt von einem anderen Rechner "
                     f"(Host {info.get('host')}) — wird nicht angefasst.")
                 continue
             if state == "unreadable":
                 # v1.4.44: Ein kaputter .in_use.json ist kein Beweis, dass dort niemand arbeitet
                 # (0-Byte-Platzhalter auf einem Netzlaufwerk, fremde Schreibweise, von Hand editiert).
                 # Vorher fiel dieser Fall durch und der Ordner wurde nach 72 h gelöscht.
-                log(f"Lauf-Ordner {child.name}: der Marker {RUN_MARKER_NAME} ist unlesbar — "
+                _say(f"Lauf-Ordner {child.name}: der Marker {RUN_MARKER_NAME} ist unlesbar — "
                     f"bleibt liegen, bitte selbst prüfen: {child}")
                 continue
             age_h = (now - _tree_latest_mtime(child)) / 3600.0
             is_empty = not any(child.iterdir())
             if is_empty and age_h >= min_age_hours:
-                child.rmdir()
+                if delete:
+                    child.rmdir()
                 removed.append(child.name)
             elif not is_empty and age_h >= min_age_hours_full:
-                shutil.rmtree(child, ignore_errors=True)
-                if not child.exists():
-                    removed.append(child.name)
+                if delete:
+                    shutil.rmtree(child, ignore_errors=True)
+                    if child.exists():  # teilweise gesperrt: nicht als „weg“ melden
+                        continue
+                removed.append(child.name)
         except OSError:
             continue
     if kept:
@@ -654,20 +661,20 @@ def prune_stale_run_dirs(work_base: Path, min_age_hours: float = 24.0,
         targets = " ".join(_shell_hint_path(work_base / name) for name in shown)
         rest = len(kept) - len(shown)
         verb = "wurde" if len(kept) == 1 else "wurden"
-        log(f"{len(kept)} Lauf-Ordner {verb} mit --keep-work behalten und "
+        _say(f"{len(kept)} Lauf-Ordner {verb} mit --keep-work behalten und "
             f"{'bleibt' if len(kept) == 1 else 'bleiben'} liegen "
             f"({', '.join(shown)}{' …' if rest else ''}). Löschen, wenn nicht mehr gebraucht: "
             f"rm -rf {targets}" + (f"  (+{rest} weitere aus der Liste)" if rest else ""))
-        log("Hinweis: nicht das Muster run_* löschen — dieselbe Arbeitswurzel kann Ordner "
+        _say("Hinweis: nicht das Muster run_* löschen — dieselbe Arbeitswurzel kann Ordner "
             "laufender oder fremder Läufe enthalten.")
     if kept_broken:
         n = len(kept_broken)
         names = ', '.join(kept_broken[:3]) + (' …' if n > 3 else '')
         if n == 1:
-            log(f"Bei 1 Lauf-Ordner ist die Behalt-Marke unlesbar ({names}) — er bleibt liegen, "
+            _say(f"Bei 1 Lauf-Ordner ist die Behalt-Marke unlesbar ({names}) — er bleibt liegen, "
                 f"bitte selbst prüfen: {work_base}")
         else:
-            log(f"Bei {n} Lauf-Ordnern ist die Behalt-Marke unlesbar ({names}) — sie bleiben "
+            _say(f"Bei {n} Lauf-Ordnern ist die Behalt-Marke unlesbar ({names}) — sie bleiben "
                 f"liegen, bitte selbst prüfen: {work_base}")
     return removed
 
@@ -6710,9 +6717,18 @@ def main(argv: Optional[List[str]] = None) -> int:
                               "out_dir": str(out_dir), "out_dir_is_fallback": False,
                               "out_dir_temporary": False}))
         return 2
-    for stale in prune_stale_run_dirs(work_base):
-        log(f"Aufgeräumt: Rest-Ordner {stale} aus einem früheren, hart abgebrochenen Lauf "
-            f"(leer ab 24 h, mit Inhalt ab 72 h — Kopien alter Läufe werden nicht ewig aufbewahrt).")
+    # v1.4.45: `--dry-run` und `--list-projects` beantworten nur eine Frage — sie haben nichts
+    # gelöscht. Vorher lief das Aufräumen davor und entfernte dabei Rest-Ordner (samt Projektkopie).
+    _stale = prune_stale_run_dirs(work_base, delete=not _info_mode)
+    if _info_mode:
+        if _stale:
+            log(f"Auskunftsmodus: es wird nichts gelöscht — {len(_stale)} Rest-Ordner aus früheren "
+                f"Läufen bleiben liegen ({', '.join(_stale[:3])}"
+                f"{' …' if len(_stale) > 3 else ''}); ein echter Lauf räumt sie auf.")
+    else:
+        for stale in _stale:
+            log(f"Aufgeräumt: Rest-Ordner {stale} aus einem früheren, hart abgebrochenen Lauf "
+                f"(leer ab 24 h, mit Inhalt ab 72 h — Kopien alter Läufe werden nicht ewig aufbewahrt).")
     run_dir = work_base / f"run_{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
 
     if args.list_projects:
