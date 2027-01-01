@@ -61,7 +61,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.36"
+VERSION = "1.4.37"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -572,12 +572,25 @@ class WorkDirUnusable(RuntimeError):
     """
 
 
-def safe_work_root(user_work_dir: Optional[str]) -> Path:
-    """Bevorzugt Festplatte (/var/tmp, ~20 GB), NICHT das kleine RAM-tmpfs /tmp (~992 MB auf manchen Sandboxes).
+WORK_ROOT_MIN_FREE_GB = 2.0
 
-    Ein **ausdrücklich** gewünschter Ordner (`--work-dir` oder `GAME_SIGHT_WORK_DIR`) wird nie still
-    ersetzt: ist er unbrauchbar, wirft die Funktion `WorkDirUnusable` (v1.4.31). Nur die
-    plattformbewussten Default-Kandidaten dürfen automatisch durchfallen.
+
+def work_root_choice(user_work_dir: Optional[str]) -> Tuple[Path, Dict[str, Any]]:
+    """Wählt den Arbeitsordner **und protokolliert, warum** (v1.4.37).
+
+    Bevorzugt Festplatte (/var/tmp, ~20 GB), NICHT das kleine RAM-tmpfs /tmp (~992 MB auf manchen
+    Sandboxes). Ein **ausdrücklich** gewünschter Ordner (`--work-dir` oder `GAME_SIGHT_WORK_DIR`)
+    wird nie still ersetzt: ist er unbrauchbar, fliegt `WorkDirUnusable` (v1.4.31).
+
+    Anlass für die Rückgabe des Protokolls: die 2-GB-Schwelle stand schon immer im Code, aber wenn
+    **kein** Kandidat sie erreichte, gab die Funktion den zu kleinen Ordner (oder gar einen
+    `mkdtemp()`-Ordner im RAM-tmpfs) **ohne ein einziges Wort** zurück. Der Bericht nannte nur den
+    Pfad — nicht, dass dort kaum Platz ist. Wer den Lauf danach mit „No space left on device"
+    scheitern sah, hatte keinen Hinweis darauf, dass die Ursache bei der Ordnerwahl lag.
+
+    `kind` im Protokoll: `"explicit"`/`"default"` (≥ 2 GB frei, alles gut) · `"explicit_small"`
+    (Wunsch übernommen, aber knapp) · `"low_space"` (Default-Kandidat unter der Schwelle) ·
+    `"temp_fallback"` (kein Kandidat nutzbar, Ordner wurde temporär angelegt).
     """
     env_work = os.environ.get("GAME_SIGHT_WORK_DIR", "").strip()
     explicit = bool(user_work_dir) or bool(env_work)
@@ -586,7 +599,10 @@ def safe_work_root(user_work_dir: Optional[str]) -> Path:
         cands.append(Path(user_work_dir).expanduser().resolve())
     else:
         cands += default_work_candidates()
+    info: Dict[str, Any] = {"path": "", "kind": "", "free_gb": None,
+                            "min_free_gb": WORK_ROOT_MIN_FREE_GB, "candidates": []}
     fallback: Optional[Path] = None
+    fallback_free: Optional[float] = None
     last_error: Optional[BaseException] = None
     for c in cands:
         try:
@@ -595,15 +611,21 @@ def safe_work_root(user_work_dir: Optional[str]) -> Path:
             f.write_text("ok")
             f.unlink()
             free_gb = shutil.disk_usage(c).free / (1024 ** 3)
-            if free_gb >= 2.0:
-                return c
+            info["candidates"].append(f"{c} ({free_gb:.1f} GB frei)")
+            if free_gb >= WORK_ROOT_MIN_FREE_GB:
+                info.update(path=str(c), free_gb=round(free_gb, 1),
+                            kind="explicit" if explicit else "default")
+                return c, info
             if fallback is None:
-                fallback = c
+                fallback, fallback_free = c, free_gb
         except Exception as e:
             last_error = e
+            info["candidates"].append(f"{c} (nicht nutzbar: {e})")
             continue
     if fallback is not None:
-        return fallback
+        info.update(path=str(fallback), free_gb=round(fallback_free or 0.0, 1),
+                    kind="explicit_small" if explicit else "low_space")
+        return fallback, info
     if explicit:
         requested = Path(user_work_dir or env_work).expanduser()
         if requested.exists() and not requested.is_dir():
@@ -611,7 +633,68 @@ def safe_work_root(user_work_dir: Optional[str]) -> Path:
         else:
             reason = str(last_error) if last_error is not None else "nicht beschreibbar"
         raise WorkDirUnusable(f"{requested} {reason}")
-    return Path(tempfile.mkdtemp(prefix="game_sight_fb_"))
+    tmp = Path(tempfile.mkdtemp(prefix="game_sight_fb_"))
+    try:
+        tmp_free = round(shutil.disk_usage(tmp).free / (1024 ** 3), 1)
+    except Exception:
+        tmp_free = None
+    info.update(path=str(tmp), free_gb=tmp_free, kind="temp_fallback")
+    return tmp, info
+
+
+def safe_work_root(user_work_dir: Optional[str]) -> Path:
+    """Nur der Pfad — die Begründung liefert `work_root_choice()` (v1.4.37)."""
+    return work_root_choice(user_work_dir)[0]
+
+
+def work_root_note(info: Optional[Dict[str, Any]]) -> str:
+    """Klartext-Warnung zur Ordnerwahl — leer, wenn alles in Ordnung ist (v1.4.37)."""
+    if not info:
+        return ""
+    kind = info.get("kind")
+    path = info.get("path") or "?"
+    free = info.get("free_gb")
+    free_txt = f"{free:.1f} GB" if isinstance(free, (int, float)) else "unbekannt viel"
+    if kind == "low_space":
+        return (f"Achtung: der Arbeitsordner {path} hat nur {free_txt} frei "
+                f"(empfohlen mindestens {WORK_ROOT_MIN_FREE_GB:.0f} GB). Projektkopie, Godot-Download "
+                f"(~90 MB, entpackt mehr) und Zwischenbilder landen dort; wird es eng, bricht der Lauf "
+                f"mit 'No space left on device' ab. Abhilfe: `--work-dir` auf einen Ordner auf der "
+                f"echten Festplatte zeigen lassen (nicht /tmp).")
+    if kind == "explicit_small":
+        return (f"Achtung: dein `--work-dir` {path} wurde wie gewünscht übernommen, hat aber nur "
+                f"{free_txt} frei (empfohlen mindestens {WORK_ROOT_MIN_FREE_GB:.0f} GB) — Game Sight "
+                f"ersetzt einen ausdrücklich gewählten Ordner nicht still. Bei Platzmangel bricht der "
+                f"Lauf mit 'No space left on device' ab.")
+    if kind == "temp_fallback":
+        return (f"Achtung: keiner der üblichen Arbeitsordner war nutzbar — Game Sight legt die Arbeit "
+                f"deshalb in den temporären Ordner {path} ({free_txt} frei). Der Ordner wird nach dem "
+                f"Lauf NICHT aufgeräumt, und ein kleines RAM-tmpfs reicht für große Projekte nicht. "
+                f"Abhilfe: `--work-dir` auf einen beschreibbaren Ordner mit mindestens "
+                f"{WORK_ROOT_MIN_FREE_GB:.0f} GB zeigen lassen.")
+    return ""
+
+
+def work_root_row(info: Optional[Dict[str, Any]]) -> Tuple[str, bool, str]:
+    """Tabellenzeile für `--check`: wo würde gearbeitet, und reicht der Platz? (v1.4.37)"""
+    if not info:
+        return ("Arbeitsordner", False, "nicht bestimmbar")
+    kind = info.get("kind")
+    path = info.get("path") or "?"
+    free = info.get("free_gb")
+    free_txt = f"{free:.1f} GB frei" if isinstance(free, (int, float)) else "Platz unbekannt"
+    if kind in ("explicit", "default"):
+        return ("Arbeitsordner", True, f"{path} ({free_txt})")
+    if kind == "explicit_small":
+        return ("Arbeitsordner", False,
+                f"{path} ({free_txt}) — unter {WORK_ROOT_MIN_FREE_GB:.0f} GB, `--work-dir` prüfen")
+    if kind == "low_space":
+        return ("Arbeitsordner", False,
+                f"{path} ({free_txt}) — unter {WORK_ROOT_MIN_FREE_GB:.0f} GB; `--work-dir` auf ein "
+                f"Laufwerk mit Platz zeigen lassen")
+    return ("Arbeitsordner", False,
+            f"{path} ({free_txt}) — Ausweichordner, weil kein üblicher Arbeitsordner nutzbar war; "
+            f"`--work-dir` setzen")
 
 
 def work_base_for_inspection() -> Path:
@@ -4032,7 +4115,8 @@ def inspect_web(
             "Details siehe 'Hinweise / Build-Meldungen' und logs/."
         )
         return {
-            "engine": "web", "served_dir": str(iso), "served_subdir": "", "build_info": build_info,
+            "engine": "web", "work_base": str(work_base),
+            "served_dir": str(iso), "served_subdir": "", "build_info": build_info,
             "warnings_report": warnings_report, "web_notes": notes, "records": [],
             "js_errors": [], "console_errors": [], "http_errors": [], "request_failures": [],
             "browser_backend": "kein Start möglich (keine index.html)",
@@ -4441,7 +4525,7 @@ def inspect_web(
             "web_boot_s": locals().get("web_boot_s", 0.0),
             "chrome_binary_used": chrome_bin, "url_local": url,
             "resolution_used": [w, h], "all_html_found": all_html,
-            "tool_problems": tool_problems,
+            "tool_problems": tool_problems, "work_base": str(work_base),
         }
     finally:
         try:
@@ -5741,6 +5825,17 @@ def run_check() -> int:
     except Exception as e:
         results.append(("Godot im Cache", False, str(e)))
 
+    # Wo würde gearbeitet, und reicht der Platz dort? (v1.4.37 — vorher schwieg die Ordnerwahl)
+    try:
+        _wb_info = work_root_choice(_check_work_root())[1]
+        if _wb_info.get("kind") == "temp_fallback":
+            # `--check` ist eine Auskunft: den eben angelegten Ausweichordner wieder entfernen.
+            shutil.rmtree(str(_wb_info.get("path") or ""), ignore_errors=True)
+            _wb_info["path"] = str(Path(tempfile.gettempdir()) / "game_sight_fb_<pid>")
+        results.append(work_root_row(_wb_info))
+    except WorkDirUnusable as e:
+        results.append(("Arbeitsordner", False, f"nicht nutzbar: {e}"))
+
     # Wohin würde ein Godot-Download gehen? (v1.4.35 — vorher schwieg der Ausweichordner)
     results.append(godot_download_target_row(work_base_for_inspection()))
 
@@ -5878,12 +5973,16 @@ def run_list_projects(args: argparse.Namespace, work_base: Path) -> int:
         cleanup_run_dir(run_dir, getattr(args, "keep_work", False))
 
 
-def run_dry_run(args: argparse.Namespace, work_base: Path, out_dir: Path) -> int:
+def run_dry_run(args: argparse.Namespace, work_base: Path, out_dir: Path,
+                work_info: Optional[Dict[str, Any]] = None) -> int:
     """Prepare source, detect engine, verify startability — WITHOUT screenshots."""
     _human(f"[GameSight] Dry-Run (v{VERSION}) — Quelle prüfen ohne Aufnahme ...\n")
     run_dir = work_base / f"run_{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
     run_dir.mkdir(parents=True, exist_ok=True)
     problems: List[str] = []
+    # v1.4.37: eine zu kleine oder erfundene Arbeitsablage gehört in die Startbarkeits-Diagnose.
+    if work_root_note(work_info):
+        problems.append(work_root_note(work_info))
     try:
         iso, src_info = prepare_source(args, run_dir, out_dir, copy_source=False)
         if src_info.get("copy_skipped"):
@@ -6102,8 +6201,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     if aborted_by:
         log("Abbruch-Signale " + ", ".join(signal.Signals(n).name for n in aborted_by)
             + " werden aufgeräumt behandelt (Kindprozesse beendet, Bericht geschrieben).")
+    _work_warn = ""
     try:
-        work_base = safe_work_root(args.work_dir)
+        work_base, work_info = work_root_choice(args.work_dir)
+        _work_warn = work_root_note(work_info)
+        if _work_warn:
+            log("WARNUNG: " + _work_warn)
+        else:
+            log(f"Arbeitsordner: {work_base}")
     except WorkDirUnusable as e:
         # v1.4.31: gleiche Regel wie beim Ausgabeordner — sichtbar abbrechen statt still umleiten.
         # Früher landeten Godot-Download und Projektkopie in einem erfundenen Temp-Ordner.
@@ -6133,7 +6238,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return run_list_projects(args, work_base)
 
     if args.dry_run:
-        return run_dry_run(args, work_base, out_dir)
+        return run_dry_run(args, work_base, out_dir, work_info)
 
     if args.quick:
         args.frames = "1,20"
@@ -6193,6 +6298,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             res = inspect_web(iso, args, out_dir, work_base, run_dir)
 
         elapsed = time.time() - t_start
+        # v1.4.37: eine zu kleine/erfundene Arbeitsablage ist ein Befund, keine Nebensache.
+        if _work_warn:
+            res.setdefault("warnings_report", []).append(_work_warn)
+            res["work_dir_info"] = work_info
         # v1.4.36: „Original unverändert“ wird gemessen, nicht behauptet.
         _orig_warn = verify_original_untouched(src_info, out_dir, work_base)
         if _orig_warn:

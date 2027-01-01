@@ -3,6 +3,35 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.37] — 2026-12-27
+
+### Behoben (Produktcode)
+- **Die Wahl des Arbeitsordners schwieg.** `safe_work_root()` bevorzugte Kandidaten mit >= 2 GB frei;
+  erreichte keiner die Schwelle, gab sie den zu kleinen Ordner kommentarlos zurück, und ohne
+  nutzbaren Kandidaten einen `mkdtemp()`-Ordner, der in keinem Bericht auftauchte. Reproduziert mit
+  `shutil.disk_usage` = 0,4 GB: `/var/tmp/game_sight_work` wurde gewählt, ohne Warnung, ohne
+  `--check`-Zeile; ein späteres „No space left on device“ hatte keine sichtbare Ursache.
+- **Fix:** `work_root_choice()` liefert Pfad **und** Begründung (`explicit`/`default`,
+  `explicit_small`, `low_space`, `temp_fallback`); `work_root_note()` formuliert daraus den
+  Klartext-Satz (Pfad, freier Platz, was dort landet, Abhilfe `--work-dir`, bei `temp_fallback`
+  auch „wird NICHT aufgeräumt“). Lauf: `WARNUNG:` + Eintrag in `warnings`/`details.work_dir_info`;
+  Dry-Run: Eintrag unter `problems`; `--check`: neue Zeile `Arbeitsordner`.
+- **Nebenbei:** der Web-Modus schreibt jetzt `work_base` in den Bericht (vorher `null`, wenn kein
+  Browser/keine `index.html` gefunden wurde).
+
+### Nicht geändert
+- Ein ausdrücklich gewählter `--work-dir` wird weiterhin **nicht** ersetzt — nur benannt, wenn er
+  knapp ist. Schwellen, Exit-Codes und JSON-Vertrag bleiben; `source_info`/`details` wachsen nur um
+  `work_dir_info`. Version `1.4.37`.
+
+### Tests
+- **8 neue Kern-Tests (`TestWorkRootHonesty`)**: zu kleiner Default-Kandidat wird gemeldet · genug
+  Platz bleibt still · kleiner `--work-dir` bleibt erhalten und wird benannt · `temp_fallback`
+  nennt den Ordner · unbrauchbarer `--work-dir` wirft weiter (`WorkDirUnusable`) · `--check`-Zeile
+  mit Pfad und GB · Dry-Run-Warnung in `problems` · Web-Bericht mit Warnung und `work_base`.
+- **411** Kern-Tests, **953** Prüfungen bei jedem Push
+  (Lint 441 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 411), macOS-Leg **425**.
+
 ## [1.4.36] — 2026-12-27
 
 ### Behoben (Produktcode)

@@ -4405,6 +4405,127 @@ class TestOriginalUntouchedProof(TmpMixin, unittest.TestCase):
         self.assertEqual(sg.original_untouched_note({"source_type": "repo", "repo_url": "x"}), "")
 
 
+class TestWorkRootHonesty(TmpMixin, unittest.TestCase):
+    """v1.4.37: Die Wahl des Arbeitsordners darf nicht schweigen.
+
+    Anlass: `safe_work_root()` suchte einen Kandidaten mit mindestens 2 GB frei — erreichte **keiner**
+    die Schwelle, gab sie den zu kleinen Kandidaten (oder gar einen `mkdtemp()`-Ordner, womöglich im
+    kleinen RAM-`tmpfs`) **ohne ein einziges Wort** zurück. Bericht und `--check` nannten nur den
+    Pfad. Ein späterer Abbruch mit „No space left on device“ hatte damit keine sichtbare Ursache.
+
+    Reproduziert mit `shutil.disk_usage` = 0.4 GB: gewählt wurde `/var/tmp/game_sight_work`, keine
+    Warnung, keine Zeile in `--check`, und der Dry-Run meldete nur das fehlende Xvfb.
+    """
+
+    @staticmethod
+    def _usage(free_gb: float):
+        import collections
+        usage = collections.namedtuple("usage_result", "total used free")
+        total = 10 ** 11
+        free = int(free_gb * 1024 ** 3)
+        return usage(total, total - free, free)
+
+    def _fake_space(self, free_gb: float):
+        return mock.patch.object(sg.shutil, "disk_usage", lambda _p: self._usage(free_gb))
+
+    # ---- Ordnerwahl ----
+    def test_low_space_candidate_is_reported(self):
+        target = self.tmp / "arbeit"
+        with mock.patch.object(sg, "default_work_candidates", lambda: [target]), \
+                self._fake_space(0.4):
+            path, info = sg.work_root_choice(None)
+        self.assertEqual(path, target)
+        self.assertEqual(info["kind"], "low_space")
+        note = sg.work_root_note(info)
+        self.assertIn("0.4 GB", note, "die Warnung muss den gemessenen Platz nennen")
+        self.assertIn("--work-dir", note, "die Warnung muss eine Abhilfe nennen")
+        self.assertTrue(note.startswith("Achtung"), note)
+
+    def test_enough_space_stays_silent(self):
+        target = self.tmp / "arbeit"
+        with mock.patch.object(sg, "default_work_candidates", lambda: [target]), \
+                self._fake_space(20.0):
+            path, info = sg.work_root_choice(None)
+        self.assertEqual(path, target)
+        self.assertEqual(info["kind"], "default")
+        self.assertEqual(sg.work_root_note(info), "",
+                         "ohne Befund darf der Bericht nicht rauschen")
+
+    def test_explicit_small_dir_is_kept_and_named(self):
+        wanted = (self.tmp / "klein").resolve()
+        with self._fake_space(0.4):
+            path, info = sg.work_root_choice(str(wanted))
+        self.assertEqual(path, wanted, "ein ausdrücklich gewählter Ordner wird nie ersetzt")
+        self.assertEqual(info["kind"], "explicit_small")
+        self.assertIn("nicht still", sg.work_root_note(info))
+
+    def test_temp_fallback_is_named(self):
+        with mock.patch.object(sg, "default_work_candidates", lambda: []):
+            path, info = sg.work_root_choice(None)
+        try:
+            self.assertEqual(info["kind"], "temp_fallback")
+            self.assertTrue(path.name.startswith("game_sight_fb_"), path)
+            note = sg.work_root_note(info)
+            self.assertIn(str(path), note, "der erfundene Ordner muss im Klartext stehen")
+            self.assertIn("NICHT aufgeräumt", note)
+        finally:
+            sg.shutil.rmtree(str(path), ignore_errors=True)
+
+    def test_unusable_explicit_dir_still_raises(self):
+        blocker = self.tmp / "datei.txt"
+        blocker.write_text("kein Ordner", encoding="utf-8")
+        with self.assertRaises(sg.WorkDirUnusable):
+            sg.work_root_choice(str(blocker))
+
+    def test_check_row_names_work_dir_and_space(self):
+        r = subprocess.run([sys.executable, str(SCRIPT), "--check", "--json-check"],
+                           capture_output=True, text=True, timeout=600)
+        data = json.loads(r.stdout)
+        row = next((c for c in data["components"] if c.get("name") == "Arbeitsordner"), None)
+        self.assertIsNotNone(row, "--check hat keine Zeile 'Arbeitsordner'")
+        self.assertIn("GB frei", row["info"], f"die Zeile nennt keinen freien Platz: {row}")
+
+    # ---- Diagnose und Bericht ----
+    def test_dry_run_warns_about_small_work_dir(self):
+        p = self.tmp / "proj"
+        p.mkdir()
+        (p / "project.godot").write_text("[application]\nconfig/name=\"Probe\"\n", encoding="utf-8")
+        argv = ["see_game.py", "--project", str(p), "--dry-run", "--json-summary",
+                "--out", str(self.tmp / "out"), "--work-dir", str(self.tmp / "klein")]
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with self._fake_space(0.4), mock.patch.object(sys, "argv", argv), \
+                contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            sg.main()
+        data = json.loads(buf.getvalue()[buf.getvalue().index("{"):])
+        joined = " ".join(data.get("problems") or [])
+        self.assertIn("Achtung", joined, f"Dry-Run schweigt über den vollen Ordner: {data.get('problems')}")
+
+    def test_web_report_carries_work_dir_warning(self):
+        fixture = REPO_ROOT / "tests" / "fixtures" / "web_pixel_pilot"
+        self.assertTrue(fixture.is_dir(), "Web-Fixture fehlt")
+        out = self.tmp / "out"
+        work = (self.tmp / "klein").resolve()
+        argv = ["see_game.py", "--project", str(fixture), "--engine", "web",
+                "--out", str(out), "--work-dir", str(work)]
+        import contextlib
+        import io
+        with self._fake_space(0.4), mock.patch.object(sys, "argv", argv), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                rc = sg.main()
+            except SystemExit as e:  # pragma: no cover - main() gibt normalerweise zurück
+                rc = e.code or 0
+        self.assertIn(rc, (0, 3), f"unerwarteter Exit-Code {rc}")
+        report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        self.assertTrue(any(w.startswith("Achtung") and "GB frei" in w for w in report["warnings"]),
+                        f"Bericht schweigt über den vollen Arbeitsordner: {report['warnings']}")
+        self.assertEqual(report["details"]["work_dir_info"]["kind"], "explicit_small")
+        self.assertEqual(report["details"]["work_base"], str(work),
+                         "der Bericht muss sagen, WO gearbeitet wurde")
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 
