@@ -23,6 +23,7 @@ import sys
 import tempfile
 import threading
 import time
+from typing import Optional
 import unittest
 import zipfile
 from pathlib import Path
@@ -845,6 +846,10 @@ class TestStaleRunDirCleanup(TmpMixin, unittest.TestCase):
             (d / "isolated_copy").mkdir()
             (d / "isolated_copy" / "project.godot").write_text("[application]\n", encoding="utf-8")
         old = time.time() - age_hours * 3600
+        # v1.4.42: das Alter zählt ab der jüngsten mtime IM BAUM (ein laufender Lauf schreibt tief
+        # innen weiter) — ein realistischer Rest-Ordner ist deshalb komplett alt, nicht nur oben.
+        for fp in d.rglob("*"):
+            os.utime(fp, (old, old))
         os.utime(d, (old, old))
         return d
 
@@ -5083,6 +5088,103 @@ class TestRunLockHonesty(TmpMixin, unittest.TestCase):
                 self.assertTrue(sg._pid_alive(1234))
         finally:
             sg.subprocess.run = real_run
+
+
+class TestPruneRespectsRunningRuns(TmpMixin, unittest.TestCase):
+    """v1.4.42: Der Aufräumer löscht keinen Lauf-Ordner, in dem noch gearbeitet wird.
+
+    Anlass: `prune_stale_run_dirs()` kannte nur das Alter (mtime des Ordners selbst). Ein Lauf, der
+    tief innen weiterschreibt (`isolated_copy/…`), sieht damit alt aus; auf einem Netzlaufwerk kommt
+    die Uhr eines anderen Rechners hinzu. Ergebnis konnte sein: die Projektkopie eines **laufenden**
+    Laufs wird mitten im Lauf gelöscht.
+    """
+
+    def _run_dir(self, name: str, marker: Optional[dict] = None, age_hours: Optional[float] = 100,
+                 deep_fresh: bool = False) -> Path:
+        d = self.tmp / "work" / name
+        (d / "isolated_copy").mkdir(parents=True)
+        f = d / "isolated_copy" / "project.godot"
+        f.write_text("[application]\n", encoding="utf-8")
+        if marker is not None:
+            (d / sg.RUN_MARKER_NAME).write_text(json.dumps(marker), encoding="utf-8")
+        if age_hours is not None:
+            old = time.time() - age_hours * 3600
+            for fp in d.rglob("*"):
+                os.utime(fp, (old, old))
+            os.utime(d, (old, old))
+        if deep_fresh:
+            f.write_text("gerade geschrieben", encoding="utf-8")
+        return d
+
+    def _marker(self, pid: int = 999999, host: Optional[str] = None, ticks=None) -> dict:
+        return {"pid": pid, "host": host if host is not None else sg._host_now(),
+                "pid_start": ticks, "started": "2026-12-27 10:00:00", "version": "1.4.42"}
+
+    def test_live_run_dir_is_not_pruned(self):
+        ticks = sg._proc_start_ticks(os.getpid())
+        d = self._run_dir("run_lebt", self._marker(os.getpid(), ticks=ticks))
+        self.assertEqual(sg.prune_stale_run_dirs(self.tmp / "work"), [])
+        self.assertTrue(d.exists(), "ein laufender Lauf darf nicht weggeräumt werden")
+
+    def test_foreign_run_dir_is_never_pruned(self):
+        d = self._run_dir("run_fremd", self._marker(999999, host="anderer-rechner.example"))
+        self.assertEqual(sg.prune_stale_run_dirs(self.tmp / "work"), [])
+        self.assertTrue(d.exists(), "ein Ordner eines anderen Rechners wird nicht angefasst")
+
+    def test_dead_marker_allows_pruning(self):
+        d = self._run_dir("run_tot", self._marker(999999))
+        self.assertEqual(sg.prune_stale_run_dirs(self.tmp / "work"), ["run_tot"])
+        self.assertFalse(d.exists())
+
+    def test_recycled_pid_marker_allows_pruning(self):
+        ticks = sg._proc_start_ticks(os.getpid())
+        self.assertIsNotNone(ticks)
+        d = self._run_dir("run_pid_recycelt", self._marker(os.getpid(), ticks=int(ticks) + 777))
+        self.assertEqual(sg.prune_stale_run_dirs(self.tmp / "work"), ["run_pid_recycelt"])
+        self.assertFalse(d.exists())
+
+    def test_dir_with_fresh_content_deep_inside_is_kept(self):
+        """Der eigentliche Fund: Ordner-mtime alt, innen wird gerade geschrieben -> nicht anfassen."""
+        d = self._run_dir("run_aktiv", marker=None, age_hours=100, deep_fresh=True)
+        self.assertEqual(sg.prune_stale_run_dirs(self.tmp / "work"), [],
+                         "ein Ordner mit frischem Inhalt darf nicht nach Alter gelöscht werden")
+        self.assertTrue(d.exists())
+
+    def test_old_dir_without_marker_is_still_removed(self):
+        d = self._run_dir("run_alt", marker=None, age_hours=100)
+        self.assertEqual(sg.prune_stale_run_dirs(self.tmp / "work"), ["run_alt"])
+        self.assertFalse(d.exists())
+
+    def test_run_dir_in_use_states(self):
+        self.assertEqual(sg.run_dir_in_use(self.tmp / "gibt_es_nicht")["state"], "none")
+        d = self._run_dir("run_zustand", self._marker(os.getpid()), age_hours=None)
+        self.assertEqual(sg.run_dir_in_use(d)["state"], "live")
+        (d / sg.RUN_MARKER_NAME).write_text("{kaputt", encoding="utf-8")
+        self.assertEqual(sg.run_dir_in_use(d)["state"], "unreadable")
+
+    def test_marker_is_written_and_removed_by_a_real_run(self):
+        fixture = REPO_ROOT / "tests" / "fixtures" / "web_pixel_pilot"
+        self.assertTrue(fixture.is_dir(), "Web-Fixture fehlt")
+        work, out = self.tmp / "w", self.tmp / "out"
+        r = subprocess.run([sys.executable, str(SCRIPT), "--project", str(fixture), "--engine", "web",
+                            "--quick", "--work-dir", str(work), "--out", str(out), "--keep-work"],
+                           capture_output=True, text=True, timeout=600)
+        self.assertIn(r.returncode, (0, 3), r.stdout[-400:] + r.stderr[-400:])
+        runs = sorted(work.glob("run_*"))
+        self.assertTrue(runs, "--keep-work muss den Lauf-Ordner behalten")
+        for d in runs:
+            self.assertFalse((d / sg.RUN_MARKER_NAME).exists(),
+                             "der Marker darf nach dem Lauf nicht als „läuft noch“ zurückbleiben")
+
+    def test_kept_run_dir_with_marker_is_reported(self):
+        self._run_dir("run_sichtbar", self._marker(os.getpid()), age_hours=None)
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            sg.prune_stale_run_dirs(self.tmp / "work")
+        text = buf.getvalue()
+        self.assertIn("laufenden Prozess", text, f"das Überspringen muss begründet werden: {text!r}")
 
 
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
