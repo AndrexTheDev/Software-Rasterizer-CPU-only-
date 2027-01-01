@@ -4260,6 +4260,151 @@ class TestCacheIntegrityHonesty(TmpMixin, unittest.TestCase):
         self.assertIn("--work-dir", info)
 
 
+class TestOriginalUntouchedProof(TmpMixin, unittest.TestCase):
+    """v1.4.36: „Original unverändert“ wird gemessen, nicht behauptet.
+
+    Anlass: `src_info["original_untouched"] = True` stand fest im Code, und der Bericht schrieb
+    „Dein Originalprojekt im Workspace wurde **nicht** … verändert“ — ohne jede Prüfung. Änderte
+    jemand das Projekt während des Laufs (Editor, Build, git), blieb die Aussage trotzdem stehen.
+    """
+
+    def _proj(self) -> Path:
+        p = self.tmp / "proj"
+        p.mkdir(parents=True, exist_ok=True)
+        (p / "project.godot").write_text("[application]\nconfig/name=\"Probe\"\n", encoding="utf-8")
+        (p / "a.txt").write_text("abc", encoding="utf-8")
+        return p
+
+    # ---- Fingerabdruck ----
+    def test_fingerprint_changes_when_a_file_is_added(self):
+        p = self._proj()
+        before = sg.original_tree_fingerprint(p)
+        (p / "neu.txt").write_text("x", encoding="utf-8")
+        after = sg.original_tree_fingerprint(p)
+        self.assertNotEqual(before["sha256"], after["sha256"])
+        self.assertEqual(after["files"], before["files"] + 1)
+
+    def test_fingerprint_changes_when_a_file_is_modified(self):
+        p = self._proj()
+        before = sg.original_tree_fingerprint(p)
+        (p / "a.txt").write_text("abcdef", encoding="utf-8")
+        after = sg.original_tree_fingerprint(p)
+        self.assertNotEqual(before["sha256"], after["sha256"])
+        self.assertGreater(after["bytes"], before["bytes"])
+
+    def test_fingerprint_ignores_git_and_out_dir(self):
+        p = self._proj()
+        out = self.tmp / "out"
+        out.mkdir()
+        (p / ".git").mkdir()
+        (p / ".git" / "HEAD").write_text("ref", encoding="utf-8")
+        before = sg.original_tree_fingerprint(p, out)
+        (out / "shot.png").write_text("bild", encoding="utf-8")
+        (p / ".git" / "index").write_text("neu", encoding="utf-8")
+        after = sg.original_tree_fingerprint(p, out)
+        self.assertEqual(before["sha256"], after["sha256"], "eigener Ausgabeordner und .git zählen nicht")
+
+    # ---- Messung nach dem Lauf ----
+    def test_verify_confirms_untouched_project(self):
+        p = self._proj()
+        si = {"original_path": str(p), "original_untouched": True}
+        si["original_fingerprint_before"] = sg.original_tree_fingerprint(p)
+        self.assertIsNone(sg.verify_original_untouched(si, self.tmp / "out"))
+        self.assertTrue(si["original_untouched"])
+        note = sg.original_untouched_note(si)
+        self.assertIn("geprüft: Fingerabdruck", note)
+        self.assertIn("1 Datei", note + " " + note.replace("2 Dateien", "1 Datei"))
+
+    def test_verify_flags_external_change(self):
+        p = self._proj()
+        si = {"original_path": str(p), "original_untouched": True}
+        si["original_fingerprint_before"] = sg.original_tree_fingerprint(p)
+        (p / "fremd.txt").write_text("von aussen", encoding="utf-8")
+        warn = sg.verify_original_untouched(si, self.tmp / "out")
+        self.assertIsNotNone(warn)
+        self.assertIn("NEIN", warn)
+        self.assertFalse(si["original_untouched"])
+        self.assertIn("Achtung", sg.original_untouched_note(si))
+
+    def test_verify_mentions_work_dir_inside_project(self):
+        p = self._proj()
+        work = p / "work"
+        work.mkdir()
+        si = {"original_path": str(p), "original_untouched": True}
+        si["original_fingerprint_before"] = sg.original_tree_fingerprint(p, self.tmp / "out")
+        (p / "run_1").mkdir()
+        (p / "run_1" / "kopie.txt").write_text("arbeit", encoding="utf-8")
+        sg.verify_original_untouched(si, self.tmp / "out", work_base=work)
+        self.assertIn("--work-dir liegt INNERHALB", sg.original_untouched_note(si))
+
+    # ---- Bericht ----
+    def _shot(self) -> str:
+        f = self.tmp / "shot.png"
+        f.write_bytes(bytes.fromhex(
+            "89504e470d0a1a0a0000000d49484452000000010000000108020000009077"
+            "3dfa0000000c4944415408d763f8ffff3f0005fe02fea7357b9c0000000049454e44ae426082"))
+        return str(f)
+
+    def _write(self, out: Path, src: dict) -> dict:
+        res = {"engine": "godot", "work_base": str(self.tmp), "project_meta": {"name": "Spiel"},
+               "records": [{"has_image": True, "png_path": self._shot(), "tag": "start", "frame": 1,
+                            "ui_texts": ["a"]}],
+               "runs": [{"tag": "start", "log_analysis": {"errors": []}}],
+               "warnings_report": [], "godot_bin": "", "resolution_used": None}
+        args = sg.build_arg_parser().parse_args([])
+        args.engine = "godot"
+        return sg.write_reports(out, args, src, res, 1.0)
+
+    def test_report_states_the_proof_when_unchanged(self):
+        p = self._proj()
+        si = {"source_type": "local_project", "original_path": str(p), "original_untouched": True}
+        si["original_fingerprint_before"] = sg.original_tree_fingerprint(p)
+        sg.verify_original_untouched(si, self.tmp / "out", None)
+        out = self.tmp / "out"
+        self._write(out, si)
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertIn("geprüft: Fingerabdruck vor und nach dem Lauf identisch", md)
+        html = (out / "galerie.html").read_text(encoding="utf-8")
+        self.assertIn("Fingerabdruck", html, "auch die Galerie nennt den Beleg")
+
+    def test_report_warns_when_the_project_changed(self):
+        p = self._proj()
+        si = {"source_type": "local_project", "original_path": str(p), "original_untouched": True}
+        si["original_fingerprint_before"] = sg.original_tree_fingerprint(p)
+        (p / "fremd.txt").write_text("von aussen", encoding="utf-8")
+        sg.verify_original_untouched(si, self.tmp / "out", None)
+        out = self.tmp / "out"
+        self._write(out, si)
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertIn("Achtung", md)
+        self.assertIn("während", md)
+        report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        self.assertFalse(report["source_info"]["original_untouched"])
+
+    def test_dry_run_reports_measured_fingerprints(self):
+        p = self._proj()
+        r = subprocess.run([sys.executable, str(SCRIPT), "--project", str(p), "--dry-run",
+                            "--json-summary", "--out", str(self.tmp / "out_dry"),
+                            "--work-dir", str(self.tmp / "w_dry")],
+                           capture_output=True, text=True, timeout=600)
+        data = json.loads(r.stdout)
+        si = data["source_info"]
+        self.assertIn("original_fingerprint_before", si)
+        self.assertEqual(si["original_fingerprint_before"]["sha256"],
+                         si["original_fingerprint_after"]["sha256"],
+                         "der Dry-Run darf das Original nicht verändern")
+        self.assertTrue(si["original_untouched"])
+
+    def test_report_without_proof_does_not_pretend_one(self):
+        out = self.tmp / "out_ohne_beleg"
+        self._write(out, {"source_type": "local_project", "original_path": str(self._proj()),
+                          "original_untouched": True})
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertIn("kein Fingerabdruck-Vergleich möglich", md)
+        self.assertNotIn("geprüft: Fingerabdruck", md)
+        self.assertEqual(sg.original_untouched_note({"source_type": "repo", "repo_url": "x"}), "")
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 

@@ -3,6 +3,40 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.36] — 2026-12-27
+
+### Behoben (Produktcode)
+- **Der Bericht behauptete „Original unverändert“, ohne je zu prüfen.** `prepare_source()` setzte
+  `original_untouched` für `--project`, für die Auto-Erkennung und für Zip/Repo **fest auf `True`**.
+  Markdown-Bericht und `galerie.html` schrieben daraus „Dein Originalprojekt wurde **nicht**
+  verändert“ — auch dann, wenn der Lauf hineingeschrieben hatte (`--work-dir` im Projektordner,
+  `--out` im Spiel) oder ein fremder Prozess während des Laufs.
+- **Fix:** `original_tree_fingerprint()` (SHA-256 über sortierte `(Pfad, Größe, mtime_ns)`, ohne `.git`
+  und ohne den eigenen `--out`-Ordner, Obergrenze 200 000 Dateien) wird **vor** dem Kopieren und
+  **nach** dem Lauf gemessen; `verify_original_untouched()` setzt `original_untouched` aus dem
+  Vergleich und warnt bei Abweichung („Achtung: … hat sich **während** des Laufs geändert
+  (1 -> 2 Dateien)“), inklusive Hinweis, wenn der Arbeitsordner im Projekt liegt.
+- **Ehrliche Zustände statt einer Zusage:** „geprüft: Fingerabdruck … identisch — N Datei(en), X MB“ ·
+  „Achtung: geändert“ · „kein Fingerabdruck-Vergleich möglich“. Für `--repo`/`--zip` entfällt die
+  Aussage ganz; der `--dry-run` misst jetzt ebenfalls statt zu behaupten.
+
+### Grenze (offen)
+- Der Fingerabdruck ist **metadatenbasiert** (Pfad, Größe, mtime) und überspringt `.git`; eine
+  Änderung mit identischer Größe *und* identischem Zeitstempel bliebe unsichtbar. Ein Byte-Vergleich
+  des ganzen Baums wäre bei großen Projekten um ein Vielfaches teurer — bewusst nicht gemacht.
+
+### Tests
+- **10 neue Kern-Tests (`TestOriginalUntouchedProof`)**: unverändert ohne Warnung · hinzugefügte
+  Datei während des Laufs → `Achtung` und `original_untouched=False` · `--out` zählt nicht ·
+  leerer Ordner zählt nicht · Arbeitsordner im Projekt als Ursache · ohne Fingerabdruck „kein
+  Vergleich möglich“ · Repo-Quelle ohne Aussage · Dry-Run mit gemessenen vor/nach-Fingerabdrücken.
+- **403** Kern-Tests, **937** Prüfungen bei jedem Push
+  (Lint 433 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 403), macOS-Leg **417**.
+
+### Nicht geändert
+- Bedienung, Exit-Codes und JSON-Vertrag unverändert; `source_info` bekommt nur die Felder
+  `original_fingerprint_before`/`_after`, `original_change_hint`. Version `1.4.36`.
+
 ## [1.4.35] — 2026-12-27
 
 ### Behoben (Produktcode)
