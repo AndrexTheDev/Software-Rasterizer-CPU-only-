@@ -3,6 +3,33 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.44] — 2026-12-27
+
+### Behoben (Produktcode)
+- **Ein unlesbarer `.in_use.json` wurde wie „kein Lauf“ behandelt.** `prune_stale_run_dirs()` kannte
+  den Zustand `unreadable` nicht und fiel auf das Alter zurück: ein 100 h alter Ordner mit kaputtem
+  Marker wurde samt Projektkopie gelöscht, obwohl dort womöglich noch gearbeitet wird (0-Byte-Platzhalter
+  auf einem Netzlaufwerk, fremde Schreibweise, von Hand editierte Datei).
+- **Fix:** `unreadable` bleibt liegen und wird begründet (`… ist unlesbar — bleibt liegen, bitte selbst
+  prüfen: <Pfad>`). Ein **lesbarer** toter Marker räumt weiterhin auf.
+- **Der Lösch-Hinweis nannte ein Muster, das laufende Läufe trifft.** `rm -rf <work>/run_*` löschte in
+  derselben Arbeitswurzel auch den Ordner eines **laufenden** oder **fremden** Laufs. **Fix:** der
+  Hinweis nennt die konkreten Pfade, zitiert sie (`shlex.quote`; Windows: Anführungszeichen) und zählt,
+  was nicht genannt wird (`+N weitere aus der Liste`) — plus ein Satz, der vom Muster abrät.
+- **Eine kaputte Behalt-Marke wurde als `--keep-work` ausgegeben.** Sie bleibt zwar korrekt liegen
+  (v1.4.43), aber die Meldung behauptete einen Grund, den Game Sight nie gelesen hat. **Fix:** eigene
+  Zeile `Bei N Lauf-Ordnern ist die Behalt-Marke unlesbar (…) — sie bleiben liegen, bitte selbst prüfen`.
+
+### Nicht geändert
+- Schwellen (24 h leer / 72 h voll), `--keep-work`, das Aufräumen von Rest-Ordnern ohne lesbaren Marker.
+  Ein unlesbarer Marker bleibt bewusst liegen, bis ihn jemand ansieht. Version `1.4.44`.
+
+### Tests
+- **8 neue Kern-Tests** (`TestUnreadableMarkersAreHonest`), inkl. Gegenprobe, dass ein lesbarer toter
+  Marker weiterhin aufgeräumt wird.
+- **475** Kern-Tests, **1081** Prüfungen bei jedem Push
+  (Lint 505 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 475), macOS-Leg **489**.
+
 ## [1.4.43] — 2026-12-27
 
 ### Behoben (Produktcode)
