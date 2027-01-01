@@ -3,6 +3,34 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.38] — 2026-12-27
+
+### Behoben (Produktcode)
+- **`--check` legte Ordner an, obwohl es eine Auskunft sein soll.** Die Zeile `Festplatte (work-dir)`
+  und `work_base_for_inspection()` riefen `safe_work_root()` (mit `mkdir(parents=True)`);
+  `godot_cache_dir(..., create=False)` erzeugte bei Platzmangel sogar einen `mkdtemp()`-Ordner.
+  Nachgewiesen mit `GAME_SIGHT_WORK_DIR=/tmp/…/neu`: nach `--check` existierte `/tmp/…/neu`.
+- **Fix:** Auskunfts-Modus `create=False` (kein `mkdir`, kein `mkdtemp`), Schreibtest über eine
+  Probedatei im nächsten **vorhandenen** Ordner (`nearest_existing_dir()`), geplante Ordner werden
+  als „wird beim Lauf angelegt (--check legt nichts an)“ gekennzeichnet.
+- **Falsches „FEHLT“ bei noch nicht existierenden Ordnern:** `Festplatte (work-dir)` meldete
+  `[Errno 2] No such file or directory` und `Godot-Download-Ziel` `nicht prüfbar` — jetzt wird der
+  Platz des nächsten vorhandenen Ordners gemessen.
+- **Ein Not-Arbeitsordner blieb liegen.** Neu `cleanup_temp_work_root()`: `game_sight_fb_…` wird am
+  Laufende entfernt (nur `--keep-work` behält ihn), und der Hinweis im Bericht sagt das.
+- **`--out` innerhalb des Projekts wird benannt:** „Der Ausgabeordner `…` liegt **innerhalb** des
+  Projekts und zählt absichtlich nicht mit — die Bilder und Berichte darin sind neue Dateien.“
+
+### Nicht geändert
+- Schwellen (2 GB / 3 GB / 1,2 GB), Exit-Codes und JSON-Vertrag. `--check` prüft die Schreibbarkeit
+  weiterhin echt — mit einer Probedatei, die sofort gelöscht wird. Version `1.4.38`.
+
+### Tests
+- **12 neue Kern-Tests** (`TestCheckIsReadOnly`, `TestTempWorkRootCleanup`,
+  `TestOutputInsideProjectNote`).
+- **423** Kern-Tests, **977** Prüfungen bei jedem Push
+  (Lint 453 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 423), macOS-Leg **437**.
+
 ## [1.4.37] — 2026-12-27
 
 ### Behoben (Produktcode)
