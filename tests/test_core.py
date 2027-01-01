@@ -4467,7 +4467,8 @@ class TestWorkRootHonesty(TmpMixin, unittest.TestCase):
             self.assertTrue(path.name.startswith("game_sight_fb_"), path)
             note = sg.work_root_note(info)
             self.assertIn(str(path), note, "der erfundene Ordner muss im Klartext stehen")
-            self.assertIn("NICHT aufgeräumt", note)
+            self.assertIn("aufgeräumt", note,
+                          "der Bericht muss sagen, was mit dem erfundenen Ordner passiert")
         finally:
             sg.shutil.rmtree(str(path), ignore_errors=True)
 
@@ -4524,6 +4525,206 @@ class TestWorkRootHonesty(TmpMixin, unittest.TestCase):
         self.assertEqual(report["details"]["work_dir_info"]["kind"], "explicit_small")
         self.assertEqual(report["details"]["work_base"], str(work),
                          "der Bericht muss sagen, WO gearbeitet wurde")
+
+
+class TestCheckIsReadOnly(TmpMixin, unittest.TestCase):
+    """v1.4.38: `--check` ist eine Auskunft — es legt keine Ordner mehr an.
+
+    Anlass: die Doku (seit v1.4.35) behauptete für die Zeile `Godot-Download-Ziel` „die Zeile legt
+    nichts an (`--check` bleibt eine Auskunft)“ — die Zeile `Festplatte (work-dir)` und
+    `work_base_for_inspection()` riefen aber `safe_work_root()`, das `mkdir(parents=True)` ausführt.
+    Nachgewiesen: `GAME_SIGHT_WORK_DIR=/tmp/…/neu game_sight.py --check` legte `/tmp/…/neu` an,
+    und `godot_cache_dir(..., create=False)` erzeugte bei Platzmangel sogar einen echten
+    `mkdtemp()`-Ordner. Eine Auskunft, die schreibt, ist keine Auskunft.
+    """
+
+    def _env(self) -> dict:
+        env = dict(os.environ)
+        env["GAME_SIGHT_WORK_DIR"] = str(self.tmp / "neu")
+        env["TMPDIR"] = str(self.tmp / "tmpdir")
+        return env
+
+    def test_check_does_not_create_missing_work_dir(self):
+        (self.tmp / "tmpdir").mkdir(exist_ok=True)
+        env = self._env()
+        r = subprocess.run([sys.executable, str(SCRIPT), "--check", "--json-check"],
+                           capture_output=True, text=True, timeout=600, env=env)
+        data = json.loads(r.stdout)
+        self.assertFalse((self.tmp / "neu").exists(),
+                         "--check hat den Arbeitsordner angelegt, obwohl es nur Auskunft geben soll")
+        self.assertEqual(list((self.tmp / "tmpdir").iterdir()), [],
+                         "--check hat etwas im TMPDIR hinterlassen")
+        row = next((c for c in data["components"] if c.get("name") == "Arbeitsordner"), None)
+        self.assertIsNotNone(row)
+        self.assertIn("wird beim Lauf angelegt", row["info"],
+                      f"ein noch fehlender Ordner muss als geplant gekennzeichnet sein: {row}")
+
+    def test_check_does_not_create_godot_cache_dir(self):
+        env = self._env()
+        r = subprocess.run([sys.executable, str(SCRIPT), "--check", "--json-check"],
+                           capture_output=True, text=True, timeout=600, env=env)
+        data = json.loads(r.stdout)
+        row = next((c for c in data["components"] if c.get("name") == "Godot-Download-Ziel"), None)
+        self.assertIsNotNone(row)
+        self.assertFalse((self.tmp / "neu" / "godot_cache").exists())
+        self.assertIn(str(self.tmp / "neu" / "godot_cache"), row["info"])
+
+    def test_check_still_names_an_unusable_work_dir(self):
+        blocker = self.tmp / "datei.txt"
+        blocker.write_text("kein Ordner", encoding="utf-8")
+        env = dict(os.environ)
+        env["GAME_SIGHT_WORK_DIR"] = str(blocker)
+        r = subprocess.run([sys.executable, str(SCRIPT), "--check", "--json-check"],
+                           capture_output=True, text=True, timeout=600, env=env)
+        data = json.loads(r.stdout)
+        row = next((c for c in data["components"] if c.get("name") == "Arbeitsordner"), None)
+        self.assertIsNotNone(row)
+        self.assertFalse(row["ok"])
+        self.assertIn("ist eine Datei", row["info"])
+
+    def test_work_root_choice_without_create_leaves_no_dir(self):
+        target = self.tmp / "tief" / "verschachtelt"
+        path, info = sg.work_root_choice(str(target), create=False)
+        self.assertEqual(path, target)
+        self.assertFalse(path.exists(), "create=False darf nichts anlegen")
+        self.assertFalse(info["exists"])
+        self.assertFalse((self.tmp / "tief").exists())
+
+    def test_godot_cache_dir_without_create_does_not_mkdtemp(self):
+        import collections
+        usage = collections.namedtuple("usage_result", "total used free")
+        with mock.patch.object(sg.shutil, "disk_usage",
+                               lambda _p: usage(10 ** 9, 6 * 10 ** 8, 4 * 10 ** 8)):
+            path, is_temp = sg.godot_cache_dir(self.tmp / "arbeit", create=False)
+        self.assertTrue(is_temp)
+        self.assertFalse(path.exists(), "die Auskunft hat einen Ausweichordner erzeugt")
+        self.assertIn("<pid>", str(path))
+
+    def test_nearest_existing_dir_walks_up_and_rejects_files(self):
+        deep = self.tmp / "a" / "b" / "c"
+        self.assertEqual(sg.nearest_existing_dir(deep), self.tmp)
+        f = self.tmp / "datei"
+        f.write_text("x", encoding="utf-8")
+        self.assertIsNone(sg.nearest_existing_dir(f))
+
+
+class TestTempWorkRootCleanup(TmpMixin, unittest.TestCase):
+    """v1.4.38: ein aus der Not geborener Arbeitsordner verschwindet wieder.
+
+    Vorher blieb `game_sight_fb_…` nach jedem Lauf liegen — mit Projektkopie und womöglich einem
+    ~90 MB großen Godot-Download im RAM-`tmpfs`. Der Bericht gab das zu („wird NICHT aufgeräumt“),
+    aber ein Ordner, den niemand angefordert hat, soll auch wieder weggehen.
+    """
+
+    def _web_fixture(self) -> Path:
+        fixture = REPO_ROOT / "tests" / "fixtures" / "web_pixel_pilot"
+        self.assertTrue(fixture.is_dir(), "Web-Fixture fehlt")
+        return fixture
+
+    def test_note_announces_cleanup_not_a_leftover(self):
+        info = {"kind": "temp_fallback", "path": "/tmp/game_sight_fb_abc",
+                "free_gb": 12.0, "exists": True}
+        note = sg.work_root_note(info)
+        self.assertIn("aufgeräumt", note)
+        self.assertNotIn("NICHT aufgeräumt", note)
+        self.assertIn("--keep-work", note)
+
+    def test_temp_work_root_is_removed_after_run(self):
+        import contextlib
+        import io
+        created: list = []
+        real_mkdtemp = sg.tempfile.mkdtemp
+
+        def fake_mkdtemp(*a, **kw):
+            path = real_mkdtemp(*a, **kw)
+            created.append(path)
+            return path
+
+        argv = ["see_game.py", "--project", str(self._web_fixture()), "--engine", "web",
+                "--out", str(self.tmp / "out")]
+        with mock.patch.object(sg, "default_work_candidates", lambda: []), \
+                mock.patch.object(sg.tempfile, "mkdtemp", fake_mkdtemp), \
+                mock.patch.object(sys, "argv", argv), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                sg.main()
+            except SystemExit:
+                pass
+        fb = [Path(str(p)) for p in created if Path(str(p)).name.startswith("game_sight_fb_")]
+        self.assertTrue(fb, "der Ausweichordner wurde nie angelegt")
+        for path in fb:
+            self.assertFalse(path.exists(),
+                             f"der temporäre Arbeitsordner {path} blieb nach dem Lauf liegen")
+
+    def test_temp_work_root_survives_with_keep_work(self):
+        import contextlib
+        import io
+        created: list = []
+        real_mkdtemp = sg.tempfile.mkdtemp
+
+        def fake_mkdtemp(*a, **kw):
+            path = real_mkdtemp(*a, **kw)
+            created.append(path)
+            return path
+
+        argv = ["see_game.py", "--project", str(self._web_fixture()), "--engine", "web",
+                "--out", str(self.tmp / "out"), "--keep-work"]
+        with mock.patch.object(sg, "default_work_candidates", lambda: []), \
+                mock.patch.object(sg.tempfile, "mkdtemp", fake_mkdtemp), \
+                mock.patch.object(sys, "argv", argv), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                sg.main()
+            except SystemExit:
+                pass
+        fb = [Path(str(p)) for p in created if Path(str(p)).name.startswith("game_sight_fb_")]
+        self.assertTrue(fb)
+        try:
+            for path in fb:
+                self.assertTrue(path.exists(),
+                                "--keep-work muss den Arbeitsordner zum Nachsehen behalten")
+        finally:
+            for path in fb:
+                import shutil as _sh
+                _sh.rmtree(str(path), ignore_errors=True)
+
+
+class TestOutputInsideProjectNote(TmpMixin, unittest.TestCase):
+    """v1.4.38: Liegt `--out` im Projekt, ist „unverändert“ nur für den Rest wahr.
+
+    Der Fingerabdruck lässt den Ausgabeordner absichtlich aus (sonst wäre er nach jedem Lauf anders).
+    Damit ist die Aussage „Original unverändert“ zwar korrekt — aber sie reicht weiter, als der Beleg
+    trägt: die Bilder und Berichte sind ja neue Dateien im Projektordner. Das muss dastehen.
+    """
+
+    def test_note_names_output_dir_inside_project(self):
+        fp = {"files": 2, "bytes": 1024, "sha256": "abc", "truncated": False}
+        info = {"source_type": "local_project", "original_path": "/tmp/projekt",
+                "original_fingerprint_before": fp, "original_fingerprint_after": fp,
+                "original_untouched": True, "output_inside_project": "/tmp/projekt/out"}
+        note = sg.original_untouched_note(info).replace("**", "")
+        self.assertIn("innerhalb", note)
+        self.assertIn("/tmp/projekt/out", note)
+        self.assertIn("nicht verändert", note)
+
+    def test_verify_sets_the_flag_for_an_out_dir_inside_the_project(self):
+        proj = self.tmp / "proj"
+        proj.mkdir()
+        (proj / "a.txt").write_text("abc", encoding="utf-8")
+        src = {"original_path": str(proj),
+               "original_fingerprint_before": sg.original_tree_fingerprint(proj)}
+        sg.verify_original_untouched(src, proj / "out", self.tmp / "work")
+        self.assertEqual(src.get("output_inside_project"), str((proj / "out").resolve()))
+
+    def test_no_flag_for_an_out_dir_outside_the_project(self):
+        proj = self.tmp / "proj"
+        proj.mkdir()
+        (proj / "a.txt").write_text("abc", encoding="utf-8")
+        src = {"original_path": str(proj),
+               "original_fingerprint_before": sg.original_tree_fingerprint(proj)}
+        sg.verify_original_untouched(src, self.tmp / "out", self.tmp / "work")
+        self.assertNotIn("output_inside_project", src)
+        self.assertNotIn("innerhalb", sg.original_untouched_note(src))
 
 
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):

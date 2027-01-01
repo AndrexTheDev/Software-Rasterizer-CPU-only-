@@ -61,7 +61,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.37"
+VERSION = "1.4.38"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -575,7 +575,20 @@ class WorkDirUnusable(RuntimeError):
 WORK_ROOT_MIN_FREE_GB = 2.0
 
 
-def work_root_choice(user_work_dir: Optional[str]) -> Tuple[Path, Dict[str, Any]]:
+def nearest_existing_dir(path: Path) -> Optional[Path]:
+    """Nächster existierender **Ordner** zu `path` — ohne etwas anzulegen (v1.4.38).
+
+    Für Auskünfte (`--check`) braucht man Platz- und Schreibprüfungen, ohne den gemeinten Ordner zu
+    erzeugen. Ist `path` selbst eine Datei, gibt es keinen gültigen Ordner -> `None`.
+    """
+    cur = Path(path)
+    while cur != cur.parent and not cur.exists():
+        cur = cur.parent
+    return cur if cur.is_dir() else None
+
+
+def work_root_choice(user_work_dir: Optional[str],
+                     create: bool = True) -> Tuple[Path, Dict[str, Any]]:
     """Wählt den Arbeitsordner **und protokolliert, warum** (v1.4.37).
 
     Bevorzugt Festplatte (/var/tmp, ~20 GB), NICHT das kleine RAM-tmpfs /tmp (~992 MB auf manchen
@@ -591,6 +604,10 @@ def work_root_choice(user_work_dir: Optional[str]) -> Tuple[Path, Dict[str, Any]
     `kind` im Protokoll: `"explicit"`/`"default"` (≥ 2 GB frei, alles gut) · `"explicit_small"`
     (Wunsch übernommen, aber knapp) · `"low_space"` (Default-Kandidat unter der Schwelle) ·
     `"temp_fallback"` (kein Kandidat nutzbar, Ordner wurde temporär angelegt).
+
+    `create=False` ist die Auskunfts-Variante für `--check` (v1.4.38): es wird **kein** Ordner
+    angelegt. Die Schreibbarkeit wird mit einer Probedatei im vorhandenen Ordner (bzw. im nächsten
+    existierenden Elternordner) geprüft, die sofort wieder verschwindet.
     """
     env_work = os.environ.get("GAME_SIGHT_WORK_DIR", "").strip()
     explicit = bool(user_work_dir) or bool(env_work)
@@ -599,21 +616,29 @@ def work_root_choice(user_work_dir: Optional[str]) -> Tuple[Path, Dict[str, Any]
         cands.append(Path(user_work_dir).expanduser().resolve())
     else:
         cands += default_work_candidates()
-    info: Dict[str, Any] = {"path": "", "kind": "", "free_gb": None,
+    info: Dict[str, Any] = {"path": "", "kind": "", "free_gb": None, "exists": False,
                             "min_free_gb": WORK_ROOT_MIN_FREE_GB, "candidates": []}
     fallback: Optional[Path] = None
     fallback_free: Optional[float] = None
     last_error: Optional[BaseException] = None
     for c in cands:
         try:
-            c.mkdir(parents=True, exist_ok=True)
-            f = c / f".wtest_{os.getpid()}"
+            probe_dir = c
+            if create:
+                c.mkdir(parents=True, exist_ok=True)
+            elif not c.exists():
+                # v1.4.38: nichts anlegen — Schreibtest im nächsten existierenden Elternordner.
+                found = nearest_existing_dir(c)
+                if found is None:
+                    raise FileNotFoundError(f"kein existierender Elternordner für {c}")
+                probe_dir = found
+            f = probe_dir / f".wtest_{os.getpid()}"
             f.write_text("ok")
             f.unlink()
-            free_gb = shutil.disk_usage(c).free / (1024 ** 3)
+            free_gb = shutil.disk_usage(probe_dir).free / (1024 ** 3)
             info["candidates"].append(f"{c} ({free_gb:.1f} GB frei)")
             if free_gb >= WORK_ROOT_MIN_FREE_GB:
-                info.update(path=str(c), free_gb=round(free_gb, 1),
+                info.update(path=str(c), free_gb=round(free_gb, 1), exists=c.exists(),
                             kind="explicit" if explicit else "default")
                 return c, info
             if fallback is None:
@@ -624,6 +649,7 @@ def work_root_choice(user_work_dir: Optional[str]) -> Tuple[Path, Dict[str, Any]
             continue
     if fallback is not None:
         info.update(path=str(fallback), free_gb=round(fallback_free or 0.0, 1),
+                    exists=fallback.exists(),
                     kind="explicit_small" if explicit else "low_space")
         return fallback, info
     if explicit:
@@ -633,12 +659,21 @@ def work_root_choice(user_work_dir: Optional[str]) -> Tuple[Path, Dict[str, Any]
         else:
             reason = str(last_error) if last_error is not None else "nicht beschreibbar"
         raise WorkDirUnusable(f"{requested} {reason}")
+    if not create:
+        # Auskunft: den geplanten Ausweichordner nennen, aber keinen anlegen (v1.4.38).
+        planned = Path(tempfile.gettempdir()) / "game_sight_fb_<pid>"
+        try:
+            planned_free = round(shutil.disk_usage(Path(tempfile.gettempdir())).free / (1024 ** 3), 1)
+        except Exception:
+            planned_free = None
+        info.update(path=str(planned), free_gb=planned_free, exists=False, kind="temp_fallback")
+        return planned, info
     tmp = Path(tempfile.mkdtemp(prefix="game_sight_fb_"))
     try:
         tmp_free = round(shutil.disk_usage(tmp).free / (1024 ** 3), 1)
     except Exception:
         tmp_free = None
-    info.update(path=str(tmp), free_gb=tmp_free, kind="temp_fallback")
+    info.update(path=str(tmp), free_gb=tmp_free, exists=True, kind="temp_fallback")
     return tmp, info
 
 
@@ -668,10 +703,10 @@ def work_root_note(info: Optional[Dict[str, Any]]) -> str:
                 f"Lauf mit 'No space left on device' ab.")
     if kind == "temp_fallback":
         return (f"Achtung: keiner der üblichen Arbeitsordner war nutzbar — Game Sight legt die Arbeit "
-                f"deshalb in den temporären Ordner {path} ({free_txt} frei). Der Ordner wird nach dem "
-                f"Lauf NICHT aufgeräumt, und ein kleines RAM-tmpfs reicht für große Projekte nicht. "
-                f"Abhilfe: `--work-dir` auf einen beschreibbaren Ordner mit mindestens "
-                f"{WORK_ROOT_MIN_FREE_GB:.0f} GB zeigen lassen.")
+                f"deshalb in den temporären Ordner {path} ({free_txt} frei). Der Ordner wird am Ende "
+                f"des Laufs wieder aufgeräumt (mit `--keep-work` bleibt er zum Nachsehen); ein kleines "
+                f"RAM-tmpfs reicht für große Projekte trotzdem nicht. Abhilfe: `--work-dir` auf einen "
+                f"beschreibbaren Ordner mit mindestens {WORK_ROOT_MIN_FREE_GB:.0f} GB zeigen lassen.")
     return ""
 
 
@@ -683,24 +718,47 @@ def work_root_row(info: Optional[Dict[str, Any]]) -> Tuple[str, bool, str]:
     path = info.get("path") or "?"
     free = info.get("free_gb")
     free_txt = f"{free:.1f} GB frei" if isinstance(free, (int, float)) else "Platz unbekannt"
+    planned_txt = "" if info.get("exists") else " — wird beim Lauf angelegt (--check legt nichts an)"
     if kind in ("explicit", "default"):
-        return ("Arbeitsordner", True, f"{path} ({free_txt})")
+        return ("Arbeitsordner", True, f"{path} ({free_txt}){planned_txt}")
     if kind == "explicit_small":
         return ("Arbeitsordner", False,
-                f"{path} ({free_txt}) — unter {WORK_ROOT_MIN_FREE_GB:.0f} GB, `--work-dir` prüfen")
+                f"{path} ({free_txt}) — unter {WORK_ROOT_MIN_FREE_GB:.0f} GB, `--work-dir` prüfen"
+                f"{planned_txt}")
     if kind == "low_space":
         return ("Arbeitsordner", False,
                 f"{path} ({free_txt}) — unter {WORK_ROOT_MIN_FREE_GB:.0f} GB; `--work-dir` auf ein "
-                f"Laufwerk mit Platz zeigen lassen")
+                f"Laufwerk mit Platz zeigen lassen{planned_txt}")
     return ("Arbeitsordner", False,
             f"{path} ({free_txt}) — Ausweichordner, weil kein üblicher Arbeitsordner nutzbar war; "
-            f"`--work-dir` setzen")
+            f"`--work-dir` setzen{planned_txt}")
+
+
+def cleanup_temp_work_root(work_base: Optional[Path], info: Optional[Dict[str, Any]],
+                           keep: bool = False) -> None:
+    """Räumt einen nur aus der Not geborenen Arbeitsordner wieder ab (v1.4.38).
+
+    Vorher blieb `game_sight_fb_…` nach jedem Lauf liegen — inklusive Projektkopie und womöglich
+    eines ~90 MB großen Godot-Downloads im RAM-`tmpfs`. Der Bericht sagte das zwar („wird NICHT
+    aufgeräumt“), aber ein Ordner, den niemand angefordert hat, soll auch wieder verschwinden.
+    """
+    if not info or info.get("kind") != "temp_fallback" or work_base is None:
+        return
+    if keep:
+        log(f"Temporärer Arbeitsordner bleibt erhalten (`--keep-work`): {work_base}")
+        return
+    try:
+        shutil.rmtree(str(work_base), ignore_errors=True)
+        log(f"Temporärer Arbeitsordner aufgeräumt: {work_base}")
+    except Exception as e:  # pragma: no cover - letzte Rückfalllinie
+        log(f"WARNUNG: temporärer Arbeitsordner {work_base} konnte nicht aufgeräumt werden: {e}")
 
 
 def work_base_for_inspection() -> Path:
     """Nur für Anzeige-Zweige (Demos/Cache in `--check`): wirft nie und erfindet keinen Temp-Ordner."""
     try:
-        return safe_work_root(_check_work_root())
+        # v1.4.38: `--check` ist eine Auskunft — hier wird kein Ordner angelegt.
+        return work_root_choice(_check_work_root(), create=False)[0]
     except WorkDirUnusable:
         return default_work_candidates()[0]
 
@@ -1140,9 +1198,16 @@ def original_untouched_note(src_info: Dict[str, Any]) -> str:
     if not src_info.get("original_path"):
         return ""
     if before and after:
+        inside_out = src_info.get("output_inside_project") or ""
+        scope = ""
+        if inside_out:
+            scope = (f" Der Ausgabeordner `{inside_out}` liegt **innerhalb** des Projekts und zählt "
+                     f"absichtlich nicht mit — die Bilder und Berichte darin sind neue Dateien in deinem "
+                     f"Projektordner, die dieser Vergleich nicht bewertet.")
         if src_info.get("original_untouched") is True:
             return (f"Dein Originalprojekt wurde **nicht** verändert (geprüft: Fingerabdruck vor und "
-                    f"nach dem Lauf identisch — {_n_files(after.get('files'))}, {_mb(after.get('bytes'))}).")
+                    f"nach dem Lauf identisch — {_n_files(after.get('files'))}, {_mb(after.get('bytes'))})."
+                    f"{scope}")
         extra = src_info.get("original_change_hint") or ""
         return (f"**Achtung:** Dein Originalprojekt hat sich **während** des Laufs geändert "
                 f"({before.get('files')} -> {after.get('files')} Dateien, "
@@ -1169,6 +1234,16 @@ def verify_original_untouched(src_info: Dict[str, Any], out_dir: Optional[Path] 
         src_info["original_fingerprint_error"] = f"{type(e).__name__}: {e}"
         return None
     src_info["original_fingerprint_after"] = after
+    # v1.4.38: liegt der Ausgabeordner im Projekt, gilt „unverändert“ nur für den Rest — das muss
+    # im Bericht stehen, sonst liest sich die Aussage weiter reichend als der Beleg.
+    try:
+        if out_dir is not None:
+            out_res = Path(str(out_dir)).resolve()
+            path_res = Path(str(path)).resolve()
+            if out_res == path_res or path_res in out_res.parents:
+                src_info["output_inside_project"] = str(out_res)
+    except Exception:
+        pass
     same = (before.get("sha256") == after.get("sha256")
             and before.get("files") == after.get("files")
             and before.get("bytes") == after.get("bytes"))
@@ -1852,14 +1927,17 @@ def godot_cache_dir(work_base: Path, create: bool = True) -> Tuple[Path, bool]:
                     return cd, False
             else:
                 # Nur nachsehen (kein mkdir in --check): ein noch nicht existierender Cache-Ordner
-                # ist in Ordnung, wenn der Elternordner genug Platz hat.
-                probe = cd if cd.exists() else cd.parent
-                if not probe.exists():
+                # ist in Ordnung, wenn der nächste vorhandene Ordner genug Platz hat (v1.4.38).
+                probe = nearest_existing_dir(cd)
+                if probe is None:
                     continue
                 if shutil.disk_usage(probe).free / (1024 ** 3) >= 1.2:
                     return cd, False
         except Exception:
             continue
+    if not create:
+        # v1.4.38: eine Auskunft legt nichts an — nur den geplanten Ausweichordner nennen.
+        return Path(tempfile.gettempdir()) / "godot_cache_<pid>", True
     tmp = Path(tempfile.mkdtemp(prefix="godot_cache_"))
     return tmp, True
 
@@ -5602,13 +5680,19 @@ def godot_download_target_row(work_base: Path) -> Tuple[str, bool, str]:
     """
     try:
         cdir, is_temp = godot_cache_dir(work_base, create=False)
-        probe = cdir if cdir.exists() else cdir.parent
+        # v1.4.38: der Cache-Ordner existiert bei `--check` meist noch nicht — dann den Platz des
+        # nächsten vorhandenen Ordners messen, statt „nicht prüfbar: [Errno 2]“ zu melden.
+        probe = cdir if cdir.is_dir() else nearest_existing_dir(cdir)
+        if probe is None:
+            return ("Godot-Download-Ziel", False,
+                    f"{cdir} liegt in keinem vorhandenen Ordner -> --work-dir prüfen")
         free = shutil.disk_usage(probe).free / (1024 ** 3)
+        planned = "" if cdir.is_dir() else " — wird beim ersten Godot-Lauf angelegt"
         if is_temp:
             return ("Godot-Download-Ziel", False,
                     f"kein Kandidat mit >= 1,2 GB frei -> Ausweichordner {cdir} ({free:.1f} GB frei); "
                     f"Abhilfe: --work-dir auf ein größeres Laufwerk zeigen lassen")
-        return "Godot-Download-Ziel", True, f"{cdir} ({free:.1f} GB frei)"
+        return "Godot-Download-Ziel", True, f"{cdir} ({free:.1f} GB frei){planned}"
     except Exception as e:
         return "Godot-Download-Ziel", False, f"nicht prüfbar: {e}"
 
@@ -5708,19 +5792,31 @@ def run_check() -> int:
     work: Optional[Path] = None
     work_problem = ""
     try:
-        work = safe_work_root(_check_work_root())
+        # v1.4.38: `--check` legt nichts an — Ordnerwahl im Auskunfts-Modus (create=False).
+        work = work_root_choice(_check_work_root(), create=False)[0]
     except WorkDirUnusable as e:
         work_problem = f"{e} -> ein Lauf würde mit Exit-Code 2 abbrechen"
     except Exception as e:  # pragma: no cover - unerwartete Pfadfehler
         work_problem = str(e)
     if work is not None:
         try:
-            free_gb = shutil.disk_usage(work).free / (1024 ** 3)
-            if free_gb < 3.0:
+            # v1.4.38: bei noch nicht existierendem Ordner den Platz des nächsten vorhandenen messen
+            # (vorher stand hier „FEHLT [Errno 2] No such file or directory“ für einen Ordner, den
+            # ein Lauf einfach anlegen würde).
+            probe_work = work if work.is_dir() else nearest_existing_dir(work)
+            if probe_work is None:
                 results.append(("Festplatte (work-dir)", False,
-                                f"{work} ({free_gb:.1f} GB frei) -> unter 3 GB: Godot-Download (~90 MB) + Kopie + C#-Build können scheitern"))
-            else:
-                results.append(("Festplatte (work-dir)", True, f"{work} ({free_gb:.1f} GB frei)"))
+                                f"{work} liegt in keinem vorhandenen Ordner -> --work-dir prüfen"))
+                probe_work = None
+            planned = "" if work.is_dir() else " — wird beim Lauf angelegt"
+            if probe_work is not None:
+                free_gb = shutil.disk_usage(probe_work).free / (1024 ** 3)
+                if free_gb < 3.0:
+                    results.append(("Festplatte (work-dir)", False,
+                                    f"{work} ({free_gb:.1f} GB frei){planned} -> unter 3 GB: Godot-Download (~90 MB) + Kopie + C#-Build können scheitern"))
+                else:
+                    results.append(("Festplatte (work-dir)", True,
+                                    f"{work} ({free_gb:.1f} GB frei){planned}"))
         except Exception as e:
             results.append(("Festplatte (work-dir)", False, str(e)))
     else:
@@ -5827,12 +5923,8 @@ def run_check() -> int:
 
     # Wo würde gearbeitet, und reicht der Platz dort? (v1.4.37 — vorher schwieg die Ordnerwahl)
     try:
-        _wb_info = work_root_choice(_check_work_root())[1]
-        if _wb_info.get("kind") == "temp_fallback":
-            # `--check` ist eine Auskunft: den eben angelegten Ausweichordner wieder entfernen.
-            shutil.rmtree(str(_wb_info.get("path") or ""), ignore_errors=True)
-            _wb_info["path"] = str(Path(tempfile.gettempdir()) / "game_sight_fb_<pid>")
-        results.append(work_root_row(_wb_info))
+        # create=False: `--check` legt keine Ordner an (v1.4.38) — auch keinen Ausweichordner.
+        results.append(work_root_row(work_root_choice(_check_work_root(), create=False)[1]))
     except WorkDirUnusable as e:
         results.append(("Arbeitsordner", False, f"nicht nutzbar: {e}"))
 
@@ -6235,10 +6327,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     run_dir.mkdir(parents=True, exist_ok=True)
 
     if args.list_projects:
-        return run_list_projects(args, work_base)
+        rc_lp = run_list_projects(args, work_base)
+        cleanup_temp_work_root(work_base, work_info, getattr(args, "keep_work", False))
+        return rc_lp
 
     if args.dry_run:
-        return run_dry_run(args, work_base, out_dir, work_info)
+        rc_dry = run_dry_run(args, work_base, out_dir, work_info)
+        cleanup_temp_work_root(work_base, work_info, getattr(args, "keep_work", False))
+        return rc_dry
 
     if args.quick:
         args.frames = "1,20"
@@ -6254,6 +6350,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     except RunAlreadyActive as e:
         log(str(e))
         cleanup_run_dir(run_dir, False)
+        cleanup_temp_work_root(work_base, work_info, getattr(args, "keep_work", False))
         return EXIT_ALREADY_RUNNING
 
     log(f"Starte Game Sight v{VERSION} — Arbeitsbasis: {work_base}, Ausgabe: {out_dir}")
@@ -6387,6 +6484,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             log(f"Räume {len(_ACTIVE_PGIDS)} noch laufende Kindprozessgruppe(n) auf.")
             kill_active_children()
         cleanup_run_dir(run_dir, args.keep_work)
+        cleanup_temp_work_root(work_base, work_info, getattr(args, "keep_work", False))
 
 
 if __name__ == "__main__":
