@@ -3,6 +3,28 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.46] — 2026-12-27
+
+### Behoben (Produktcode)
+- **Ein scheiternder Bericht riss den Lauf in einen Traceback.** Schlug `atomic_write_text()` für
+  `BERICHT_FUER_AGENTEN.md`/`report.json` fehl (klassisch `ENOSPC` — die Platte lief während des Laufs
+  voll), warf der `except`-Zweig von `main()` dieselbe `OSError` erneut: Exit-Code 1, kein Bericht, und
+  das genau im Moment des Bedarfs. Dasselbe galt für Strg-C/SIGTERM (Abbruchbericht).
+- **Fix:** `safe_write_report()` schreibt an den gewünschten Ort, sonst in den Notfallort aus v1.4.40,
+  sonst `None` — mit dem Satz „es gibt KEINEN Bericht“. `main()` liefert weiter **rc 2**; Bericht und
+  `report.json` liegen im selben Ausweichordner.
+- **Fix (Ehrlichkeit):** Der Abbruchtext behauptete „es ist noch kein Screenshot entstanden“. Jetzt
+  zählt `count_output_images()` die Bilder in `shots/` und der Bericht nennt die echte Zahl.
+
+### Nicht geändert
+- Exit-Code-Vertrag (0/1/2/3/4), Notfallort-Wahl, `--json-summary`. Version `1.4.46`.
+
+### Tests
+- **7 neue Kern-Tests** (`TestAbortReportCannotFail`), inkl. Gegenprobe, dass ein normaler Lauf Bericht
+  und `report.json` schreibt.
+- **489** Kern-Tests, **1109** Prüfungen bei jedem Push
+  (Lint 519 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 489), macOS-Leg **503**.
+
 ## [1.4.45] — 2026-12-27
 
 ### Behoben (Produktcode)

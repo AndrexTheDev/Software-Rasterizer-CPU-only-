@@ -62,7 +62,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.45"
+VERSION = "1.4.46"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -710,6 +710,64 @@ def atomic_write_text(path: Path, text: str) -> None:
                 tmp.unlink()
         except OSError:
             pass
+
+
+def count_output_images(out_dir: Path) -> int:
+    """Wie viele Einzelbilder liegen (noch) im Ausgabeordner? (v1.4.46)
+
+    Der Abbruchbericht sagte bisher immer „es ist noch kein Screenshot entstanden“ — auch dann, wenn
+    `shots/` bereits Bilder enthielt und nur das Schreiben des Berichts gescheitert war.
+    """
+    shots = Path(out_dir) / "shots"
+    try:
+        return sum(1 for f in shots.iterdir() if f.is_file() and f.suffix.lower() in
+                   (".png", ".jpg", ".jpeg", ".webp"))
+    except OSError:
+        return 0
+
+
+def safe_write_report(path: Path, text: str, *, label: str = "Bericht",
+                      near: Optional[Path] = None,
+                      fallback_dir: Optional[Path] = None) -> Optional[Path]:
+    """Schreibt einen Bericht — und scheitert nicht am Scheitern (v1.4.46).
+
+    Anlass: Schlug das Schreiben von `BERICHT_FUER_AGENTEN.md` fehl (klassisch: `ENOSPC`, die Platte
+    lief während des Laufs voll), flog die Ausnahme aus dem `except`-Zweig von `main()` heraus. Ergebnis:
+    ein Python-Traceback, Exit-Code 1, **kein** Bericht — genau in dem Moment, in dem der Bericht
+    gebraucht wird. Dasselbe galt für Strg-C/SIGTERM.
+
+    Reihenfolge: der gewünschte Ort, dann `fallback_dir` (damit Bericht und `report.json` zusammen
+    liegen), dann die Notfallorte aus v1.4.40 (`emergency_out_dir`). Keiner beschreibbar -> `None`;
+    der Aufrufer sagt dann im Klartext, dass es KEINEN Bericht gibt.
+    """
+    path = Path(path)
+    try:
+        atomic_write_text(path, text)
+        return path
+    except OSError as e:
+        log(f"WARNUNG: {label} konnte nicht nach {path} geschrieben werden ({e}).")
+
+    def _targets():
+        if fallback_dir is not None:
+            yield Path(fallback_dir)
+        yield emergency_out_dir(prefer_near=near if near is not None else path.parent)
+
+    for target in _targets():
+        if target is None:
+            continue
+        alt = Path(target) / path.name
+        try:
+            atomic_write_text(alt, text)
+        except OSError as e:
+            log(f"WARNUNG: Ausweichort {alt} scheitert ebenfalls ({e}).")
+            continue
+        extra = ""
+        if emergency_dir_is_temporary(Path(target)):
+            extra = " (temporär — bitte jetzt lesen oder kopieren)"
+        log(f"{label} liegt ausweichlich hier: {alt}{extra}")
+        return alt
+    log(f"FEHLER: es gibt KEINEN {label} — weder {path} noch ein Ausweichort ist beschreibbar.")
+    return None
 
 
 def workspace_search_root() -> Optional[Path]:
@@ -6859,10 +6917,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                 sname = f"Signal {signum}"
             reason = f"{sname} von außen (Timeout/Cancel)"
             how = f"von außen beendet ({sname})"
-        atomic_write_text(
+        _imgs = count_output_images(out_dir)
+        _img_note = (f"Bereits erzeugte Screenshots liegen in `shots/` ({_imgs})." if _imgs
+                     else "Es liegt noch kein Screenshot in `shots/`.")
+        safe_write_report(
             out_dir / "BERICHT_FUER_AGENTEN.md",
-            f"# Game Sight — abgebrochen ({md_inline_safe(reason)})\n\nDer Lauf wurde nach {round(elapsed, 1)} s {how}. "
-            "Bereits erzeugte Screenshots liegen in `shots/`; Godot/Xvfb-Prozesse wurden beendet.\n",
+            f"# Game Sight — abgebrochen ({md_inline_safe(reason)})\n\nDer Lauf wurde nach "
+            f"{round(elapsed, 1)} s {how}. {_img_note} Godot/Xvfb-Prozesse wurden beendet.\n",
+            label="Abbruchbericht", near=out_dir,
         )
         log(f"Abgebrochen ({reason}) — Kindprozesse beendet.")
         return rc
@@ -6870,9 +6932,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         import traceback
         tb = traceback.format_exc()
         elapsed = time.time() - t_start
+        _imgs = count_output_images(out_dir)
+        _img_note = (f"Es liegen {_imgs} bereits erzeugte Bild(er) in `shots/`."
+                     if _imgs else "Es liegt noch kein Screenshot in `shots/`.")
         err_md = (
             "# Game Sight — Bericht (Abbruch vor/bei der Sichtung)\n\n"
-            f"Game Sight ist nach {round(elapsed,1)} s mit einem Fehler abgebrochen (es ist noch kein Screenshot entstanden oder kein voller Lauf möglich).\n\n"
+            f"Game Sight ist nach {round(elapsed,1)} s mit einem Fehler abgebrochen. {_img_note}\n"
+            "Ein vollständiger Lauf war nicht möglich.\n\n"
             f"**Fehlermeldung:** `{md_inline_safe(e)}`\n\n"
             "## Hinweise für den KI-Agenten\n"
             "- Sage dem Menschen ehrlich, dass dieser Lauf **kein fertiges Bildset** erzeugt hat (behalte dir keine erfundenen Szenen aus!).\n"
@@ -6881,11 +6947,22 @@ def main(argv: Optional[List[str]] = None) -> int:
             "- Falls Python-Pakete fehlen (z. B. Pillow für schöne JPG-Kontaktblätter, playwright für Web): Game Sight hat eingebaute Fallbacks, aber meldet exakt, was fehlte.\n\n"
             "## Technische Fehlerdetails (Traceback)\n```\n" + tb[-3000:] + "\n```\n"
         )
-        atomic_write_text(out_dir / "BERICHT_FUER_AGENTEN.md", err_md)
-        atomic_write_text(out_dir / "report.json",
-                          _json_text({"fatal_error": str(e), "out_dir": str(out_dir)}))
+        _md_where = safe_write_report(out_dir / "BERICHT_FUER_AGENTEN.md", err_md,
+                                      label="Notfallbericht", near=out_dir)
+        _json_where = safe_write_report(
+            out_dir / "report.json",
+            _json_text({"fatal_error": str(e), "out_dir": str(out_dir),
+                        "screenshots_in_shots": _imgs,
+                        "report_md": str(_md_where) if _md_where else None}),
+            label="report.json", near=out_dir,
+            fallback_dir=(_md_where.parent if _md_where else None))
         log(f"FEHLER (Abbruch): {e}")
-        log(f"Notfall-Bericht geschrieben: {out_dir / 'BERICHT_FUER_AGENTEN.md'}")
+        if _md_where:
+            log(f"Notfall-Bericht geschrieben: {_md_where}")
+        else:
+            log("Notfall-Bericht konnte NIRGENDS geschrieben werden — es gibt keinen Bericht für diesen Lauf.")
+        if _json_where is None:
+            log("report.json konnte NIRGENDS geschrieben werden.")
         return 2
     finally:
         release_run_lock(lock_path)

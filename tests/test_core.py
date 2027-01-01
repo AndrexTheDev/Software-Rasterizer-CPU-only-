@@ -5479,6 +5479,134 @@ class TestInfoModesDoNotPrune(TmpMixin, unittest.TestCase):
         self.assertIn("Aufgeräumt: Rest-Ordner run_rest_alt", r.stdout + r.stderr)
 
 
+class TestAbortReportCannotFail(TmpMixin, unittest.TestCase):
+    """v1.4.46: Auch ein scheiternder Bericht darf den Lauf nicht in einen Traceback werfen.
+
+    Anlass (Bug #50): Läuft die Platte voll, während `BERICHT_FUER_AGENTEN.md` geschrieben wird, flog
+    die `OSError` aus dem `except`-Zweig von `main()` heraus. Ergebnis: Python-Traceback, Exit-Code 1,
+    **kein** Bericht — genau in dem Moment, in dem der Bericht gebraucht wird. Reproduziert mit einem
+    Schreibfehler für die Berichtsdateien: `DURCHGESCHLAGEN: OSError [Errno 28]` und `out/` ohne
+    Bericht. Dasselbe galt für Strg-C/SIGTERM (Abbruchbericht).
+    """
+
+    def _run_with_report_failure(self, out: Path, work: Path):
+        """Echter Lauf, bei dem nur die Berichtsdateien unter `out` nicht schreibbar sind."""
+        real = sg.atomic_write_text
+        calls = {"n": 0}
+
+        def failing(path, text):
+            if str(path).startswith(str(out) + os.sep) and Path(path).name in (
+                    "BERICHT_FUER_AGENTEN.md", "report.json"):
+                calls["n"] += 1
+                raise OSError(28, "No space left on device")
+            return real(path, text)
+
+        import contextlib
+        import io
+        buf = io.StringIO()
+        old_argv = getattr(sg, "_GS_ARGS", None)
+        sg.atomic_write_text = failing
+        try:
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                rc = sg.main(["--project", str(REPO_ROOT / "tests" / "fixtures" / "web_pixel_pilot"),
+                              "--engine", "web", "--quick", "--out", str(out), "--work-dir", str(work)])
+        finally:
+            sg.atomic_write_text = real
+            sg._GS_ARGS = old_argv
+        return rc, buf.getvalue(), calls["n"]
+
+    def test_report_write_failure_returns_rc2_instead_of_raising(self):
+        out, work = self.tmp / "out", self.tmp / "work"
+        rc, text, n = self._run_with_report_failure(out, work)
+        self.assertGreater(n, 0, "der Test muss den Schreibfehler wirklich ausgelöst haben")
+        self.assertEqual(rc, 2, f"ein scheiternder Bericht ist ein Abbruch mit Code 2: {text[-600:]!r}")
+
+    def test_fallback_report_and_json_lie_together(self):
+        out, work = self.tmp / "out", self.tmp / "work"
+        rc, text, _ = self._run_with_report_failure(out, work)
+        self.assertEqual(rc, 2)
+        where = [ln.split("hier: ", 1)[1].split(" (")[0] for ln in text.splitlines()
+                 if "liegt ausweichlich hier" in ln]
+        self.assertEqual(len(where), 2, f"Bericht und JSON müssen einen Ausweichort nennen: {text[-600:]!r}")
+        md, js = Path(where[0]), Path(where[1])
+        self.assertEqual(md.parent, js.parent, "Bericht und report.json gehören in denselben Ordner")
+        self.assertTrue(md.is_file() and js.is_file())
+        body = md.read_text(encoding="utf-8", errors="replace")
+        self.assertIn("abgebrochen", body)
+        self.assertIn("No space left", body)
+        # Der Wortlaut hängt von der Lage ab: ohne Browser „kein Screenshot“, mit Bildern „N Bild(er)“.
+        self.assertIn("shots/", body, "der Bericht muss die Bildlage nennen")
+        self.assertTrue("Screenshot" in body or "Bild(er)" in body, f"Bildangabe fehlt: {body!r}")
+
+    def test_count_output_images_counts_only_images(self):
+        self.assertEqual(sg.count_output_images(self.tmp / "gibt_es_nicht"), 0)
+        shots = self.tmp / "out" / "shots"
+        shots.mkdir(parents=True)
+        for name in ("a.png", "b.jpg", "c.webp"):
+            (shots / name).write_bytes(b"x")
+        (shots / "notiz.txt").write_text("kein Bild", encoding="utf-8")
+        self.assertEqual(sg.count_output_images(self.tmp / "out"), 3,
+                         "nur echte Bilder zählen — sonst lügt der Abbruchbericht über die Lage")
+
+    def test_safe_write_report_returns_path_on_success(self):
+        target = self.tmp / "ok.md"
+        self.assertEqual(sg.safe_write_report(target, "hallo"), target)
+        self.assertEqual(target.read_text(encoding="utf-8"), "hallo")
+
+    def test_safe_write_report_uses_the_given_fallback_dir(self):
+        real = sg.atomic_write_text
+        fb = self.tmp / "fb"
+        fb.mkdir()
+
+        def failing(path, text):
+            if Path(path).parent == self.tmp:
+                raise OSError(13, "Permission denied")
+            return real(path, text)
+
+        import contextlib
+        import io
+        buf = io.StringIO()
+        sg.atomic_write_text = failing
+        try:
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                got = sg.safe_write_report(self.tmp / "bericht.md", "inhalt", fallback_dir=fb)
+        finally:
+            sg.atomic_write_text = real
+        self.assertEqual(got, fb / "bericht.md", "der Ausweichort muss der genannte Ordner sein")
+        self.assertEqual((fb / "bericht.md").read_text(encoding="utf-8"), "inhalt")
+        self.assertIn("ausweichlich", buf.getvalue())
+
+    def test_safe_write_report_says_none_when_nowhere_works(self):
+        real_atomic, real_emergency = sg.atomic_write_text, sg.emergency_out_dir
+
+        def failing(path, text):
+            raise OSError(28, "No space left on device")
+
+        import contextlib
+        import io
+        buf = io.StringIO()
+        sg.atomic_write_text = failing
+        sg.emergency_out_dir = lambda prefer_near=None: None
+        try:
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                got = sg.safe_write_report(self.tmp / "bericht.md", "x")
+        finally:
+            sg.atomic_write_text, sg.emergency_out_dir = real_atomic, real_emergency
+        self.assertIsNone(got)
+        self.assertIn("KEINEN", buf.getvalue(), "wenn nichts geht, muss das im Klartext dastehen")
+
+    def test_normal_run_still_writes_reports(self):
+        """Gegenprobe: ohne Schreibfehler bleibt alles wie bisher."""
+        out, work = self.tmp / "out2", self.tmp / "work2"
+        r = subprocess.run([sys.executable, str(SCRIPT),
+                            "--project", str(REPO_ROOT / "tests" / "fixtures" / "web_pixel_pilot"),
+                            "--engine", "web", "--quick", "--out", str(out), "--work-dir", str(work)],
+                           capture_output=True, text=True, timeout=600)
+        self.assertIn(r.returncode, (0, 3), (r.stdout + r.stderr)[-400:])
+        self.assertTrue((out / "BERICHT_FUER_AGENTEN.md").is_file())
+        self.assertTrue((out / "report.json").is_file())
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 
