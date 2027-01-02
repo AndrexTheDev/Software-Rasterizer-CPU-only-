@@ -3,6 +3,29 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.56] — 2026-12-27
+
+### Behoben (Produktcode)
+- **Leere Versprechen im Bericht.** Ohne eigene Bilder stand in Abschnitt 1 „Versuche für diese
+  Einzelbilder `read_file`:“ ohne einen einzigen Pfad; Abschnitt 6 versprach „Kontaktblatt-Dateien (zum
+  Herunterladen …)“ ohne Datei. Ein Agent, der der Anleitung folgt, sucht Dateien, die nie existierten.
+- **Fix:** Ohne eigene Bilder heißt es „**Es wurden KEINE eigenen Einzelbilder erzeugt** … behaupte
+  nichts Gesehenes!“; ohne Blätter „**Kontaktblätter:** keine — es wurden keine Bilder aufgenommen“ bzw.
+  „das Kontaktblatt konnte nicht erzeugt werden (Grund unter Auffälligkeiten)“. Mit Blatt bzw. mit
+  Bildern bleibt alles wie bisher (beide Gegenfälle sind getestet).
+
+### Nicht geändert
+- Aufnahme, Blatt-Erzeugung, Exit-Code-Vertrag. Version `1.4.56`.
+
+### Grenzen
+- Der „Grund“ für ein fehlendes Blatt ist eine Kurzform; die ausführliche Begründung steht weiterhin
+  unter Auffälligkeiten/Fehler — der Bericht behauptet nicht, es sei der einzige Grund.
+
+### Tests
+- **6 neue Kern-Tests** (`TestNoEmptyPromises`).
+- **554** Kern-Tests, **1227** Prüfungen bei jedem Push
+  (Lint 584 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 554), macOS-Leg **568**.
+
 ## [1.4.55] — 2026-12-27
 
 ### Behoben (Produktcode)
