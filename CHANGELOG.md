@@ -3,6 +3,30 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.59] — 2026-12-27
+
+### Behoben (Produktcode)
+- **Der „Befehl zum erneuten Ausführen“ erzeugte einen anderen Lauf.** Er enthielt weder `--engine` noch
+  `--quick`; wer ihn kopierte, startete einen vollen Godot-Lauf statt des schnellen Web-Laufs — andere
+  Bilder, andere Fehler. Der Bericht versprach eine Wiederholung, die es nicht war.
+- **Fix:** Der Befehl enthält jetzt `--engine <engine>` und (bei Schnellmodus) `--quick` — also genau den
+  Lauf, dessen Bericht darüber steht.
+
+### Nicht geändert
+- Aufnahme, Berichtsgliederung, Exit-Code-Vertrag. Version `1.4.59`.
+
+### Grenzen
+- Weitere Feineinstellungen (`--frames`, `--click-frames`, `--scene-limit`, `--import-timeout`) stehen
+  weiterhin nicht im Befehl: sie haben Standardwerte, die `--quick` überschreibt; ein von Hand gesetzter
+  Sonderwert wird nicht wiederholt.
+- `--work-dir`/`--keep-work` sind bewusst nicht im Befehl (sie beschreiben keine Aufnahme-Eigenschaft).
+
+### Tests
+- **5 neue Kern-Tests** (`TestReplayCommandIsFaithful`) — inklusive Gegenprobe: ohne `--quick` darf
+  `--quick` auch nicht im Befehl stehen.
+- **569** Kern-Tests, **1269** Prüfungen bei jedem Push
+  (Lint 599 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 569), macOS-Leg **583**.
+
 ## [1.4.58] — 2026-12-27
 
 ### Behoben (Produktcode)
