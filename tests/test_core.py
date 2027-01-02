@@ -6645,6 +6645,59 @@ class TestShotsBulletTellsTheTruth(ReportFixtureMixin, unittest.TestCase):
             self.assertIn("**Keine eigenen Einzelbilder:**", md)
 
 
+class TestReplayCommandIsFaithful(TmpMixin, unittest.TestCase):
+    """v1.4.59: „Befehl zum erneuten Ausführen“ erzeugte einen ANDEREN Lauf.
+
+    Der Bericht druckte `python3 see_game.py --project … --out …` — ohne `--engine` und ohne `--quick`.
+    Wer ihn kopierte, startete einen vollen Godot-Lauf statt des schnellen Web-Laufs und bekam andere
+    Bilder, andere Fehler, andere Laufzeit.
+    """
+
+    def _md(self, *extra):
+        out = self.tmp / "out"
+        r = subprocess.run([sys.executable, str(SCRIPT),
+                            "--project", str(REPO_ROOT / "tests" / "fixtures" / "web_pixel_pilot"),
+                            *extra, "--out", str(out), "--work-dir", str(self.tmp / "work")],
+                           capture_output=True, text=True, timeout=600)
+        self.assertIn(r.returncode, (0, 3), (r.stdout + r.stderr)[-500:])
+        return (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+
+    def test_engine_is_part_of_the_command(self):
+        md = self._md("--engine", "web", "--quick")
+        self.assertIn("--engine web", md)
+
+    def test_quick_is_part_of_the_command(self):
+        md = self._md("--engine", "web", "--quick")
+        self.assertIn("--quick", md)
+
+    def test_without_quick_no_quick_in_command(self):
+        md = self._md("--engine", "web", "--quick")
+        self.assertIn("--quick", md)  # Gegenprobe: der Schnellmodus war an
+        # Ein Lauf ohne --quick darf ihn auch nicht im Befehl nennen.
+        out2 = self.tmp / "out_slow"
+        r = subprocess.run([sys.executable, str(SCRIPT),
+                            "--project", str(REPO_ROOT / "tests" / "fixtures" / "web_pixel_pilot"),
+                            "--engine", "web", "--out", str(out2),
+                            "--work-dir", str(self.tmp / "work2"), "--main-timeout", "5"],
+                           capture_output=True, text=True, timeout=900)
+        self.assertIn(r.returncode, (0, 3), (r.stdout + r.stderr)[-500:])
+        md2 = (out2 / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertNotIn(" --quick", md2)
+
+    def test_command_is_a_single_line(self):
+        md = self._md("--engine", "web", "--quick")
+        lines = [l for l in md.splitlines() if l.startswith("python3 ")]
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("--out", lines[0])
+
+    def test_command_points_at_the_real_out_dir(self):
+        self._md("--engine", "web", "--quick")
+        self.assertIn(str((self.tmp / "out").resolve()), self.md_helper())
+
+    def md_helper(self):
+        return (self.tmp / "out" / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 

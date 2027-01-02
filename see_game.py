@@ -62,7 +62,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.58"
+VERSION = "1.4.59"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -5816,6 +5816,12 @@ def write_reports(
         cmd_hint += f" --repo {src_info['repo_url']}"
     elif src_info.get("zip"):
         cmd_hint += f" --zip {src_info['zip']}"
+    # v1.4.59: Der Befehl muss DENSELBEN Lauf erzeugen. Vorher fehlten `--engine` und `--quick` — wer ihn
+    # kopierte, startete einen völlig anderen Lauf (z. B. Godot statt Web, ohne Schnellmodus).
+    if getattr(args, "engine", None):
+        cmd_hint += f" --engine {args.engine}"
+    if getattr(args, "quick", False):
+        cmd_hint += " --quick"
     cmd_hint += f" --out {str(out_dir.resolve())}"
     md.append(cmd_hint)
     md.append("```")
