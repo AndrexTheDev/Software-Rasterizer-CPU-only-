@@ -62,7 +62,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.59"
+VERSION = "1.4.60"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -1565,10 +1565,19 @@ def original_untouched_note(src_info: Dict[str, Any]) -> str:
             scope = (f" Der Ausgabeordner `{inside_out}` liegt **innerhalb** des Projekts und zählt "
                      f"absichtlich nicht mit — die Bilder und Berichte darin sind neue Dateien in deinem "
                      f"Projektordner, die dieser Vergleich nicht bewertet.")
-        if src_info.get("original_untouched") is True:
+        # v1.4.60: Bei mehr als 200 000 Dateien bricht der Fingerabdruck ab (`truncated`) — der Vergleich
+        # deckte dann nur den Anfang. Vorher stand trotzdem „nicht verändert … geprüft: N Dateien“.
+        _trunc = bool(before.get("truncated") or after.get("truncated"))
+        _trunc_txt = (" **Aber:** der Fingerabdruck ist bei 200 000 Dateien abgebrochen — nur dieser Teil "
+                      "wurde verglichen, der Rest deines Projekts **nicht**." if _trunc else "")
+        if src_info.get("original_untouched") is True and not _trunc:
             return (f"Dein Originalprojekt wurde **nicht** verändert (geprüft: Fingerabdruck vor und "
                     f"nach dem Lauf identisch — {_n_files(after.get('files'))}, {_mb(after.get('bytes'))})."
                     f"{scope}")
+        if src_info.get("original_untouched") is True and _trunc:
+            return (f"Der **verglichene Teil** deines Originalprojekts ist unverändert (Fingerabdruck der "
+                    f"ersten {_n_files(after.get('files'))}, {_mb(after.get('bytes'))} vor und nach dem Lauf "
+                    f"identisch).{_trunc_txt}{scope}")
         extra = src_info.get("original_change_hint") or ""
         return (f"**Achtung:** Dein Originalprojekt hat sich **während** des Laufs geändert "
                 f"({before.get('files')} -> {after.get('files')} Dateien, "
@@ -5425,6 +5434,13 @@ def write_reports(
             f"zu diesem Lauf gehören ({', '.join(leftover_shots[:3])}"
             f"{' …' if len(leftover_shots) > 3 else ''}) — {_own_txt}.{_why} Bitte nicht als Ergebnis "
             f"dieses Laufs zeigen.")
+    # v1.4.60: Ein abgebrochener Fingerabdruck ist kein vollständiger Beleg.
+    _fp_trunc = [bool((src_info.get(k) or {}).get("truncated"))
+                 for k in ("original_fingerprint_before", "original_fingerprint_after")]
+    if any(_fp_trunc):
+        warnings_list.append(
+            "Der Fingerabdruck deines Originalprojekts wurde bei 200 000 Dateien **abgebrochen** — der "
+            "Beleg „unverändert“ deckt nur diesen Teil ab, der Rest des Ordners wurde NICHT verglichen.")
     if broken_shots:
         warnings_list.append(
             "**" + str(len(broken_shots)) + " aufgenommene Bilddatei(en) sind 0 Byte oder nicht lesbar** ("

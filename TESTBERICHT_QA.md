@@ -1,6 +1,6 @@
 # QA-Bericht — Game Sight (`see_game.py`) „auf Herz und Nieren"
 
-**Stand:** v1.4.59 · **Geprüfte Anwendung:** `see_game.py` (Game Sight) + Testsuite `tests/run_tests.py` + `pyproject.toml`
+**Stand:** v1.4.60 · **Geprüfte Anwendung:** `see_game.py` (Game Sight) + Testsuite `tests/run_tests.py` + `pyproject.toml`
 **Status nach der Finalisierung:** alle 13 Fehler (F1–F14) und alle 9 Rest-Risiken (N1–N9) **behoben** (v1.4.0),
 zusätzlich **v1.4.1**: atomare Berichts-Dateien, Plattform-Hinweise (Windows/macOS), echtes `repo_templates/`+
 `examples/`, aufgeräumte Ablage, 97 Kern-Tests — Änderungsliste in `CHANGELOG.md`
@@ -18,10 +18,10 @@ Die Anwendung **funktioniert im Kern sehr gut** — sobald sie lauffähig ist. D
 |---|---|---|
 | Testsuite startbar? | ❌ Absturz (`IndexError`), 0 echte E2E-Läufe | ✅ läuft |
 | Test-Fixtures vorhanden? | ❌ komplett fehlend | ✅ rekonstruiert (8 Fixtures) |
-| Grüne Prüfungen in CI | – | ✅ **1269 Prüfungen bei jedem Push + 583 im macOS-Leg (auf Abruf und wöchentlich, bestätigt)** (v1.4.59) — Lint 599 (569 Kern-Tests, Coverage **61 %** mit Schwelle 55 % – nicht mitgezählt, Suite 14/14 gemessen, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Godot-Kompatibilität 23 (echter Lauf mit 4.3-stable, **3 parallele Läufe** mit 10 Prüfungen, 12 Tag-Prüfungen), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 569/569 (28 POSIX-Skips)**, **macOS 569/569 (2 Skips) + Suite 14/14** |
+| Grüne Prüfungen in CI | – | ✅ **1279 Prüfungen bei jedem Push + 588 im macOS-Leg (auf Abruf und wöchentlich, bestätigt)** (v1.4.60) — Lint 604 (574 Kern-Tests, Coverage **61 %** mit Schwelle 55 % – nicht mitgezählt, Suite 14/14 gemessen, Disk-voll 16), Godot 52 (5 offizielle Demos + Härtetests), Godot-Kompatibilität 23 (echter Lauf mit 4.3-stable, **3 parallele Läufe** mit 10 Prüfungen, 12 Tag-Prüfungen), Web 20 (echter HTML5-Export), C# 6, **Windows-Portabilität 574/574 (28 POSIX-Skips)**, **macOS 574/574 (2 Skips) + Suite 14/14** |
 | Echte Defekte gefunden | – | **17 — alle behoben** (+3 Härtungen) |
 | Rest-Risiken aus Abschnitt 4 | 9 dokumentiert | **9 — alle in v1.4.0 geschlossen** (mit Regressionstests) |
-| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **569** (v1.4.59) |
+| Kern-Tests (`tests/test_core.py`) | 0 (fehlten) | **574** (v1.4.60) |
 
 ---
 
@@ -208,7 +208,7 @@ Nicht getestet (und daher nicht bewertet):
 3. **`forward_plus`/Vulkan** und **4K** — nur Rechenlogik (Auflösungsformel) geprüft, nicht gerendert.
 4. **Godot-Web-Export (Gruppe 10)** — seit v1.4.3 in der CI mit echten offiziellen Export-Templates live gebaut und im Browser gespielt; lokal hier nicht möglich (1,3-GB-Download gesperrt).
 5. **Offizielle Godot-Demos (Gruppe 12)** — seit v1.4.2 in der CI für drei Demos live gerendert (2D/UI/3D, spärlich geladen); die übrigen Demos des Sammelrepos bleiben ungeprüft.
-6. **Windows/macOS** — die engine-freie Kern-Suite läuft auch dort (Windows 569/569 mit 28 POSIX-Skips, macOS 569/569 mit 2 Skips; wöchentlich und auf Abruf). Der echte `taskkill /T`-Timeout-Pfad ist im Windows-Job geprüft (v1.4.6), seit v1.4.25 auch die gemeinsame macOS-Composite-Action. **Nicht** abgedeckt bleiben: Godot-/Web-Rendering ohne Xvfb und der C#-Build auf Windows. Alle Rendering-Aussagen gelten weiterhin nur für Linux.
+6. **Windows/macOS** — die engine-freie Kern-Suite läuft auch dort (Windows 574/574 mit 28 POSIX-Skips, macOS 574/574 mit 2 Skips; wöchentlich und auf Abruf). Der echte `taskkill /T`-Timeout-Pfad ist im Windows-Job geprüft (v1.4.6), seit v1.4.25 auch die gemeinsame macOS-Composite-Action. **Nicht** abgedeckt bleiben: Godot-/Web-Rendering ohne Xvfb und der C#-Build auf Windows. Alle Rendering-Aussagen gelten weiterhin nur für Linux.
 7. **Sehr große Spiele/Performance** — gemessene Laufzeiten hier: 6 Godot-Gruppen ~50 s auf dem Runner; keine Aussage über 3D-Kracher aus dem README („0,5 s pro Frame").
 8. **Concurrent-Nutzung** (zwei Instanzen gleichzeitig) und **Speicherverbrauch über lange Läufe**.
    **Volle Festplatte** ist seit v1.4.6 geprüft (`tests/test_disk_full.py`, 11 Prüfungen auf einem 24-MB-tmpfs:
@@ -550,7 +550,7 @@ Summe v1.4.6: **422 Prüfungen** in den vier Linux-Jobs + **153** im Windows-Leg
 ## 9. Selbst nachprüfen (3 Befehle)
 
 ```bash
-python3 -m unittest discover -s tests -p "test_core.py" -v   # 569 Kern-Tests, keine Engine nötig
+python3 -m unittest discover -s tests -p "test_core.py" -v   # 574 Kern-Tests, keine Engine nötig
 python3 see_game.py --check                                  # Umgebungs-Health-Check
 gh run list --workflow=ci.yml --limit 3                      # letzte CI-Läufe
 gh api /repos/AndrexTheDev/Software-Rasterizer-CPU-only-/check-runs/<job-id>/annotations --jq '.[].message'

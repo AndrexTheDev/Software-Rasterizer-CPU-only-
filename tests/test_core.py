@@ -6698,6 +6698,65 @@ class TestReplayCommandIsFaithful(TmpMixin, unittest.TestCase):
         return (self.tmp / "out" / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
 
 
+class TestTruncatedFingerprintIsNoProof(ReportFixtureMixin, unittest.TestCase):
+    """v1.4.60: Ein bei 200 000 Dateien abgebrochener Fingerabdruck ist kein vollständiger Beleg.
+
+    `original_tree_fingerprint()` bricht bei 200 000 Dateien ab (`truncated: True`). Der Bericht schrieb
+    trotzdem „Dein Originalprojekt wurde nicht verändert (geprüft: … Dateien …)“. Für ein riesiges Projekt
+    deckte der Beleg also nur den Anfang ab — und behauptete das Gegenteil.
+    """
+
+    FP = {"files": 200000, "bytes": 4096, "sha256": "abc"}
+
+    def _note(self, **kw):
+        base = {"original_path": "/tmp/irgendwas",
+                "original_fingerprint_before": dict(self.FP),
+                "original_fingerprint_after": dict(self.FP),
+                "original_untouched": True}
+        base.update(kw)
+        return sg.original_untouched_note(base)
+
+    def test_truncated_fingerprint_does_not_claim_the_whole_project(self):
+        note = self._note(original_fingerprint_before=dict(self.FP, truncated=True),
+                          original_fingerprint_after=dict(self.FP, truncated=True))
+        self.assertIn("verglichene Teil", note)
+        self.assertNotIn("wurde **nicht** verändert", note)
+
+    def test_truncation_is_named(self):
+        note = self._note(original_fingerprint_before=dict(self.FP, truncated=True),
+                          original_fingerprint_after=dict(self.FP, truncated=True))
+        self.assertIn("abgebrochen", note)
+        self.assertIn("200 000", note)
+
+    def test_complete_fingerprint_keeps_the_strong_sentence(self):
+        note = self._note()
+        self.assertIn("wurde **nicht** verändert", note)
+        self.assertNotIn("verglichene Teil", note)
+
+    def test_report_carries_a_warning(self):
+        shot = self.png("01.png")
+        src = {"source_type": "local_project", "original_path": str(self.proj),
+               "original_fingerprint_before": dict(self.FP, truncated=True),
+               "original_fingerprint_after": dict(self.FP, truncated=True),
+               "original_untouched": True}
+        summary = self.write({"records": [{"scene": "s", "frame": 1, "has_image": True,
+                                           "png_path": shot, "ok": True}]}, src=src)
+        hits = [w for w in summary["warnings"] if "abgebrochen" in w]
+        self.assertTrue(hits, f"die Warnung fehlt: {summary['warnings']!r}")
+
+    def test_report_header_uses_the_hedged_sentence(self):
+        shot = self.png("01.png")
+        src = {"source_type": "local_project", "original_path": str(self.proj),
+               "original_fingerprint_before": dict(self.FP, truncated=True),
+               "original_fingerprint_after": dict(self.FP, truncated=True),
+               "original_untouched": True}
+        self.write({"records": [{"scene": "s", "frame": 1, "has_image": True,
+                                 "png_path": shot, "ok": True}]}, src=src)
+        md = self.md()
+        self.assertIn("verglichene Teil", md)
+        self.assertNotIn("wurde **nicht** verändert", md)
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 
