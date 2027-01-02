@@ -5844,6 +5844,100 @@ class TestStaleShotsAreNotMistaken(TmpMixin, unittest.TestCase):
                          "der alte Bericht darf nicht überschrieben werden")
 
 
+class TestStaleSheetsAreNamed(TmpMixin, unittest.TestCase):
+    """v1.4.49: Auch ein altes Kontaktblatt wird benannt, nicht nur alte Einzelbilder.
+
+    Anlass (Bug #54): Ein Lauf ohne Bilder lässt alles liegen — auch `01_kontaktblatt.jpg` eines
+    früheren Laufs. Reproduziert: `contact_sheets = []`, aber der Ordner enthielt das Blatt, und
+    weder Bericht noch `report.json` erwähnten es. v1.4.48 hatte nur `shots/` abgedeckt.
+    """
+
+    def _sheet(self, name: str = "01_kontaktblatt.jpg") -> Path:
+        out = self.tmp / "out"
+        out.mkdir(parents=True, exist_ok=True)
+        p = out / name
+        p.write_bytes(b"altes-blatt")
+        return p
+
+    def _write(self, recs=None):
+        out = self.tmp / "out"
+        args = sg.build_arg_parser().parse_args([])
+        args.engine = "web"
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            summary = sg.write_reports(out, args,
+                                       {"source_type": "local_project", "original_path": str(self.tmp)},
+                                       {"engine": "web", "records": recs or [], "work_base": str(self.tmp),
+                                        "project_meta": {"name": "Spiel"}}, 1.0)
+        return out, summary
+
+    def test_old_sheet_is_named_in_the_report(self):
+        self._sheet()
+        out, summary = self._write()
+        self.assertEqual(summary["stale_sheets_from_earlier_runs"]["count"], 1)
+        self.assertEqual(summary["stale_sheets_from_earlier_runs"]["files"], ["01_kontaktblatt.jpg"])
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertIn("Alte Kontaktblätter liegen im Ordner", md)
+        self.assertIn("01_kontaktblatt.jpg", md)
+        self.assertIn("NICHT diesen Lauf", md)
+
+    def test_json_names_the_stale_sheets(self):
+        self._sheet("03_kontaktblatt.png")
+        out, _ = self._write()
+        data = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["stale_sheets_from_earlier_runs"]["files"], ["03_kontaktblatt.png"])
+        self.assertEqual(data["contact_sheets"], [], "ein altes Blatt ist kein Ergebnis dieses Laufs")
+
+    def test_gallery_shows_the_sheet_warning(self):
+        self._sheet()
+        out, _ = self._write()
+        html = (out / "galerie.html").read_text(encoding="utf-8")
+        self.assertIn("Kontaktblatt-Datei(en) im", html)
+        self.assertIn("NICHT diesen Lauf", html)
+
+    @unittest.skipUnless(_has_pillow(), "Pillow fehlt (eigenes Kontaktblatt nicht erzeugbar)")
+    def test_own_sheet_is_not_called_stale(self):
+        out = self.tmp / "out"
+        (out / "shots").mkdir(parents=True, exist_ok=True)
+        recs = []
+        for i in range(2):
+            p = out / "shots" / f"eigen{i}.png"
+            p.write_bytes(TINY_PNG)
+            recs.append({"tag": "start", "label": f"eigen{i}", "shot_file": p.name, "png_path": str(p),
+                         "has_image": True, "loaded": True})
+        _, summary = self._write(recs)
+        self.assertTrue(summary["contact_sheets"], "Pillow ist da — es muss ein Blatt entstehen")
+        self.assertEqual(summary["stale_sheets_from_earlier_runs"]["count"], 0,
+                         "das eigene Blatt darf nicht als alt gelten")
+
+    def test_no_field_noise_when_clean(self):
+        out, summary = self._write()
+        self.assertEqual(summary["stale_sheets_from_earlier_runs"], {"count": 0, "files": []})
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertNotIn("Alte Kontaktblätter", md)
+
+    def test_real_run_names_the_old_sheet(self):
+        out = self.tmp / "out"
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "01_kontaktblatt.jpg").write_bytes(b"altes-blatt")
+        r = subprocess.run([sys.executable, str(SCRIPT),
+                            "--project", str(REPO_ROOT / "tests" / "fixtures" / "web_pixel_pilot"),
+                            "--engine", "web", "--quick", "--out", str(out),
+                            "--work-dir", str(self.tmp / "work")],
+                           capture_output=True, text=True, timeout=600)
+        self.assertIn(r.returncode, (0, 3), (r.stdout + r.stderr)[-500:])
+        data = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        if data["contact_sheets"]:
+            self.assertEqual(data["stale_sheets_from_earlier_runs"]["count"], 0,
+                             "eigene Blätter ersetzen den alten Stand")
+        else:
+            self.assertIn("01_kontaktblatt.jpg",
+                          data["stale_sheets_from_earlier_runs"]["files"],
+                          "ohne eigenes Blatt muss das alte benannt werden")
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 

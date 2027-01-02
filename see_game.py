@@ -62,7 +62,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.48"
+VERSION = "1.4.49"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -5316,6 +5316,20 @@ def write_reports(
                                             remove_sheets=True)
         stale["shots"] += stale_sheets["shots"]
         stale["sheets"] += stale_sheets["sheets"]
+
+    # v1.4.49: Dasselbe für Kontaktblätter. Ein Blatt eines früheren Laufs bleibt liegen, wenn dieser
+    # Lauf keins erzeugt (oder keins erzeugen kann, z. B. ohne Pillow) — im Ordner heißt es aber wie ein
+    # Ergebnis dieses Laufs. Der Bericht nannte es bisher nirgends.
+    _current_sheets = {Path(str(sp)).resolve() for sp in sheet_paths} if sheet_paths else set()
+    leftover_sheets: List[str] = []
+    try:
+        for f in sorted(out_dir.iterdir()):
+            if f.is_file() and f.name.lower().endswith(SHEET_SUFFIXES) \
+                    and f.resolve() not in _current_sheets:
+                leftover_sheets.append(f.name)
+    except OSError:
+        leftover_sheets = []
+
     legend_map: List[Dict[str, Any]] = []
     for r in with_img:
         rr = dict(r)
@@ -5338,6 +5352,11 @@ def write_reports(
             f"({', '.join(leftover_shots[:3])}{' …' if len(leftover_shots) > 3 else ''}). Sie gehören "
             f"NICHT zu diesem Lauf — dieser Lauf hat 0 Screenshots erzeugt. Bitte nicht als Ergebnis "
             f"dieses Laufs zeigen.")
+    if leftover_sheets:
+        warnings_list.append(
+            f"Im Ausgabeordner liegen {len(leftover_sheets)} Kontaktblatt-Datei(en) aus einem "
+            f"**früheren** Lauf ({', '.join(leftover_sheets[:3])}"
+            f"{' …' if len(leftover_sheets) > 3 else ''}). Sie zeigen NICHT diesen Lauf.")
 
     # v1.4.34: Der Bericht verweist bei fehlendem Kontaktblatt auf „Fehler/Hinweise“ — dort muss die
     # Begründung auch stehen. Vorher ging sie ausschließlich über log() an die Konsole (im JSON-Modus
@@ -5450,6 +5469,8 @@ def write_reports(
         "stale_removed": stale,
         "stale_shots_from_earlier_runs": {"count": len(leftover_shots),
                                           "files": leftover_shots[:20]},
+        "stale_sheets_from_earlier_runs": {"count": len(leftover_sheets),
+                                           "files": leftover_sheets[:20]},
         "warnings": warnings_list,
         "problems": all_problems,
         "problem_counts_by_cat": {},
@@ -5668,6 +5689,10 @@ def write_reports(
                   f"dieser Dateien als Ergebnis.")
     else:
         md.append(f"- **Alle Einzelbilder in Originalgröße:** `{str((out_dir / 'shots').resolve())}`")
+    if leftover_sheets:
+        md.append(f"- **Alte Kontaktblätter liegen im Ordner:** {', '.join(f'`{n}`' for n in leftover_sheets[:5])} "
+                  f"{'… ' if len(leftover_sheets) > 5 else ''}stammen aus einem früheren Lauf und zeigen "
+                  f"NICHT diesen Lauf.")
     md.append(f"- **Vollständige Logs und JSON-Daten:** `{str((out_dir / 'logs').resolve())}` und `{str((out_dir / 'report.json').resolve())}`")
     md.append("")
 
@@ -5774,6 +5799,9 @@ Untersucht wurde eine isolierte Kopie — {_html_esc(md_plain(original_untouched
         html.append(f'<div class="warn">Achtung: In <code>shots/</code> liegen {len(leftover_shots)} '
                     f'Bild(er) aus einem früheren Lauf. Dieser Lauf hat 0 Bilder erzeugt — diese Dateien '
                     f'gehören NICHT zu diesem Lauf.</div>')
+    if leftover_sheets:
+        html.append(f'<div class="warn">Achtung: {len(leftover_sheets)} Kontaktblatt-Datei(en) im '
+                    f'Ausgabeordner stammen aus einem früheren Lauf und zeigen NICHT diesen Lauf.</div>')
     for w in warnings_list[:20]:
         html.append(f'<div class="warn">{_html_esc(w)}</div>')
     if all_problems:
