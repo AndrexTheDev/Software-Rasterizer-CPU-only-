@@ -3,6 +3,27 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.58] — 2026-12-27
+
+### Behoben (Produktcode)
+- **„Alle Einzelbilder in Originalgröße“ stand auch ohne ein einziges Bild da.** Abschnitt 6 verwies
+  damit auf einen Ordner voller Bilder, die nie existierten; umgekehrt fehlte im guten Fall jede Zahl.
+- **Fix:** ohne eigene Bilder „**Keine eigenen Einzelbilder:** `…/shots` ist leer (bzw. existiert nicht) —
+  es gibt hier nichts zu öffnen.“; mit Bildern „Alle Einzelbilder in Originalgröße **(N Datei(en))**“.
+  Der Text für fremde Bilder aus v1.4.48–50 bleibt unverändert (per Test abgesichert).
+
+### Nicht geändert
+- Aufnahme, Blatt-Erzeugung, Exit-Code-Vertrag. Version `1.4.58`.
+
+### Grenzen
+- Die Zahl zählt die **eigenen** Bilder dieses Laufs (0-Byte-Dateien ausgenommen, v1.4.55) — nicht die
+  tatsächliche Dateizahl im Ordner; fremde Dateien nennt weiterhin der Fremd-Text.
+
+### Tests
+- **5 neue Kern-Tests** (`TestShotsBulletTellsTheTruth`).
+- **564** Kern-Tests, **1259** Prüfungen bei jedem Push
+  (Lint 594 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 564), macOS-Leg **578**.
+
 ## [1.4.57] — 2026-12-27
 
 ### Behoben (Produktcode)
