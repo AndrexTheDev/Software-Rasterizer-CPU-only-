@@ -62,7 +62,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.51"
+VERSION = "1.4.52"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -5296,9 +5296,16 @@ def write_reports(
     # konnte zugleich „keine Fehler in den Läufen gefunden“ behaupten, ohne eine einzige Datei
     # ausgewertet zu haben (z. B. Web ohne Browser: `logs/` ist leer, `runs` ist leer).
     try:
-        log_files = sorted(f.name for f in (out_dir / "logs").iterdir() if f.is_file())
+        _log_entries = sorted((f.name, f.stat().st_size) for f in (out_dir / "logs").iterdir() if f.is_file())
     except OSError:
-        log_files = []
+        _log_entries = []
+    log_files = [name for name, _size in _log_entries]
+    log_bytes = sum(size for _name, size in _log_entries)
+    # v1.4.52: „Log vorhanden“ ist nicht dasselbe wie „Log ausgewertet“. Eine 0-Byte-Datei (oder ein
+    # Satz davon) ist genauso beweislos wie ein leeres Verzeichnis — ein abgebrochener Lauf hinterlässt
+    # genau das. Nur Dateien mit Inhalt zählen als auswertbar.
+    log_files_empty = [name for name, size in _log_entries if size == 0]
+    logs_usable = any(size > 0 for _name, size in _log_entries)
 
     items_for_sheet: List[Dict[str, Any]] = []
     rec_to_num: Dict[int, int] = {}
@@ -5374,11 +5381,18 @@ def write_reports(
             f"zu diesem Lauf gehören ({', '.join(leftover_shots[:3])}"
             f"{' …' if len(leftover_shots) > 3 else ''}) — {_own_txt}.{_why} Bitte nicht als Ergebnis "
             f"dieses Laufs zeigen.")
-    if not log_files:
-        warnings_list.append(
-            "Es wurde **keine Logdatei** geschrieben (`logs/` ist leer). Aussagen über Fehler in "
-            "Engine-/Browser-Logs beruhen damit auf keiner Datei — sie gelten nur für das, was die "
-            "Engine selbst zurückgemeldet hat.")
+    if not logs_usable:
+        if log_files:
+            warnings_list.append(
+                "In `logs/` liegen nur **0-Byte-Datei(en)** (" + ", ".join(log_files_empty) + ") — sie "
+                "wurden NICHT ausgewertet. Aussagen über Fehler in Engine-/Browser-Logs beruhen damit auf "
+                "keiner Zeile Text — sie gelten nur für das, was die Engine selbst zurückgemeldet hat. "
+                "Ein 0-Byte-Log ist typisch für einen Lauf, der beim Start abgebrochen ist.")
+        else:
+            warnings_list.append(
+                "Es wurde **keine Logdatei** geschrieben (`logs/` ist leer). Aussagen über Fehler in "
+                "Engine-/Browser-Logs beruhen damit auf keiner Datei — sie gelten nur für das, was die "
+                "Engine selbst zurückgemeldet hat.")
     # Nur, was oben noch nicht genannt wurde (z. B. nicht löschbare Kontaktblätter) — sonst stünde
     # dieselbe Datei zweimal im Bericht.
     _failed_unlisted = [n for n in stale_failed if n not in leftover_shots and n not in leftover_sheets]
@@ -5504,6 +5518,8 @@ def write_reports(
         "stale_removed": {"shots": stale.get("shots", 0), "sheets": stale.get("sheets", 0)},
         "stale_remove_failed": stale_failed,
         "log_files": log_files,
+        "log_bytes": log_bytes,
+        "log_files_empty": log_files_empty,
         "stale_shots_from_earlier_runs": {"count": len(leftover_shots),
                                           "files": leftover_shots[:20]},
         "stale_sheets_from_earlier_runs": {"count": len(leftover_sheets),
@@ -5540,8 +5556,10 @@ def write_reports(
     md.append(f"- **Quelle:** `{proj_summary['source_hint_orig_path']}`")
     _orig_note = original_untouched_note(src_info)
     md.append(f"- **Wie untersucht:** Ausschließlich auf einer **isolierten Kopie** (`{src_info.get('original_path') and 'Kopie aus --project' or 'Arbeitskopie in /var/tmp'}`)! {_orig_note}")
-    _src_txt = ("aus Logs (gruppiert siehe unten)" if log_files
-                else "aus der Engine-Rückmeldung — es gibt KEINE Logdatei (gruppiert siehe unten)")
+    _src_txt = ("aus Logs (gruppiert siehe unten)" if logs_usable
+                else ("aus der Engine-Rückmeldung — es gibt KEINE auswertbare Logdatei (nur 0 Byte; gruppiert siehe unten)"
+                      if log_files else
+                      "aus der Engine-Rückmeldung — es gibt KEINE Logdatei (gruppiert siehe unten)"))
     md.append(f"- **Ergebnis in Zahlen:** **{len(with_img)} echte Screenshots** auf **{len(sheet_paths)} Kontaktblatt/Blättern**, {len(all_problems)} gemeldete Fehlermeldung(en) {_src_txt}, Laufzeit **{round(elapsed_s, 1)} s**.")
     md.append(f"- **Render-Weg:** `{proj_summary['render_method']}` bei Auflösung `{res.get('resolution_used')}` (2D/3D-Echtzeil-Pixel aus dem laufenden Viewport, nicht simulierte Mockups!).")
     if stale.get("shots") or stale.get("sheets"):
@@ -5672,10 +5690,12 @@ def write_reports(
             if len(plist) > 25:
                 md.append(f"- … ({len(plist) - 25} weitere gleiche/ähnliche Einträge stehen in `report.json` und `logs/`.)")
             md.append("")
-    elif not log_files:
-        # v1.4.51: „keine Fehler gefunden“ ist eine Aussage über ausgewertete Logs. Ohne Logdatei wäre
-        # sie erfunden — dann steht hier, dass nichts ausgewertet wurde.
-        md.append("- **Es wurde KEIN Log ausgewertet:** `logs/` enthält keine Datei. Daraus folgt "
+    elif not logs_usable:
+        # v1.4.51/52: „keine Fehler gefunden“ ist eine Aussage über ausgewertete Logs. Ohne Inhalt wäre
+        # sie erfunden — dann steht hier, dass nichts ausgewertet wurde (und warum).
+        _why = (f"`logs/` enthält nur {len(log_files_empty)} 0-Byte-Datei(en), also keine Zeile Text"
+                if log_files else "`logs/` enthält keine Datei")
+        md.append(f"- **Es wurde KEIN Log ausgewertet:** {_why}. Daraus folgt "
                   "**nicht**, dass das Spiel fehlerfrei ist — geprüft wurde nur, was die Engine selbst "
                   "zurückgemeldet hat (siehe Auffälligkeiten/Probleme oben).")
         md.append("")
@@ -5743,9 +5763,13 @@ def write_reports(
         md.append(f"- **Alte Kontaktblätter liegen im Ordner:** {', '.join(f'`{n}`' for n in leftover_sheets[:5])} "
                   f"{'… ' if len(leftover_sheets) > 5 else ''}stammen aus einem früheren Lauf und zeigen "
                   f"NICHT diesen Lauf.")
-    if log_files:
-        md.append(f"- **Logs ({len(log_files)} Datei(en)) und JSON-Daten:** "
+    if logs_usable:
+        md.append(f"- **Logs ({len(log_files)} Datei(en), {log_bytes} Byte) und JSON-Daten:** "
                   f"`{str((out_dir / 'logs').resolve())}` und `{str((out_dir / 'report.json').resolve())}`")
+    elif log_files:
+        md.append(f"- **KEINE auswertbare Logdatei:** `{str((out_dir / 'logs').resolve())}` enthält nur "
+                  f"0-Byte-Datei(en) ({', '.join(log_files_empty)}) — es gibt nichts nachzulesen. "
+                  f"JSON-Daten: `{str((out_dir / 'report.json').resolve())}`")
     else:
         md.append(f"- **KEINE Logdatei:** `{str((out_dir / 'logs').resolve())}` ist leer — es gibt "
                   f"nichts nachzulesen. JSON-Daten: `{str((out_dir / 'report.json').resolve())}`")
