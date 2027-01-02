@@ -2283,9 +2283,16 @@ class ReportFixtureMixin(TmpMixin):
         self.proj = self.tmp / "spiel"
         self.proj.mkdir()
 
-    def write(self, res: dict, engine: str = "godot", src: dict = None, elapsed: float = 12.5) -> dict:
+    def write(self, res: dict, engine: str = "godot", src: dict = None, elapsed: float = 12.5,
+              log_file: bool = True) -> dict:
         res = dict(res)
         res.setdefault("engine", engine)
+        if log_file:
+            # v1.4.51: Ein echter Lauf schreibt eine Logdatei. Ohne sie sagt der Bericht jetzt
+            # ausdrücklich „es wurde KEIN Log ausgewertet“ — der Leerzustand „keine Vorbehalte“ gilt
+            # nur, wenn tatsächlich etwas ausgewertet wurde.
+            (self.out / "logs").mkdir(parents=True, exist_ok=True)
+            (self.out / "logs" / "godot.log").write_text("[Godot] gestartet\n", encoding="utf-8")
         res.setdefault("work_base", str(self.tmp))
         res.setdefault("project_meta", {"name": "Mein Spiel"})
         src = src or {"source_type": "local_project", "original_path": str(self.proj)}
@@ -6062,6 +6069,91 @@ class TestFailedCleanupIsVisible(TmpMixin, unittest.TestCase):
         self.assertEqual(removed["sheets"], 0)
         self.assertTrue(old_sheet.exists())
         self.assertTrue(keep.exists(), "eigene Blätter werden nie angefasst")
+
+
+class TestMissingLogsAreNotClaimed(TmpMixin, unittest.TestCase):
+    """v1.4.51: Ohne Logdatei darf der Bericht keine Log-Auswertung behaupten.
+
+    Anlass (Bug #56): Ein Web-Lauf ohne Browser schreibt keine Logdatei — `logs/` bleibt leer. Der
+    Bericht nannte sie trotzdem „**Vollständige** Logs“ und hätte in einem Lauf ohne gemeldete Probleme
+    sogar „Keine SCRIPT ERROR / Parse Error / … gefunden!“ behauptet, ohne eine einzige Datei
+    ausgewertet zu haben. Für einen Agenten ist das die gefährlichste Sorte Aussage: ein Freispruch
+    ohne Beweisaufnahme.
+    """
+
+    def _write(self, with_log: bool = False, problems=None):
+        out = self.tmp / "out"
+        (out / "logs").mkdir(parents=True, exist_ok=True)
+        if with_log:
+            (out / "logs" / "web.log").write_text("kein Fehler", encoding="utf-8")
+        args = sg.build_arg_parser().parse_args([])
+        args.engine = "web"
+        res = {"engine": "web", "records": [], "work_base": str(self.tmp),
+               "project_meta": {"name": "Spiel"}}
+        if problems:
+            res["tool_problems"] = problems
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            summary = sg.write_reports(out, args,
+                                       {"source_type": "local_project", "original_path": str(self.tmp)},
+                                       res, 1.0)
+        return out, summary, buf.getvalue()
+
+    def test_report_says_no_log_was_analyzed(self):
+        out, summary, _ = self._write(with_log=False)
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertIn("KEIN Log ausgewertet", md)
+        self.assertNotIn("**Vollständige Logs", md, "ohne Logdatei darf „vollständig“ nicht dastehen")
+        self.assertIn("KEINE Logdatei", md)
+        self.assertEqual(summary["log_files"], [])
+
+    def test_no_false_all_clear_without_logs(self):
+        out, _, _ = self._write(with_log=False)
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertNotIn("Keine `SCRIPT ERROR`", md,
+                         "„keine Fehler gefunden“ ist ohne Logdatei eine Behauptung ohne Prüfung")
+        self.assertIn("Daraus folgt", md)
+
+    def test_warning_names_the_missing_log(self):
+        _, summary, _ = self._write(with_log=False)
+        hits = [w for w in summary["warnings"] if "keine Logdatei" in w]
+        self.assertTrue(hits, f"die Warnung fehlt: {summary['warnings']!r}")
+
+    def test_header_does_not_claim_logs_either(self):
+        out, _, _ = self._write(with_log=False)
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertIn("aus der Engine-Rückmeldung", md)
+        self.assertNotIn("gemeldete Fehlermeldung(en) aus Logs", md)
+
+    def test_with_a_log_the_old_claims_stay(self):
+        out, summary, _ = self._write(with_log=True)
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertEqual(summary["log_files"], ["web.log"])
+        self.assertIn("Logs (1 Datei(en))", md)
+        self.assertIn("Keine `SCRIPT ERROR`", md, "mit ausgewerteter Logdatei bleibt die Aussage erlaubt")
+        self.assertNotIn("KEIN Log ausgewertet", md)
+
+    def test_real_run_without_browser_names_the_missing_log(self):
+        out = self.tmp / "out2"
+        r = subprocess.run([sys.executable, str(SCRIPT),
+                            "--project", str(REPO_ROOT / "tests" / "fixtures" / "web_pixel_pilot"),
+                            "--engine", "web", "--quick", "--out", str(out),
+                            "--work-dir", str(self.tmp / "work")],
+                           capture_output=True, text=True, timeout=600)
+        self.assertIn(r.returncode, (0, 3), (r.stdout + r.stderr)[-500:])
+        data = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        if data["log_files"]:
+            self.assertNotIn("KEINE Logdatei", md,
+                             "auf dem Runner mit Browser entsteht eine Logdatei")
+        else:
+            # Ohne Logdatei muss es irgendwo im Bericht stehen — Warnung (Abschnitt 3), Kopfzeile oder
+            # Abschnitt 6. Welche Stelle greift, hängt davon ab, ob Probleme gemeldet wurden.
+            self.assertIn("logdatei", md.lower(),
+                          "ohne Logdatei muss der Bericht das sagen")
+            self.assertIn("KEINE Logdatei", md)  # Abschnitt 6
 
 
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
