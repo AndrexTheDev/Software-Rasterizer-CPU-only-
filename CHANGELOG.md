@@ -3,6 +3,29 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.60] — 2026-12-27
+
+### Behoben (Produktcode)
+- **„Dein Originalprojekt wurde nicht verändert“ stand auch bei abgebrochenem Vergleich.**
+  `original_tree_fingerprint()` bricht bei 200 000 Dateien ab; der Bericht behauptete trotzdem den vollen
+  Beleg. Bei einem riesigen Projekt deckte er nur den Anfang ab.
+- **Fix:** Bei Abbruch „Der **verglichene Teil** … ist unverändert … **Aber:** der Fingerabdruck ist bei
+  200 000 Dateien abgebrochen — nur dieser Teil wurde verglichen, der Rest deines Projekts **nicht**.“
+  plus Warnung in Abschnitt 3. Mit vollständigem Fingerabdruck bleibt der starke Satz.
+
+### Nicht geändert
+- Fingerabdruck-Verfahren, Kopierlogik, Exit-Codes. Version `1.4.60`.
+
+### Grenzen
+- Der Fingerabdruck bleibt **kein Inhalts-Hash** (Pfad, Größe, mtime) — eine Änderung, die dieselbe Größe
+  und mtime behält, wird nicht erkannt. Das ist unverändert seit v1.4.36.
+- Die 200 000-Dateien-Grenze ist fest im Code; sie ist nicht über eine Option einstellbar.
+
+### Tests
+- **5 neue Kern-Tests** (`TestTruncatedFingerprintIsNoProof`).
+- **574** Kern-Tests, **1279** Prüfungen bei jedem Push
+  (Lint 604 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 574), macOS-Leg **588**.
+
 ## [1.4.59] — 2026-12-27
 
 ### Behoben (Produktcode)
