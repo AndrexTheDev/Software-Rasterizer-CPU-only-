@@ -2287,12 +2287,18 @@ class ReportFixtureMixin(TmpMixin):
               log_file: bool = True) -> dict:
         res = dict(res)
         res.setdefault("engine", engine)
+        # v1.4.53: Der Prozess-Zustand (welche Logs hat dieser Lauf geschrieben?) darf nicht aus einem
+        # früheren Test stammen — sonst gilt die eigene Logdatei als „fremd“.
+        sg._LOG_FILES_WRITTEN.clear()
+        sg._RUN_ATTEMPTED = False
         if log_file:
             # v1.4.51: Ein echter Lauf schreibt eine Logdatei. Ohne sie sagt der Bericht jetzt
             # ausdrücklich „es wurde KEIN Log ausgewertet“ — der Leerzustand „keine Vorbehalte“ gilt
             # nur, wenn tatsächlich etwas ausgewertet wurde.
             (self.out / "logs").mkdir(parents=True, exist_ok=True)
             (self.out / "logs" / "godot.log").write_text("[Godot] gestartet\n", encoding="utf-8")
+            sg._LOG_FILES_WRITTEN.add("godot.log")
+            sg._RUN_ATTEMPTED = True
         res.setdefault("work_base", str(self.tmp))
         res.setdefault("project_meta", {"name": "Mein Spiel"})
         src = src or {"source_type": "local_project", "original_path": str(self.proj)}
@@ -6084,8 +6090,11 @@ class TestMissingLogsAreNotClaimed(TmpMixin, unittest.TestCase):
     def _write(self, with_log: bool = False, problems=None):
         out = self.tmp / "out"
         (out / "logs").mkdir(parents=True, exist_ok=True)
+        sg._LOG_FILES_WRITTEN.clear()
+        sg._RUN_ATTEMPTED = True
         if with_log:
             (out / "logs" / "web.log").write_text("kein Fehler", encoding="utf-8")
+            sg._LOG_FILES_WRITTEN.add("web.log")
         args = sg.build_arg_parser().parse_args([])
         args.engine = "web"
         res = {"engine": "web", "records": [], "work_base": str(self.tmp),
@@ -6167,8 +6176,11 @@ class TestEmptyLogsAreNotAnalyzed(TmpMixin, unittest.TestCase):
     def _write(self, logs):
         out = self.tmp / "out"
         (out / "logs").mkdir(parents=True, exist_ok=True)
+        sg._LOG_FILES_WRITTEN.clear()
+        sg._RUN_ATTEMPTED = True
         for name, content in logs.items():
             (out / "logs" / name).write_bytes(content.encode("utf-8"))
+            sg._LOG_FILES_WRITTEN.add(name)
         args = sg.build_arg_parser().parse_args([])
         args.engine = "godot"
         res = {"engine": "godot", "records": [], "work_base": str(self.tmp),
@@ -6231,6 +6243,100 @@ class TestEmptyLogsAreNotAnalyzed(TmpMixin, unittest.TestCase):
         self.assertEqual(summary["log_files_empty"], [])
         self.assertGreater(summary["log_bytes"], 0)
         self.assertIn(f"Logs (1 Datei(en), {summary['log_bytes']} Byte)", md)
+
+
+class TestForeignLogsAreNamed(TmpMixin, unittest.TestCase):
+    """v1.4.53: Alte Logdateien aus einem früheren Lauf gehören nicht zu diesem.
+
+    `logs/` wird nicht geleert. Ein zweiter Lauf im selben `--out`-Ordner fand dort die Logs des ersten
+    und nannte sie „Logs (N Datei(en))“ — als hätte er sie geschrieben. Wer darin liest, schreibt die
+    Fehler eines fremden Laufs diesem Spiel zu.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self._saved = set(sg._LOG_FILES_WRITTEN)
+        self._saved_run = sg._RUN_ATTEMPTED
+        sg._LOG_FILES_WRITTEN.clear()
+        sg._RUN_ATTEMPTED = False
+
+    def tearDown(self):
+        sg._LOG_FILES_WRITTEN.clear()
+        sg._LOG_FILES_WRITTEN.update(self._saved)
+        sg._RUN_ATTEMPTED = self._saved_run
+        super().tearDown()
+
+    def _write(self, logs, written, attempted: bool = True):
+        out = self.tmp / "out"
+        (out / "logs").mkdir(parents=True, exist_ok=True)
+        for name, content in logs.items():
+            (out / "logs" / name).write_text(content, encoding="utf-8")
+        sg._LOG_FILES_WRITTEN.update(written)
+        sg._RUN_ATTEMPTED = attempted
+        args = sg.build_arg_parser().parse_args([])
+        args.engine = "godot"
+        res = {"engine": "godot", "records": [], "work_base": str(self.tmp),
+               "project_meta": {"name": "Spiel"}}
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            summary = sg.write_reports(out, args,
+                                       {"source_type": "local_project", "original_path": str(self.tmp)},
+                                       res, 1.0)
+        return out, summary
+
+    def test_foreign_log_is_named(self):
+        out, summary = self._write({"godot.log": "ok\n", "chrome_cli_0.log": "alt\n"}, {"godot.log"})
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertEqual(summary["log_files_foreign"], ["chrome_cli_0.log"])
+        self.assertIn("fremden Lauf", md)
+        self.assertIn("chrome_cli_0.log", md)
+
+    def test_warning_says_the_file_is_foreign(self):
+        _, summary = self._write({"godot.log": "ok\n", "alt.log": "alt\n"}, {"godot.log"})
+        hits = [w for w in summary["warnings"] if "NICHT geschrieben" in w]
+        self.assertTrue(hits, f"die Warnung fehlt: {summary['warnings']!r}")
+        self.assertIn("alt.log", hits[0])
+
+    def test_section_six_splits_own_and_foreign(self):
+        out, _ = self._write({"godot.log": "ok\n", "alt.log": "alt\n"}, {"godot.log"})
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertIn("1 von diesem Lauf, 1 aus einem FRÜHEREN Lauf (alt.log)", md)
+
+    def test_own_logs_only_raise_no_warning(self):
+        out, summary = self._write({"godot.log": "ok\n"}, {"godot.log"})
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertEqual(summary["log_files_foreign"], [])
+        self.assertNotIn("früheren Lauf", md)
+        self.assertNotIn("FRÜHEREN Lauf", md)
+
+    def test_without_registry_nothing_is_claimed(self):
+        """Ohne Wissen, was geschrieben wurde, wird nichts behauptet (kein Lauf in diesem Prozess)."""
+        out, summary = self._write({"godot.log": "ok\n", "alt.log": "alt\n"}, set(), attempted=False)
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertEqual(summary["log_files_foreign"], [])
+        self.assertNotIn("FRÜHEREN Lauf", md)
+
+    def test_registry_is_filled_by_run_proc(self):
+        logp = self.tmp / "logs" / "x.log"
+        sg.run_proc([sys.executable, "-c", "print('hallo')"], cwd=self.tmp, timeout_s=60, log_file=logp)
+        self.assertTrue(logp.is_file())
+        self.assertIn("x.log", sg._LOG_FILES_WRITTEN)
+
+    def test_real_second_run_names_the_old_log(self):
+        out = self.tmp / "out2"
+        (out / "logs").mkdir(parents=True, exist_ok=True)
+        (out / "logs" / "chrome_cli_0.log").write_text("alter Browser-Lauf\n", encoding="utf-8")
+        r = subprocess.run([sys.executable, str(SCRIPT),
+                            "--project", str(REPO_ROOT / "tests" / "fixtures" / "web_pixel_pilot"),
+                            "--engine", "web", "--quick", "--out", str(out),
+                            "--work-dir", str(self.tmp / "work")],
+                           capture_output=True, text=True, timeout=600)
+        self.assertIn(r.returncode, (0, 3), (r.stdout + r.stderr)[-500:])
+        data = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        self.assertIn("chrome_cli_0.log", data["log_files_foreign"],
+                      "die alte Logdatei liegt noch da und muss genannt werden")
 
 
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):

@@ -62,7 +62,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.52"
+VERSION = "1.4.53"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -92,6 +92,15 @@ SEARCH_SKIP_DIRS = {
 # ============================================================================
 
 _SECRETS: "set[str]" = set()
+
+# v1.4.53: Welche Logdateien hat DIESER Lauf geschrieben? `logs/` wird nicht geleert, also können
+# Dateien aus früheren Läufen liegen bleiben — und der Bericht nannte sie „Logs (N Datei(en))“, als
+# gehörten sie zu diesem Lauf. Wer einen fremden Browser-Log liest, schreibt dessen Fehler diesem
+# Spiel zu. Nur Namen, die hier registriert wurden, gelten als eigene.
+_LOG_FILES_WRITTEN: "set[str]" = set()
+# Ob in diesem Prozess überhaupt ein Lauf gestartet wurde. Nur dann darf der Bericht behaupten, eine
+# Datei in `logs/` sei fremd — sonst wäre „fremd“ nur „nicht von uns registriert“.
+_RUN_ATTEMPTED = False
 SECRET_MIN_LEN = 8  # kürzere Werte sind keine Tokens und würden nur Text zerstören
 
 
@@ -438,6 +447,7 @@ def run_proc(
     if log_file:
         log_file.parent.mkdir(parents=True, exist_ok=True)
         log_file.write_text(full, encoding="utf-8", errors="replace")
+        _LOG_FILES_WRITTEN.add(log_file.name)  # v1.4.53: gehört zu diesem Lauf
     return p.returncode, out, err, timed_out
 
 
@@ -5306,6 +5316,10 @@ def write_reports(
     # genau das. Nur Dateien mit Inhalt zählen als auswertbar.
     log_files_empty = [name for name, size in _log_entries if size == 0]
     logs_usable = any(size > 0 for _name, size in _log_entries)
+    # Nur behaupten, wenn wir wissen, was wir geschrieben haben (leere Registry = kein Lauf in diesem
+    # Prozess, z. B. direkter Aufruf von write_reports in Tests).
+    logs_foreign = ([n for n in log_files if n not in _LOG_FILES_WRITTEN]
+                    if _RUN_ATTEMPTED else [])
 
     items_for_sheet: List[Dict[str, Any]] = []
     rec_to_num: Dict[int, int] = {}
@@ -5381,6 +5395,12 @@ def write_reports(
             f"zu diesem Lauf gehören ({', '.join(leftover_shots[:3])}"
             f"{' …' if len(leftover_shots) > 3 else ''}) — {_own_txt}.{_why} Bitte nicht als Ergebnis "
             f"dieses Laufs zeigen.")
+    if logs_foreign:
+        warnings_list.append(
+            "In `logs/` liegen " + str(len(logs_foreign)) + " Datei(en), die dieser Lauf NICHT "
+            "geschrieben hat: " + ", ".join(logs_foreign) + ". Sie stammen aus einem früheren Lauf — "
+            "wer darin liest, liest einen fremden Lauf und schreibt dessen Fehler diesem Spiel zu. "
+            "Lösche sie oder nutze einen frischen `--out`-Ordner.")
     if not logs_usable:
         if log_files:
             warnings_list.append(
@@ -5520,6 +5540,7 @@ def write_reports(
         "log_files": log_files,
         "log_bytes": log_bytes,
         "log_files_empty": log_files_empty,
+        "log_files_foreign": logs_foreign,
         "stale_shots_from_earlier_runs": {"count": len(leftover_shots),
                                           "files": leftover_shots[:20]},
         "stale_sheets_from_earlier_runs": {"count": len(leftover_sheets),
@@ -5764,7 +5785,10 @@ def write_reports(
                   f"{'… ' if len(leftover_sheets) > 5 else ''}stammen aus einem früheren Lauf und zeigen "
                   f"NICHT diesen Lauf.")
     if logs_usable:
-        md.append(f"- **Logs ({len(log_files)} Datei(en), {log_bytes} Byte) und JSON-Daten:** "
+        _own = len([n for n in log_files if n not in logs_foreign])
+        _split = (f" — {_own} von diesem Lauf, {len(logs_foreign)} aus einem FRÜHEREN Lauf "
+                  f"({', '.join(logs_foreign)})" if logs_foreign else "")
+        md.append(f"- **Logs ({len(log_files)} Datei(en), {log_bytes} Byte){_split} und JSON-Daten:** "
                   f"`{str((out_dir / 'logs').resolve())}` und `{str((out_dir / 'report.json').resolve())}`")
     elif log_files:
         md.append(f"- **KEINE auswertbare Logdatei:** `{str((out_dir / 'logs').resolve())}` enthält nur "
@@ -7000,6 +7024,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         args.scene_timeout = 30
         log("Schnellmodus aktiviert: reduzierte Frames, keine Szenen-Stichprobe, kürzere Timeouts.")
 
+    # v1.4.53: Jetzt beginnt der echte Lauf (`--version`, `--check`, `--list-projects` und `--dry-run`
+    # sind oben schon zurückgekehrt). Registry frisch — sonst gelten Logs eines früheren Laufs im selben
+    # Prozess (Tests, Fallback) als „eigene“ — und merken, dass überhaupt ein Lauf stattfand.
+    global _RUN_ATTEMPTED
+    _LOG_FILES_WRITTEN.clear()
+    _RUN_ATTEMPTED = True
     # v1.4.39: erst der echte Lauf braucht einen Lauf-Ordner (`prepare_source` legt ihn bei
     # --repo/--zip selbst an; die Auskunfts-Zweige oben kehren vorher zurück).
     run_dir.mkdir(parents=True, exist_ok=True)
