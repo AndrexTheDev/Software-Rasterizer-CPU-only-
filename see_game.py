@@ -62,7 +62,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.50"
+VERSION = "1.4.51"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -5292,6 +5292,13 @@ def write_reports(
     except OSError:
         leftover_shots = []
     stale_failed = list(stale.get("failed") or [])
+    # v1.4.51: Gibt es überhaupt eine Logdatei? Der Bericht nannte `logs/` „vollständige Logs“ und
+    # konnte zugleich „keine Fehler in den Läufen gefunden“ behaupten, ohne eine einzige Datei
+    # ausgewertet zu haben (z. B. Web ohne Browser: `logs/` ist leer, `runs` ist leer).
+    try:
+        log_files = sorted(f.name for f in (out_dir / "logs").iterdir() if f.is_file())
+    except OSError:
+        log_files = []
 
     items_for_sheet: List[Dict[str, Any]] = []
     rec_to_num: Dict[int, int] = {}
@@ -5367,6 +5374,11 @@ def write_reports(
             f"zu diesem Lauf gehören ({', '.join(leftover_shots[:3])}"
             f"{' …' if len(leftover_shots) > 3 else ''}) — {_own_txt}.{_why} Bitte nicht als Ergebnis "
             f"dieses Laufs zeigen.")
+    if not log_files:
+        warnings_list.append(
+            "Es wurde **keine Logdatei** geschrieben (`logs/` ist leer). Aussagen über Fehler in "
+            "Engine-/Browser-Logs beruhen damit auf keiner Datei — sie gelten nur für das, was die "
+            "Engine selbst zurückgemeldet hat.")
     # Nur, was oben noch nicht genannt wurde (z. B. nicht löschbare Kontaktblätter) — sonst stünde
     # dieselbe Datei zweimal im Bericht.
     _failed_unlisted = [n for n in stale_failed if n not in leftover_shots and n not in leftover_sheets]
@@ -5491,6 +5503,7 @@ def write_reports(
         "contact_sheets": [str(Path(p).resolve()) for p in sheet_paths],
         "stale_removed": {"shots": stale.get("shots", 0), "sheets": stale.get("sheets", 0)},
         "stale_remove_failed": stale_failed,
+        "log_files": log_files,
         "stale_shots_from_earlier_runs": {"count": len(leftover_shots),
                                           "files": leftover_shots[:20]},
         "stale_sheets_from_earlier_runs": {"count": len(leftover_sheets),
@@ -5527,7 +5540,9 @@ def write_reports(
     md.append(f"- **Quelle:** `{proj_summary['source_hint_orig_path']}`")
     _orig_note = original_untouched_note(src_info)
     md.append(f"- **Wie untersucht:** Ausschließlich auf einer **isolierten Kopie** (`{src_info.get('original_path') and 'Kopie aus --project' or 'Arbeitskopie in /var/tmp'}`)! {_orig_note}")
-    md.append(f"- **Ergebnis in Zahlen:** **{len(with_img)} echte Screenshots** auf **{len(sheet_paths)} Kontaktblatt/Blättern**, {len(all_problems)} gemeldete Fehlermeldung(en) aus Logs (gruppiert siehe unten), Laufzeit **{round(elapsed_s, 1)} s**.")
+    _src_txt = ("aus Logs (gruppiert siehe unten)" if log_files
+                else "aus der Engine-Rückmeldung — es gibt KEINE Logdatei (gruppiert siehe unten)")
+    md.append(f"- **Ergebnis in Zahlen:** **{len(with_img)} echte Screenshots** auf **{len(sheet_paths)} Kontaktblatt/Blättern**, {len(all_problems)} gemeldete Fehlermeldung(en) {_src_txt}, Laufzeit **{round(elapsed_s, 1)} s**.")
     md.append(f"- **Render-Weg:** `{proj_summary['render_method']}` bei Auflösung `{res.get('resolution_used')}` (2D/3D-Echtzeil-Pixel aus dem laufenden Viewport, nicht simulierte Mockups!).")
     if stale.get("shots") or stale.get("sheets"):
         md.append(f"- **Aufgeräumt:** {stale.get('shots', 0)} veraltete(s) Einzelbild(er) und "
@@ -5657,6 +5672,13 @@ def write_reports(
             if len(plist) > 25:
                 md.append(f"- … ({len(plist) - 25} weitere gleiche/ähnliche Einträge stehen in `report.json` und `logs/`.)")
             md.append("")
+    elif not log_files:
+        # v1.4.51: „keine Fehler gefunden“ ist eine Aussage über ausgewertete Logs. Ohne Logdatei wäre
+        # sie erfunden — dann steht hier, dass nichts ausgewertet wurde.
+        md.append("- **Es wurde KEIN Log ausgewertet:** `logs/` enthält keine Datei. Daraus folgt "
+                  "**nicht**, dass das Spiel fehlerfrei ist — geprüft wurde nur, was die Engine selbst "
+                  "zurückgemeldet hat (siehe Auffälligkeiten/Probleme oben).")
+        md.append("")
     else:
         md.append("- **Keine `SCRIPT ERROR`-, `Parse Error`-, `ERROR:`- oder JavaScript-Ausnahmen** in den Läufen gefunden! (Normale Godot-Aufräumhinweise beim Beenden wie `2 resources still in use at exit` werden bewusst nicht als Bugs aufgeblasen — sie stehen in `report.json` unter `details`.)")
         md.append("")
@@ -5721,7 +5743,12 @@ def write_reports(
         md.append(f"- **Alte Kontaktblätter liegen im Ordner:** {', '.join(f'`{n}`' for n in leftover_sheets[:5])} "
                   f"{'… ' if len(leftover_sheets) > 5 else ''}stammen aus einem früheren Lauf und zeigen "
                   f"NICHT diesen Lauf.")
-    md.append(f"- **Vollständige Logs und JSON-Daten:** `{str((out_dir / 'logs').resolve())}` und `{str((out_dir / 'report.json').resolve())}`")
+    if log_files:
+        md.append(f"- **Logs ({len(log_files)} Datei(en)) und JSON-Daten:** "
+                  f"`{str((out_dir / 'logs').resolve())}` und `{str((out_dir / 'report.json').resolve())}`")
+    else:
+        md.append(f"- **KEINE Logdatei:** `{str((out_dir / 'logs').resolve())}` ist leer — es gibt "
+                  f"nichts nachzulesen. JSON-Daten: `{str((out_dir / 'report.json').resolve())}`")
     md.append("")
 
     md_path = out_dir / "BERICHT_FUER_AGENTEN.md"

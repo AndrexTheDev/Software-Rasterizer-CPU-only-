@@ -3,6 +3,26 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.51] — 2026-12-27
+
+### Behoben (Produktcode)
+- **Der Bericht behauptete Logs, die es nicht gab.** Ein Web-Lauf ohne Browser schreibt keine
+  Logdatei; `logs/` bleibt leer. Der Bericht nannte sie trotzdem „**Vollständige** Logs“ und hätte ohne
+  gemeldete Probleme „Keine `SCRIPT ERROR` … gefunden!“ behauptet — ein Freispruch ohne Beweisaufnahme.
+- **Fix:** Ohne Logdatei steht in Abschnitt 4 „**Es wurde KEIN Log ausgewertet** … Daraus folgt
+  **nicht**, dass das Spiel fehlerfrei ist.“, in Abschnitt 6 „**KEINE Logdatei** … es gibt nichts
+  nachzulesen“, in der Kopfzeile „aus der Engine-Rückmeldung — es gibt KEINE Logdatei“. Neue Warnung
+  und das Feld `log_files` in `report.json`. Mit Logdatei bleibt alles wie bisher.
+
+### Nicht geändert
+- Log-Schreiben, Engine-Auswertung, Exit-Code-Vertrag. Version `1.4.51`.
+
+### Tests
+- **6 neue Kern-Tests** (`TestMissingLogsAreNotClaimed`); der Bericht-Mixin schreibt jetzt eine
+  Logdatei (ein echter Lauf hat immer eine), damit der Leerzustand „keine Vorbehalte“ ehrlich bleibt.
+- **521** Kern-Tests, **1173** Prüfungen bei jedem Push
+  (Lint 551 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 521), macOS-Leg **535**.
+
 ## [1.4.50] — 2026-12-27
 
 ### Behoben (Produktcode)
