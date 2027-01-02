@@ -3,6 +3,30 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.54] — 2026-12-27
+
+### Behoben (Produktcode)
+- **Ein abgeschnittenes Log galt als vollständig.** v1.4.52 lehnte nur leere Dateien ab; ein hart
+  beendeter Prozess hinterlässt aber oft eine Datei, die mitten im letzten Eintrag endet. „Keine Fehler
+  gefunden“ deckte damit auch das ab, was nie geschrieben wurde.
+- **Fix:** Fehlt bei einer nicht-leeren Logdatei der abschließende Zeilenumbruch, wird das benannt —
+  Warnung, Abschnitt 6 („N davon ohne Zeilenende“), Feld `log_files_unterminated`, und der Freispruch in
+  Abschnitt 4 bekommt den Zusatz „**Aber:** … gilt nur für den gelesenen Teil“. 0-Byte-Dateien werden
+  nicht doppelt gemeldet (die sind bereits „nicht ausgewertet“).
+
+### Nicht geändert
+- Log-Schreiben, Engine-Auswertung, Exit-Code-Vertrag. Version `1.4.54`.
+
+### Grenzen
+- Ein fehlendes Zeilenende ist ein **Indiz**, kein Beweis: ein sauber beendeter Prozess kann genauso
+  enden. Ein **vollständiges** Log mit Zeilenende kann umgekehrt abgeschnitten sein, wenn der Schnitt
+  genau auf einer Zeilengrenze liegt — das ist an der Datei nicht erkennbar.
+
+### Tests
+- **7 neue Kern-Tests** (`TestTruncatedLogsAreFlagged`).
+- **542** Kern-Tests, **1215** Prüfungen bei jedem Push
+  (Lint 572 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 542), macOS-Leg **556**.
+
 ## [1.4.53] — 2026-12-27
 
 ### Behoben (Produktcode)
