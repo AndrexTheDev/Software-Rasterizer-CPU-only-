@@ -6131,7 +6131,7 @@ class TestMissingLogsAreNotClaimed(TmpMixin, unittest.TestCase):
         out, summary, _ = self._write(with_log=True)
         md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
         self.assertEqual(summary["log_files"], ["web.log"])
-        self.assertIn("Logs (1 Datei(en))", md)
+        self.assertIn("Logs (1 Datei(en),", md)  # seit v1.4.52 mit Byte-Zahl
         self.assertIn("Keine `SCRIPT ERROR`", md, "mit ausgewerteter Logdatei bleibt die Aussage erlaubt")
         self.assertNotIn("KEIN Log ausgewertet", md)
 
@@ -6154,6 +6154,83 @@ class TestMissingLogsAreNotClaimed(TmpMixin, unittest.TestCase):
             self.assertIn("logdatei", md.lower(),
                           "ohne Logdatei muss der Bericht das sagen")
             self.assertIn("KEINE Logdatei", md)  # Abschnitt 6
+
+
+class TestEmptyLogsAreNotAnalyzed(TmpMixin, unittest.TestCase):
+    """v1.4.52: Eine 0-Byte-Logdatei ist so beweislos wie gar keine.
+
+    v1.4.51 band die Aussage „keine Fehler gefunden“ an die **Existenz** einer Logdatei. Ein Lauf, der
+    beim Start abbricht, hinterlässt aber genau das Gegenteil: eine Datei ohne eine einzige Zeile. Sie
+    hätte die Aussage wieder erlaubt — „Log vorhanden“ ist eben nicht „Log ausgewertet“.
+    """
+
+    def _write(self, logs):
+        out = self.tmp / "out"
+        (out / "logs").mkdir(parents=True, exist_ok=True)
+        for name, content in logs.items():
+            (out / "logs" / name).write_bytes(content.encode("utf-8"))
+        args = sg.build_arg_parser().parse_args([])
+        args.engine = "godot"
+        res = {"engine": "godot", "records": [], "work_base": str(self.tmp),
+               "project_meta": {"name": "Spiel"}}
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            summary = sg.write_reports(out, args,
+                                       {"source_type": "local_project", "original_path": str(self.tmp)},
+                                       res, 1.0)
+        return out, summary
+
+    def test_zero_byte_log_is_not_analyzed(self):
+        out, summary = self._write({"godot.log": ""})
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertEqual(summary["log_files"], ["godot.log"])
+        self.assertEqual(summary["log_bytes"], 0)
+        self.assertEqual(summary["log_files_empty"], ["godot.log"])
+        self.assertIn("KEIN Log ausgewertet", md)
+        self.assertIn("0-Byte", md)
+
+    def test_zero_byte_log_does_not_produce_all_clear(self):
+        out, _ = self._write({"godot.log": ""})
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertNotIn("Keine `SCRIPT ERROR`", md,
+                         "eine leere Datei darf keinen Freispruch erlauben")
+
+    def test_warning_explains_the_zero_byte_file(self):
+        _, summary = self._write({"godot.log": ""})
+        hits = [w for w in summary["warnings"] if "0-Byte" in w and "godot.log" in w]
+        self.assertTrue(hits, f"die Warnung fehlt: {summary['warnings']!r}")
+        self.assertIn("abgebrochen", hits[0])
+
+    def test_header_names_no_usable_log(self):
+        out, _ = self._write({"godot.log": ""})
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertIn("KEINE auswertbare Logdatei", md)
+        self.assertNotIn("Fehlermeldung(en) aus Logs", md)
+
+    def test_section_six_says_zero_bytes(self):
+        out, _ = self._write({"godot.log": ""})
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertIn("enthält nur 0-Byte-Datei(en) (godot.log)", md)
+        self.assertNotIn("Vollständige Logs", md)
+
+    def test_one_real_log_is_enough(self):
+        out, summary = self._write({"godot.log": "", "web.log": "ok\n"})
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertEqual(summary["log_bytes"], 3)
+        self.assertEqual(summary["log_files_empty"], ["godot.log"])
+        self.assertIn("Keine `SCRIPT ERROR`", md,
+                      "eine nicht-leere Datei erlaubt die Aussage wieder")
+        self.assertNotIn("KEIN Log ausgewertet", md)
+        self.assertIn("Logs (2 Datei(en), 3 Byte)", md)
+
+    def test_bytes_of_a_real_log_are_named(self):
+        out, summary = self._write({"godot.log": "SCRIPT ERROR: kaputt\n"})
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertEqual(summary["log_files_empty"], [])
+        self.assertGreater(summary["log_bytes"], 0)
+        self.assertIn(f"Logs (1 Datei(en), {summary['log_bytes']} Byte)", md)
 
 
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):

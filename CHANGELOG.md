@@ -3,6 +3,26 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.52] — 2026-12-27
+
+### Behoben (Produktcode)
+- **Eine 0-Byte-Logdatei galt als ausgewerteter Log.** v1.4.51 band „keine Fehler gefunden“ an die
+  Existenz einer Logdatei; ein beim Start abgebrochener Lauf hinterlässt aber genau eine Datei ohne
+  Zeile und hätte den Freispruch wieder erlaubt.
+- **Fix:** Auswertbar ist nur, was Inhalt hat (`size > 0`). Ohne auswertbare Datei heißt es in
+  Abschnitt 4 „Es wurde KEIN Log ausgewertet: `logs/` enthält nur N 0-Byte-Datei(en), also keine Zeile
+  Text“, Abschnitt 6 nennt die 0-Byte-Dateien und ihre Zahl, die Kopfzeile „KEINE auswertbare
+  Logdatei“. Neue Warnung (0-Byte = typisch für abgebrochenen Start) und die Felder `log_bytes` sowie
+  `log_files_empty` in `report.json`. Abschnitt 6 nennt jetzt zusätzlich die Byte-Zahl.
+
+### Nicht geändert
+- Log-Schreiben, Engine-Auswertung, Exit-Code-Vertrag. Version `1.4.52`.
+
+### Tests
+- **7 neue Kern-Tests** (`TestEmptyLogsAreNotAnalyzed`).
+- **528** Kern-Tests, **1187** Prüfungen bei jedem Push
+  (Lint 558 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 528), macOS-Leg **542**.
+
 ## [1.4.51] — 2026-12-27
 
 ### Behoben (Produktcode)
