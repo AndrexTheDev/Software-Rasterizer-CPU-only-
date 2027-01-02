@@ -62,7 +62,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.56"
+VERSION = "1.4.57"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -7189,6 +7189,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "report_md": summary.get("report_md_path") or str(out_dir / "BERICHT_FUER_AGENTEN.md"),
                 "report_write_errors": _rw_errors,
                 "galerie_html": str(out_dir / "galerie.html"),
+                # v1.4.57: Die Maschinen-Zusammenfassung verschwieg alle Vorbehalte, die der Bericht
+                # ausspricht. Wer nur `--json-summary` liest, sah „problems_count: 0“ und hielt den Lauf
+                # für unauffällig — obwohl z. B. keine Logdatei existierte oder Rest-Bilder dalagen.
+                "warnings_count": len(summary.get("warnings") or []),
+                "warnings": list(summary.get("warnings") or [])[:20],
+                "broken_shots": list(summary.get("broken_shots") or []),
             }
             print(_json_text(jsum))
 
