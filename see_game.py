@@ -62,7 +62,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.53"
+VERSION = "1.4.54"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -5315,6 +5315,21 @@ def write_reports(
     # Satz davon) ist genauso beweislos wie ein leeres Verzeichnis — ein abgebrochener Lauf hinterlässt
     # genau das. Nur Dateien mit Inhalt zählen als auswertbar.
     log_files_empty = [name for name, size in _log_entries if size == 0]
+    # v1.4.54: Endet eine Logdatei ohne Zeilenumbruch, wurde der Prozess womöglich mitten im Schreiben
+    # abgebrochen — der letzte Eintrag kann abgeschnitten sein. Erkennbar ist nur das fehlende
+    # Zeilenende (jedes andere Werkzeug kann genauso schreiben), deshalb wird es als *möglich* gemeldet.
+    log_files_unterminated: List[str] = []
+    for _name, _size in _log_entries:
+        if _size == 0:
+            continue
+        try:
+            with (out_dir / "logs" / _name).open("rb") as _fh:
+                _fh.seek(-1, 2)
+                if _fh.read(1) not in (b"\n", b"\r"):
+                    log_files_unterminated.append(_name)
+        except OSError:
+            continue
+
     logs_usable = any(size > 0 for _name, size in _log_entries)
     # Nur behaupten, wenn wir wissen, was wir geschrieben haben (leere Registry = kein Lauf in diesem
     # Prozess, z. B. direkter Aufruf von write_reports in Tests).
@@ -5395,6 +5410,12 @@ def write_reports(
             f"zu diesem Lauf gehören ({', '.join(leftover_shots[:3])}"
             f"{' …' if len(leftover_shots) > 3 else ''}) — {_own_txt}.{_why} Bitte nicht als Ergebnis "
             f"dieses Laufs zeigen.")
+    if log_files_unterminated:
+        warnings_list.append(
+            "Bei " + str(len(log_files_unterminated)) + " Logdatei(en) fehlt der abschließende "
+            "Zeilenumbruch (" + ", ".join(log_files_unterminated) + "). Das ist typisch für einen hart "
+            "beendeten Prozess — der letzte Eintrag kann abgeschnitten sein, und was danach kam, fehlt "
+            "in der Auswertung.")
     if logs_foreign:
         warnings_list.append(
             "In `logs/` liegen " + str(len(logs_foreign)) + " Datei(en), die dieser Lauf NICHT "
@@ -5541,6 +5562,7 @@ def write_reports(
         "log_bytes": log_bytes,
         "log_files_empty": log_files_empty,
         "log_files_foreign": logs_foreign,
+        "log_files_unterminated": log_files_unterminated,
         "stale_shots_from_earlier_runs": {"count": len(leftover_shots),
                                           "files": leftover_shots[:20]},
         "stale_sheets_from_earlier_runs": {"count": len(leftover_sheets),
@@ -5722,6 +5744,13 @@ def write_reports(
         md.append("")
     else:
         md.append("- **Keine `SCRIPT ERROR`-, `Parse Error`-, `ERROR:`- oder JavaScript-Ausnahmen** in den Läufen gefunden! (Normale Godot-Aufräumhinweise beim Beenden wie `2 resources still in use at exit` werden bewusst nicht als Bugs aufgeblasen — sie stehen in `report.json` unter `details`.)")
+        if log_files_unterminated:
+            # v1.4.54: Der Freispruch gilt nur für das, was gelesen wurde — ein abgeschnittenes Log
+            # kann Fehler verschluckt haben.
+            md.append(f"- **Aber:** {len(log_files_unterminated)} Logdatei(en) enden ohne Zeilenumbruch "
+                      f"({', '.join(log_files_unterminated)}) — der Lauf wurde möglicherweise hart beendet. "
+                      f"Der letzte Eintrag (und alles danach) kann fehlen; der Satz oben gilt nur für den "
+                      f"gelesenen Teil.")
         md.append("")
 
     # Andere gefundene Projekte im Repo/ZIP -> hilfreich gegen "falsches Projekt"
@@ -5788,7 +5817,9 @@ def write_reports(
         _own = len([n for n in log_files if n not in logs_foreign])
         _split = (f" — {_own} von diesem Lauf, {len(logs_foreign)} aus einem FRÜHEREN Lauf "
                   f"({', '.join(logs_foreign)})" if logs_foreign else "")
-        md.append(f"- **Logs ({len(log_files)} Datei(en), {log_bytes} Byte){_split} und JSON-Daten:** "
+        _unterm = (f" — {len(log_files_unterminated)} davon ohne Zeilenende (evtl. abgeschnitten: "
+                   f"{', '.join(log_files_unterminated)})" if log_files_unterminated else "")
+        md.append(f"- **Logs ({len(log_files)} Datei(en), {log_bytes} Byte){_split}{_unterm} und JSON-Daten:** "
                   f"`{str((out_dir / 'logs').resolve())}` und `{str((out_dir / 'report.json').resolve())}`")
     elif log_files:
         md.append(f"- **KEINE auswertbare Logdatei:** `{str((out_dir / 'logs').resolve())}` enthält nur "

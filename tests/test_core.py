@@ -6339,6 +6339,91 @@ class TestForeignLogsAreNamed(TmpMixin, unittest.TestCase):
                       "die alte Logdatei liegt noch da und muss genannt werden")
 
 
+class TestTruncatedLogsAreFlagged(TmpMixin, unittest.TestCase):
+    """v1.4.54: Ein Log ohne abschließenden Zeilenumbruch ist womöglich abgeschnitten.
+
+    v1.4.52 lehnte nur **leere** Dateien ab. Ein hart beendeter Prozess hinterlässt aber oft eine Datei,
+    die mitten im letzten Eintrag endet — sie galt als voll ausgewertet, und „keine Fehler gefunden“
+    deckte auch das ab, was nie geschrieben wurde.
+    """
+
+    def _write(self, logs):
+        out = self.tmp / "out"
+        (out / "logs").mkdir(parents=True, exist_ok=True)
+        sg._LOG_FILES_WRITTEN.clear()
+        sg._RUN_ATTEMPTED = True
+        for name, content in logs.items():
+            (out / "logs" / name).write_bytes(content)
+            sg._LOG_FILES_WRITTEN.add(name)
+        args = sg.build_arg_parser().parse_args([])
+        args.engine = "godot"
+        res = {"engine": "godot", "records": [], "work_base": str(self.tmp),
+               "project_meta": {"name": "Spiel"}}
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            summary = sg.write_reports(out, args,
+                                       {"source_type": "local_project", "original_path": str(self.tmp)},
+                                       res, 1.0)
+        return out, summary
+
+    def test_missing_newline_is_named(self):
+        out, summary = self._write({"godot.log": b"SCRIPT ERROR: kaputt"})
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertEqual(summary["log_files_unterminated"], ["godot.log"])
+        self.assertIn("ohne Zeilenumbruch", md)
+        self.assertIn("godot.log", md)
+
+    def test_warning_calls_it_possible_truncation(self):
+        _, summary = self._write({"godot.log": b"letzte Zeile mitten im Satz"})
+        hits = [w for w in summary["warnings"] if "Zeilenumbruch" in w]
+        self.assertTrue(hits, f"die Warnung fehlt: {summary['warnings']!r}")
+        self.assertIn("abgeschnitten", hits[0])
+
+    def test_all_clear_gets_a_caveat(self):
+        out, _ = self._write({"godot.log": b"kein Fehler sichtbar"})
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertIn("Keine `SCRIPT ERROR`", md)      # die Aussage bleibt …
+        self.assertIn("- **Aber:**", md)               # … aber nur für den gelesenen Teil
+        self.assertIn("gilt nur für den gelesenen Teil", md)
+
+    def test_complete_log_stays_quiet(self):
+        out, summary = self._write({"godot.log": b"kein Fehler sichtbar\n"})
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertEqual(summary["log_files_unterminated"], [])
+        self.assertNotIn("- **Aber:**", md)
+        self.assertNotIn("ohne Zeilenende", md)
+
+    def test_empty_file_is_not_called_truncated(self):
+        """0-Byte ist „nichts ausgewertet“ (v1.4.52) — nicht „abgeschnitten“ (doppelte Meldung)."""
+        _, summary = self._write({"godot.log": b""})
+        self.assertEqual(summary["log_files_unterminated"], [])
+        self.assertEqual(summary["log_files_empty"], ["godot.log"])
+
+    def test_only_the_unterminated_file_is_named(self):
+        out, summary = self._write({"a.log": b"ok\n", "b.log": b"mitten im Satz"})
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertEqual(summary["log_files_unterminated"], ["b.log"])
+        self.assertIn("b.log", md)
+        self.assertNotIn("a.log, b.log", md)
+
+    def test_real_run_reports_match_the_files(self):
+        out = self.tmp / "out2"
+        r = subprocess.run([sys.executable, str(SCRIPT),
+                            "--project", str(REPO_ROOT / "tests" / "fixtures" / "web_pixel_pilot"),
+                            "--engine", "web", "--quick", "--out", str(out),
+                            "--work-dir", str(self.tmp / "work")],
+                           capture_output=True, text=True, timeout=600)
+        self.assertIn(r.returncode, (0, 3), (r.stdout + r.stderr)[-500:])
+        data = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        real = []
+        for p in (out / "logs").glob("*"):
+            if p.is_file() and p.stat().st_size > 0 and not p.read_bytes().endswith((b"\n", b"\r")):
+                real.append(p.name)
+        self.assertEqual(sorted(data["log_files_unterminated"]), sorted(real))
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 
