@@ -62,7 +62,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.49"
+VERSION = "1.4.50"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -5014,7 +5014,10 @@ def remove_stale_outputs(out_dir: Path, keep_shots: "set[Path]", keep_sheets: "s
     Es werden ausschließlich eigene Bilddateien angefasst (nie `report.json`, `logs/`, die Sperre o. Ä.),
     und nur, wenn der aktuelle Lauf mindestens ein Bild/Blatt hat (sonst bleibt der alte Stand erhalten).
     """
-    removed = {"shots": 0, "sheets": 0}
+    # v1.4.50: Was nicht gelöscht werden konnte (Rechte, gesperrte Datei unter Windows), wird gesammelt.
+    # Vorher verschluckte `except OSError: continue` den Fehlschlag: der Bericht sagte „stale_removed: 0“
+    # und die alten Bilder lagen weiter im Ordner — als wären sie das Ergebnis dieses Laufs.
+    removed = {"shots": 0, "sheets": 0, "failed": []}
     shots_dir = out_dir / "shots"
     if keep_shots and shots_dir.is_dir():
         for p in list(shots_dir.iterdir()):
@@ -5026,6 +5029,7 @@ def remove_stale_outputs(out_dir: Path, keep_shots: "set[Path]", keep_sheets: "s
                 p.unlink()
                 removed["shots"] += 1
             except OSError:
+                removed["failed"].append(p.name)
                 continue
     if remove_sheets and keep_sheets:
         for p in list(out_dir.iterdir()):
@@ -5037,6 +5041,7 @@ def remove_stale_outputs(out_dir: Path, keep_shots: "set[Path]", keep_sheets: "s
                 p.unlink()
                 removed["sheets"] += 1
             except OSError:
+                removed["failed"].append(p.name)
                 continue
     return removed
 
@@ -5275,13 +5280,18 @@ def write_reports(
     # (so war es gedacht — ein Lauf ohne Bilder soll den alten Stand nicht löschen). Bisher sagte der
     # Bericht dann „0 Screenshots“ und verwies trotzdem auf `shots/` als „alle Einzelbilder“: ein Agent
     # hätte fremde Bilder als Ergebnis dieses Laufs präsentiert. Jetzt wird der Unterschied benannt.
+    # v1.4.50: Jetzt immer — auch ein Lauf **mit** eigenen Bildern kann alte Dateien dagelassen haben,
+    # weil das Löschen scheiterte. „Alt“ heißt: nicht Teil dieses Laufs (Vergleich über aufgelöste Pfade).
+    _keep_shot_paths = {Path(str(r.get("png_path"))).resolve() for r in with_img if r.get("png_path")}
     leftover_shots: List[str] = []
-    if not with_img:
-        try:
-            leftover_shots = sorted(f.name for f in (out_dir / "shots").iterdir()
-                                    if f.is_file() and f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"))
-        except OSError:
-            leftover_shots = []
+    try:
+        leftover_shots = sorted(
+            f.name for f in (out_dir / "shots").iterdir()
+            if f.is_file() and f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+            and f.resolve() not in _keep_shot_paths)
+    except OSError:
+        leftover_shots = []
+    stale_failed = list(stale.get("failed") or [])
 
     items_for_sheet: List[Dict[str, Any]] = []
     rec_to_num: Dict[int, int] = {}
@@ -5316,6 +5326,7 @@ def write_reports(
                                             remove_sheets=True)
         stale["shots"] += stale_sheets["shots"]
         stale["sheets"] += stale_sheets["sheets"]
+        stale["failed"] = list(stale.get("failed") or []) + list(stale_sheets.get("failed") or [])
 
     # v1.4.49: Dasselbe für Kontaktblätter. Ein Blatt eines früheren Laufs bleibt liegen, wenn dieser
     # Lauf keins erzeugt (oder keins erzeugen kann, z. B. ohne Pillow) — im Ordner heißt es aber wie ein
@@ -5347,11 +5358,23 @@ def write_reports(
 
     warnings_list: List[str] = list(res["warnings_report"])
     if leftover_shots:
+        _own_txt = (f"dieser Lauf hat {len(with_img)} eigene(s) Bild(er) erzeugt — die genannten gehören "
+                    f"nicht dazu" if with_img else "dieser Lauf hat 0 Screenshots erzeugt")
+        _why = (" Sie konnten nicht gelöscht werden — vermutlich Rechte oder eine gesperrte Datei."
+                if stale_failed else "")
         warnings_list.append(
-            f"In `shots/` liegen {len(leftover_shots)} Bild(er) aus einem **früheren** Lauf "
-            f"({', '.join(leftover_shots[:3])}{' …' if len(leftover_shots) > 3 else ''}). Sie gehören "
-            f"NICHT zu diesem Lauf — dieser Lauf hat 0 Screenshots erzeugt. Bitte nicht als Ergebnis "
+            f"In `shots/` liegen {len(leftover_shots)} Bild(er) aus einem **früheren** Lauf, die NICHT "
+            f"zu diesem Lauf gehören ({', '.join(leftover_shots[:3])}"
+            f"{' …' if len(leftover_shots) > 3 else ''}) — {_own_txt}.{_why} Bitte nicht als Ergebnis "
             f"dieses Laufs zeigen.")
+    # Nur, was oben noch nicht genannt wurde (z. B. nicht löschbare Kontaktblätter) — sonst stünde
+    # dieselbe Datei zweimal im Bericht.
+    _failed_unlisted = [n for n in stale_failed if n not in leftover_shots and n not in leftover_sheets]
+    if _failed_unlisted:
+        warnings_list.append(
+            f"{len(_failed_unlisted)} Datei(en) eines früheren Laufs konnten nicht entfernt werden "
+            f"({', '.join(_failed_unlisted[:3])}{' …' if len(_failed_unlisted) > 3 else ''}). Sie liegen "
+            f"weiter im Ausgabeordner, obwohl sie nicht zu diesem Lauf gehören.")
     if leftover_sheets:
         warnings_list.append(
             f"Im Ausgabeordner liegen {len(leftover_sheets)} Kontaktblatt-Datei(en) aus einem "
@@ -5466,7 +5489,8 @@ def write_reports(
         "resolution": res.get("resolution_used"),
         "screenshots_count": len(with_img),
         "contact_sheets": [str(Path(p).resolve()) for p in sheet_paths],
-        "stale_removed": stale,
+        "stale_removed": {"shots": stale.get("shots", 0), "sheets": stale.get("sheets", 0)},
+        "stale_remove_failed": stale_failed,
         "stale_shots_from_earlier_runs": {"count": len(leftover_shots),
                                           "files": leftover_shots[:20]},
         "stale_sheets_from_earlier_runs": {"count": len(leftover_sheets),
@@ -5684,9 +5708,13 @@ def write_reports(
     for sp in sheet_paths:
         md.append(f"  - `{sp}`")
     if leftover_shots:
+        _own_txt = (f"Dieser Lauf hat {len(with_img)} eigene(s) Bild(er) — die genannten gehören nicht "
+                    f"dazu." if with_img else "Dieser Lauf hat 0 Bilder erzeugt.")
+        _why = (" Sie ließen sich nicht löschen (Rechte/gesperrte Datei)." if stale_failed else "")
         md.append(f"- **`shots/` ist NICHT der Stand dieses Laufs:** dort liegen {len(leftover_shots)} "
-                  f"Bild(er) aus einem früheren Lauf. Dieser Lauf hat 0 Bilder erzeugt — zeige keine "
-                  f"dieser Dateien als Ergebnis.")
+                  f"Bild(er), die nicht zu diesem Lauf gehören "
+                  f"({', '.join(leftover_shots[:5])}{' …' if len(leftover_shots) > 5 else ''}). "
+                  f"{_own_txt}{_why} Zeige keine dieser Dateien als Ergebnis.")
     else:
         md.append(f"- **Alle Einzelbilder in Originalgröße:** `{str((out_dir / 'shots').resolve())}`")
     if leftover_sheets:

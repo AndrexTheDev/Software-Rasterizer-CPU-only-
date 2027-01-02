@@ -1249,7 +1249,7 @@ class TestStaleOutputCleanup(TmpMixin, unittest.TestCase):
         sheet_old.write_bytes(b"x")
         removed = sg.remove_stale_outputs(out, keep_shots={keep.resolve()},
                                           keep_sheets={sheet_keep.resolve()}, remove_sheets=True)
-        self.assertEqual(removed, {"shots": 2, "sheets": 1})
+        self.assertEqual(removed, {"shots": 2, "sheets": 1, "failed": []})
         self.assertTrue(keep.exists())
         self.assertTrue(sheet_keep.exists())
         self.assertFalse(old1.exists() or old2.exists() or sheet_old.exists())
@@ -1265,7 +1265,7 @@ class TestStaleOutputCleanup(TmpMixin, unittest.TestCase):
         (out / "logs").mkdir()
         (out / "logs" / "godot.log").write_text("x", encoding="utf-8")
         removed = sg.remove_stale_outputs(out, keep_shots={keep.resolve()}, keep_sheets=set(), remove_sheets=True)
-        self.assertEqual(removed, {"shots": 0, "sheets": 0})
+        self.assertEqual(removed, {"shots": 0, "sheets": 0, "failed": []})
         for name in ("report.json", "BERICHT_FUER_AGENTEN.md", "galerie.html", ".game_sight.lock",
                      "notizen.txt", "logs/godot.log"):
             self.assertTrue((out / name).exists(), name)
@@ -1276,7 +1276,7 @@ class TestStaleOutputCleanup(TmpMixin, unittest.TestCase):
         (out / "02_kontaktblatt.jpg").write_bytes(b"x")
         # Lauf ohne Bilder/Blätter (z. B. rc=3): alter Stand bleibt erhalten
         removed = sg.remove_stale_outputs(out, keep_shots=set(), keep_sheets=set(), remove_sheets=True)
-        self.assertEqual(removed, {"shots": 0, "sheets": 0})
+        self.assertEqual(removed, {"shots": 0, "sheets": 0, "failed": []})
         self.assertTrue((out / "shots" / "f0001.png").exists())
         self.assertTrue((out / "02_kontaktblatt.jpg").exists())
 
@@ -5936,6 +5936,132 @@ class TestStaleSheetsAreNamed(TmpMixin, unittest.TestCase):
             self.assertIn("01_kontaktblatt.jpg",
                           data["stale_sheets_from_earlier_runs"]["files"],
                           "ohne eigenes Blatt muss das alte benannt werden")
+
+
+class TestFailedCleanupIsVisible(TmpMixin, unittest.TestCase):
+    """v1.4.50: Ein gescheitertes Aufräumen darf nicht wie ein sauberer Ordner aussehen.
+
+    Anlass (Bug #55): `remove_stale_outputs()` verschluckte `OSError` (`except OSError: continue`).
+    Reproduziert mit eigenem Bild + altem Bild, dessen `unlink()` scheitert:
+
+        stale_removed = {'shots': 0, 'sheets': 0}
+        Dateien in shots: ['alt_0001.png', 'eigen_0001.png']
+        Warnungen: []            stale_shots_from_earlier_runs = {'count': 0, ...}
+
+    Der Bericht behauptete also, in `shots/` lägen genau die Bilder dieses Laufs — obwohl ein fremdes
+    Bild daneben lag. Jetzt werden Fehlschläge gesammelt (`stale_remove_failed`), benannt und gezählt.
+    """
+
+    TINY = TINY_PNG
+
+    def _res(self, own: bool = True):
+        out = self.tmp / "out"
+        (out / "shots").mkdir(parents=True, exist_ok=True)
+        recs = []
+        if own:
+            p = out / "shots" / "eigen_0001.png"
+            p.write_bytes(TINY_PNG)
+            recs.append({"tag": "start", "label": "eigen", "shot_file": p.name, "png_path": str(p),
+                         "has_image": True, "loaded": True})
+        alt = out / "shots" / "alt_0001.png"
+        alt.write_bytes(TINY_PNG)
+        return out, recs, alt
+
+    def _write(self, recs, blocked_name=None):
+        out = self.tmp / "out"
+        args = sg.build_arg_parser().parse_args([])
+        args.engine = "web"
+        import pathlib as _pl
+        real_unlink = _pl.Path.unlink
+
+        def strict_unlink(self, *a, **k):
+            if blocked_name and self.name == blocked_name:
+                raise PermissionError(13, "Permission denied", str(self))
+            return real_unlink(self, *a, **k)
+
+        import contextlib
+        import io
+        buf = io.StringIO()
+        _pl.Path.unlink = strict_unlink
+        try:
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                summary = sg.write_reports(out, args,
+                                           {"source_type": "local_project", "original_path": str(self.tmp)},
+                                           {"engine": "web", "records": recs, "work_base": str(self.tmp),
+                                            "project_meta": {"name": "Spiel"}}, 1.0)
+        finally:
+            _pl.Path.unlink = real_unlink
+        return out, summary, buf.getvalue()
+
+    def test_failed_deletion_is_listed(self):
+        out, recs, alt = self._res()
+        out, summary, _ = self._write(recs, blocked_name="alt_0001.png")
+        self.assertTrue(alt.exists(), "der Test muss das Löschen wirklich verhindert haben")
+        self.assertEqual(summary["stale_remove_failed"], ["alt_0001.png"])
+        self.assertEqual(summary["stale_removed"], {"shots": 0, "sheets": 0})
+
+    def test_leftover_image_is_counted_even_with_own_images(self):
+        """Der eigentliche Fund: bisher wurde nur ohne eigene Bilder nach Resten gesucht."""
+        out, recs, _ = self._res()
+        _, summary, _ = self._write(recs, blocked_name="alt_0001.png")
+        self.assertEqual(summary["screenshots_count"], 1)
+        self.assertEqual(summary["stale_shots_from_earlier_runs"]["count"], 1,
+                         "das alte Bild liegt noch da und muss gezählt werden")
+        self.assertEqual(summary["stale_shots_from_earlier_runs"]["files"], ["alt_0001.png"])
+
+    def test_warning_and_report_name_the_failure(self):
+        out, recs, _ = self._res()
+        out, summary, _ = self._write(recs, blocked_name="alt_0001.png")
+        joined = " | ".join(summary["warnings"])
+        self.assertIn("NICHT", joined)
+        self.assertIn("nicht gelöscht", joined, f"der Grund muss dastehen: {joined!r}")
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        self.assertIn("NICHT der Stand dieses Laufs", md)
+        self.assertIn("alt_0001.png", md)
+        self.assertIn("ließen sich nicht löschen", md)
+
+    def test_json_carries_the_failed_list(self):
+        out, recs, _ = self._res()
+        out, summary, _ = self._write(recs, blocked_name="alt_0001.png")
+        data = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["stale_remove_failed"], ["alt_0001.png"])
+        self.assertEqual(data["stale_shots_from_earlier_runs"]["count"], 1)
+
+    def test_successful_cleanup_stays_quiet(self):
+        out, recs, alt = self._res()
+        _, summary, _ = self._write(recs)
+        self.assertFalse(alt.exists(), "ohne Sperre wird das alte Bild entfernt")
+        self.assertEqual(summary["stale_remove_failed"], [])
+        self.assertEqual(summary["stale_shots_from_earlier_runs"]["count"], 0)
+        self.assertEqual(summary["stale_removed"], {"shots": 1, "sheets": 0})
+
+    def test_failed_sheet_removal_is_reported(self):
+        """Blätter werden in einem zweiten Aufruf aufgeräumt — auch dort müssen Fehlschläge ankommen."""
+        out = self.tmp / "out"
+        out.mkdir(parents=True)
+        old_sheet = out / "01_kontaktblatt.jpg"
+        old_sheet.write_bytes(b"alt")
+        keep = out / "eigen_kontaktblatt.jpg"
+        keep.write_bytes(b"neu")
+        import pathlib as _pl
+        real_unlink = _pl.Path.unlink
+
+        def strict_unlink(self, *a, **k):
+            if self.name == "01_kontaktblatt.jpg":
+                raise PermissionError(13, "Permission denied", str(self))
+            return real_unlink(self, *a, **k)
+
+        _pl.Path.unlink = strict_unlink
+        try:
+            removed = sg.remove_stale_outputs(out, keep_shots=set(), keep_sheets={keep.resolve()},
+                                              remove_sheets=True)
+        finally:
+            _pl.Path.unlink = real_unlink
+        self.assertEqual(removed["failed"], ["01_kontaktblatt.jpg"],
+                         "ein nicht löschbares Blatt muss auffallen")
+        self.assertEqual(removed["sheets"], 0)
+        self.assertTrue(old_sheet.exists())
+        self.assertTrue(keep.exists(), "eigene Blätter werden nie angefasst")
 
 
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):

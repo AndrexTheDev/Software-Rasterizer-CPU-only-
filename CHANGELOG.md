@@ -3,6 +3,26 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.50] — 2026-12-27
+
+### Behoben (Produktcode)
+- **Ein gescheitertes Aufräumen sah wie ein sauberer Ordner aus.** `remove_stale_outputs()`
+  verschluckte `OSError`: `stale_removed` blieb `{'shots': 0, 'sheets': 0}`, das alte Bild lag weiter in
+  `shots/` — und keine Warnung nannte es. Reproduziert mit eigenem Bild + altem Bild ohne Löschrecht.
+- **Fix:** Fehlschläge werden gesammelt (`failed`) und als `stale_remove_failed` in `report.json` sowie
+  als Warnung gemeldet; Rest-Bilder werden jetzt **immer** gesucht (nicht nur bei Läufen ohne eigene
+  Bilder) und mit der echten Lage beschrieben.
+
+### Nicht geändert
+- Struktur von `stale_removed`, Schwellen, Aufräumpfade; alte Dateien werden weiterhin nicht mit Gewalt
+  entfernt. Version `1.4.50`.
+
+### Tests
+- **6 neue Kern-Tests** (`TestFailedCleanupIsVisible`); drei bestehende Tests vergleichen das
+  Rückgabe-Diktat und nennen jetzt `"failed": []`.
+- **515** Kern-Tests, **1161** Prüfungen bei jedem Push
+  (Lint 545 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 515), macOS-Leg **529**.
+
 ## [1.4.49] — 2026-12-27
 
 ### Behoben (Produktcode)
