@@ -6480,6 +6480,68 @@ class TestBrokenShotsAreNotScreenshots(ReportFixtureMixin, unittest.TestCase):
         self.assertIn("02_kaputt.png", md, "die kaputte Datei wird im Bericht genannt")
 
 
+class TestNoEmptyPromises(ReportFixtureMixin, unittest.TestCase):
+    """v1.4.56: Der Bericht versprach Bilder, die es nicht gab.
+
+    Ohne eigene Einzelbilder stand in Abschnitt 1 „Versuche für diese Einzelbilder `read_file`:“ — und
+    darunter nichts. Abschnitt 6 versprach „Kontaktblatt-Dateien (zum Herunterladen …)“, ebenfalls ohne
+    eine einzige Datei. Ein Agent, der der Anleitung folgt, sucht Dateien, die nie existierten.
+    """
+
+    def test_no_images_means_no_read_instruction(self):
+        self.write({"records": []})
+        md = self.md()
+        self.assertIn("KEINE eigenen Einzelbilder", md)
+        self.assertNotIn("Versuche für diese Einzelbilder", md)
+
+    def test_no_sheets_means_no_download_promise(self):
+        self.write({"records": []})
+        md = self.md()
+        self.assertIn("**Kontaktblätter:** keine", md)
+        self.assertNotIn("Kontaktblatt-Dateien (zum Herunterladen", md)
+
+    def test_reason_is_named(self):
+        self.write({"records": []})
+        md = self.md()
+        self.assertIn("es wurden keine Bilder aufgenommen", md)
+
+    def test_images_without_sheet_still_instruct_read_file(self):
+        """Bilder ohne Blatt: die Lese-Aufforderung mit Pfad bleibt (Gegenfall zu v1.4.56)."""
+        shot = self.png("01.png")
+        with unittest.mock.patch.object(sg, "make_contact_sheets", return_value=([], {})):
+            self.write({"records": [{"scene": "s", "frame": 1, "has_image": True, "png_path": shot,
+                                     "ok": True}]})
+        md = self.md()
+        self.assertIn("Versuche für diese Einzelbilder", md)
+        self.assertIn("01.png", md)
+        self.assertNotIn("**Kontaktblätter:** keine — es wurden keine Bilder", md)
+
+    def test_real_sheet_is_listed_under_download_heading(self):
+        """Mit echtem Blatt bleibt die Überschrift (der Gegenfall darf nicht kaputtgehen)."""
+        if not _has_pillow():
+            self.skipTest("Pillow fehlt — ohne Pillow entsteht kein Blatt")
+        shot = self.png("01.png")
+        self.write({"records": [{"scene": "s", "frame": 1, "has_image": True, "png_path": shot,
+                                 "ok": True}]})
+        md = self.md()
+        self.assertIn("Kontaktblatt-Dateien (zum Herunterladen", md)
+        self.assertNotIn("**Kontaktblätter:** keine", md)
+
+    def test_real_run_without_browser_promises_nothing(self):
+        out = self.tmp / "out2"
+        r = subprocess.run([sys.executable, str(SCRIPT),
+                            "--project", str(REPO_ROOT / "tests" / "fixtures" / "web_pixel_pilot"),
+                            "--engine", "web", "--quick", "--out", str(out),
+                            "--work-dir", str(self.tmp / "work")],
+                           capture_output=True, text=True, timeout=600)
+        self.assertIn(r.returncode, (0, 3), (r.stdout + r.stderr)[-500:])
+        md = (out / "BERICHT_FUER_AGENTEN.md").read_text(encoding="utf-8")
+        data = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        if data["screenshots_count"] == 0:
+            self.assertNotIn("Versuche für diese Einzelbilder", md)
+            self.assertIn("KEINE eigenen Einzelbilder", md)
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 

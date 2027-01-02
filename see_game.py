@@ -62,7 +62,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.55"
+VERSION = "1.4.56"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -5647,11 +5647,17 @@ def write_reports(
         md.append("4. **Ehrlicher Fallback (falls dein Modell/diese Session keine Bildpixel aus `read_file` bekommt):** Behaupte dann niemals, du hättest das Spiel „gesehen“! Sage stattdessen klar: „Das Tool hat mir die Bilddatei nicht als Bild in meinen Kontext geladen“, zeige dem Menschen die Dateien mit `present_file` an (Pfade unten bzw. `galerie.html`) und stütze deine Aussagen auf die unten aufgelisteten UI-Texte und Engine-Fehler.")
         if sheet_paths[0].endswith(".png"):
             md.append("5. Hinweis zu den Blättern im Format `.png` (ohne Pillow erstellt): Die Nummer einer Kachel steht als Anzahl weißer Striche im blauen Balken links (Kachel 1 = 1 Strich, Kachel 2 = 2 Striche, …). Die Zuordnung steht exakt in der Legende unten.")
-    else:
+    elif with_img:
         md.append("Es wurde kein zusammenhängendes Kontaktblatt erzeugt (siehe Begründung unter Fehler/Hinweise). Versuche für diese Einzelbilder `read_file`:")
         for k, r in enumerate(with_img[:12], start=1):
             md.append(f"- Bild {k}: `{r['png_path']}` (über `read_file`) — {_md(r.get('anlass', ''), 120)}")
         md.append("Falls gar keine Screenshots existieren: Verlasse dich auf die Fehlerliste unten und sage dem Menschen offen, dass kein Bild gerendert werden konnte — behaupte nichts Gesehenes!")
+    else:
+        # v1.4.56: Vorher stand hier „Versuche für diese Einzelbilder `read_file`:“ — und darunter nichts.
+        # Ein Bericht, der eine Lese-Aufforderung ohne Pfad ausspricht, schickt den Agenten ins Leere.
+        md.append("**Es wurden KEINE eigenen Einzelbilder erzeugt** — es gibt also nichts mit `read_file` zu "
+                  "laden. Verlasse dich auf die Fehlerliste unten und sage dem Menschen offen, dass kein Bild "
+                  "gerendert werden konnte — behaupte nichts Gesehenes!")
 
     if sheet_paths:
         md.append("")
@@ -5818,9 +5824,15 @@ def write_reports(
     md.append("## 6. Was du dem Menschen zeigen / sagen kannst")
     md.append("")
     md.append(f"- **Galerie für den Menschen (zeigt alle Bilder hübsch an, Offline-HTML):** `{str((out_dir / 'galerie.html').resolve())}` — kannst du dem Menschen mit `present_file` öffnen.")
-    md.append("- **Kontaktblatt-Dateien (zum Herunterladen oder erneuten Hochladen in einen anderen Chat — JPG/PNG sind offizielle Arena-Upload-Formate, Limit 25 MB/Datei):**")
-    for sp in sheet_paths:
-        md.append(f"  - `{sp}`")
+    if sheet_paths:
+        md.append("- **Kontaktblatt-Dateien (zum Herunterladen oder erneuten Hochladen in einen anderen Chat — JPG/PNG sind offizielle Arena-Upload-Formate, Limit 25 MB/Datei):**")
+        for sp in sheet_paths:
+            md.append(f"  - `{sp}`")
+    else:
+        # v1.4.56: Die Überschrift versprach Dateien, die es nicht gab (0 Dateien, kein Grund).
+        _why_sheet = ("es wurden keine Bilder aufgenommen" if not with_img
+                      else "das Kontaktblatt konnte nicht erzeugt werden (Grund unter Auffälligkeiten)")
+        md.append(f"- **Kontaktblätter:** keine — {_why_sheet}. Es gibt hier nichts herunterzuladen.")
     if leftover_shots:
         _own_txt = (f"Dieser Lauf hat {len(with_img)} eigene(s) Bild(er) — die genannten gehören nicht "
                     f"dazu." if with_img else "Dieser Lauf hat 0 Bilder erzeugt.")
