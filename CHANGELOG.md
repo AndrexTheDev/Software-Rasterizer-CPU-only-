@@ -3,6 +3,33 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.55] — 2026-12-27
+
+### Behoben (Produktcode)
+- **0-Byte-PNGs zählten als echte Screenshots.** Ein mitten im Schreiben abgebrochener Lauf (oder eine
+  volle Platte) hinterlässt leere Bilddateien; sie wurden gezählt, im Kopf geführt und in der Galerie
+  angeboten. Ein Agent, der sie öffnet, sieht nichts — und hält das Spiel für leer.
+- **Fix:** Ein Bild zählt nur mit Inhalt: 0-Byte-/unlesbare Dateien fliegen aus Zählung, Kontaktblatt
+  und Galerie und werden benannt („behandle sie nicht als ‚das Spiel ist leer‘, sondern als
+  fehlgeschlagene Aufnahme“). Neues Feld `broken_shots` in `report.json`.
+- **Nebenfund:** Markdown-Fettung (`**…**`) erschien in `galerie.html` wörtlich als Sternchen; wird dort
+  jetzt entfernt.
+
+### Nicht geändert
+- Aufnahme, Kontaktblatt-Erzeugung, Exit-Code-Vertrag. Version `1.4.55`.
+
+### Grenzen
+- Geprüft wird nur die **Dateigröße** (0 Byte) bzw. Lesbarkeit des Stat-Aufrufs. Ein angeschnittenes
+  PNG mit ein paar Bytes gilt weiterhin als Screenshot; die Bildvalidierung selbst (Pillow) bleibt
+  optional und ist nicht Teil dieser Prüfung.
+- Ein Bild, das nur Schwarz zeigt (echter Rendering-Fehler), zählt weiterhin — das ist ein Befund über
+  das Spiel, kein Dateifehler.
+
+### Tests
+- **6 neue Kern-Tests** (`TestBrokenShotsAreNotScreenshots`).
+- **548** Kern-Tests, **1221** Prüfungen bei jedem Push
+  (Lint 578 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 548), macOS-Leg **562**.
+
 ## [1.4.54] — 2026-12-27
 
 ### Behoben (Produktcode)

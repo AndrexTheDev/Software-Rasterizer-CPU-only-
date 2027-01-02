@@ -6424,6 +6424,62 @@ class TestTruncatedLogsAreFlagged(TmpMixin, unittest.TestCase):
         self.assertEqual(sorted(data["log_files_unterminated"]), sorted(real))
 
 
+class TestBrokenShotsAreNotScreenshots(ReportFixtureMixin, unittest.TestCase):
+    """v1.4.55: Eine 0-Byte-PNG ist ein fehlgeschlagener Screenshot, kein Screenshot.
+
+    Ein mitten im Schreiben abgebrochener Lauf (oder eine volle Platte) hinterlässt 0-Byte-Bilder. Sie
+    wurden als „echte Screenshots“ gezählt und in der Galerie angeboten — ein Agent, der sie öffnet,
+    sieht nichts und hält das Spiel für leer.
+    """
+
+    def _run(self, broken: bool):
+        png = self.png("01.png")
+        recs = [{"scene": "haupt", "frame": 1, "has_image": True, "png_path": png, "ok": True}]
+        broken_name = None
+        if broken:
+            b = self.out / "shots" / "02_kaputt.png"
+            b.parent.mkdir(parents=True, exist_ok=True)
+            b.write_bytes(b"")
+            broken_name = str(b)
+            recs.append({"scene": "haupt", "frame": 2, "has_image": True, "png_path": broken_name,
+                         "ok": True})
+        return self.write({"records": recs}), broken_name
+
+    def test_zero_byte_shot_is_not_counted(self):
+        summary, _ = self._run(broken=True)
+        self.assertEqual(summary["screenshots_count"], 1, "das kaputte Bild darf nicht mitzählen")
+        self.assertEqual(summary["broken_shots"], ["02_kaputt.png"])
+
+    def test_warning_says_the_shot_shows_nothing(self):
+        summary, _ = self._run(broken=True)
+        hits = [w for w in summary["warnings"] if "0 Byte" in w]
+        self.assertTrue(hits, f"die Warnung fehlt: {summary['warnings']!r}")
+        self.assertIn("02_kaputt.png", hits[0])
+        self.assertIn("zählen NICHT als Screenshots", hits[0])
+
+    def test_gallery_does_not_offer_the_broken_image(self):
+        _, broken_path = self._run(broken=True)
+        gal = self.gallery()
+        self.assertEqual(gal.count('alt="Kachel'), 1, "nur das echte Bild wird als Kachel gezeigt")
+        self.assertNotIn(broken_path, gal, "der Pfad des kaputten Bildes gehört nicht in die Galerie")
+
+    def test_gallery_shows_no_raw_markdown_asterisks(self):
+        self._run(broken=True)
+        self.assertNotIn("**", self.gallery(), "Fettung aus dem Bericht ist in HTML sichtbarer Müll")
+
+    def test_healthy_run_stays_quiet(self):
+        summary, broken_name = self._run(broken=False)
+        self.assertIsNone(broken_name)
+        self.assertEqual(summary["broken_shots"], [])
+        self.assertFalse([w for w in summary["warnings"] if "0 Byte" in w])
+
+    def test_report_counts_only_real_screenshots(self):
+        _, _ = self._run(broken=True)
+        md = self.md()
+        self.assertIn("1 echte Screenshots", md)
+        self.assertIn("02_kaputt.png", md, "die kaputte Datei wird im Bericht genannt")
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 
