@@ -6542,6 +6542,57 @@ class TestNoEmptyPromises(ReportFixtureMixin, unittest.TestCase):
             self.assertIn("KEINE eigenen Einzelbilder", md)
 
 
+class TestJsonSummaryCarriesWarnings(TmpMixin, unittest.TestCase):
+    """v1.4.57: `--json-summary` verschwieg jeden Vorbehalt aus dem Bericht.
+
+    Die Zusammenfassung ist der Vertrag für Agenten, die programmatisch auswerten. Sie nannte
+    `problems_count: 0` und sonst nichts — wer nur sie liest, hielt einen Lauf für unauffällig, obwohl
+    z.B. keine Logdatei existierte oder Bilder aus einem früheren Lauf im Ordner lagen.
+    """
+
+    def _run(self):
+        out = self.tmp / "out"
+        r = subprocess.run([sys.executable, str(SCRIPT),
+                            "--project", str(REPO_ROOT / "tests" / "fixtures" / "web_pixel_pilot"),
+                            "--engine", "web", "--quick", "--out", str(out),
+                            "--work-dir", str(self.tmp / "work"), "--json-summary"],
+                           capture_output=True, text=True, timeout=600)
+        self.assertIn(r.returncode, (0, 3), (r.stdout + r.stderr)[-500:])
+        # Die Zusammenfassung ist eingerückt (mehrzeilig) — deshalb vom ersten { bis zum letzten }.
+        _start, _end = r.stdout.find("{"), r.stdout.rfind("}")
+        self.assertGreaterEqual(_start, 0, f"keine JSON-Zusammenfassung in stdout: {r.stdout[-400:]!r}")
+        data = json.loads(r.stdout[_start:_end + 1])
+        rep = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        return data, rep
+
+    def test_summary_has_warnings_fields(self):
+        data, _ = self._run()
+        self.assertIn("warnings_count", data)
+        self.assertIn("warnings", data)
+        self.assertIn("broken_shots", data)
+
+    def test_summary_warnings_match_the_report(self):
+        data, rep = self._run()
+        self.assertEqual(data["warnings_count"], len(rep["warnings"]))
+        self.assertEqual(data["warnings"], rep["warnings"][:20],
+                         "die Zusammenfassung darf andere Warnungen zeigen als der Bericht")
+
+    def test_summary_is_not_a_clean_bill(self):
+        data, rep = self._run()
+        if rep["warnings"]:
+            self.assertGreater(data["warnings_count"], 0,
+                               "es gibt Warnungen — die Zusammenfassung darf nicht 0 melden")
+            self.assertTrue(data["warnings"])
+
+    def test_screenshots_count_matches_report(self):
+        data, rep = self._run()
+        self.assertEqual(data["screenshots_count"], rep["screenshots_count"])
+
+    def test_summary_stays_pure_json(self):
+        data, _ = self._run()
+        self.assertEqual(data["version"], sg.VERSION)
+
+
 class TestCliDecisionPaths(TmpMixin, unittest.TestCase):
     """v1.4.20: Die Entscheidungswege der CLI (nicht nur der Happy Path).
 

@@ -3,6 +3,29 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.57] — 2026-12-27
+
+### Behoben (Produktcode)
+- **`--json-summary` verschwieg alle Vorbehalte.** Die Zusammenfassung ist der Vertrag für Agenten, die
+  programmatisch auswerten; sie nannte `problems_count: 0` und sonst nichts — auch dann, wenn `logs/`
+  leer war, Logs aus einem früheren Lauf dalagen oder Bilddateien 0 Byte hatten. Wer nur sie liest, hielt
+  den Lauf für unauffällig.
+- **Fix:** neue Felder `warnings_count`, `warnings` (dieselben Texte wie im Bericht, auf 20 begrenzt) und
+  `broken_shots`. Die Zusammenfassung darf nicht weniger sagen als der Bericht.
+
+### Nicht geändert
+- Exit-Codes, Berichtstexte, Aufnahme. Version `1.4.57`.
+
+### Grenzen
+- `warnings` ist auf 20 Einträge begrenzt (wie die Anzeige im Bericht); bei mehr Warnungen nennt
+  `warnings_count` die echte Zahl — der Rest steht in `report.json` (`warnings` dort vollständig).
+
+### Tests
+- **5 neue Kern-Tests** (`TestJsonSummaryCarriesWarnings`) — inkl. Abgleich der Warnungsliste mit
+  `report.json`; der Test liest die eingerückte Zusammenfassung vom ersten `{` bis zum letzten `}`.
+- **559** Kern-Tests, **1249** Prüfungen bei jedem Push
+  (Lint 589 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 559), macOS-Leg **573**.
+
 ## [1.4.56] — 2026-12-27
 
 ### Behoben (Produktcode)
