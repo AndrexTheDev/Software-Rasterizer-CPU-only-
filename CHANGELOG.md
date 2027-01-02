@@ -3,6 +3,27 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.53] — 2026-12-27
+
+### Behoben (Produktcode)
+- **Logdateien aus einem früheren Lauf galten als Logs dieses Laufs.** `logs/` wird nicht geleert; ein
+  zweiter Lauf im selben `--out`-Ordner nannte die alten Dateien „Logs (N Datei(en))“. Wer darin liest,
+  schreibt die Fehler eines fremden Laufs diesem Spiel zu.
+- **Fix:** Jede von `run_proc` geschriebene Logdatei wird registriert; alles andere in `logs/` gilt als
+  fremd. Neue Warnung (mit Namen und dem Hinweis „liest einen fremden Lauf“), Abschnitt 6 trennt
+  „N von diesem Lauf, M aus einem FRÜHEREN Lauf (…)“, neues Feld `log_files_foreign` in `report.json`.
+  Ohne gestarteten Lauf wird nichts als fremd bezeichnet; die Registry wird erst beim echten Lauf
+  zurückgesetzt, nicht bei `--check`/`--dry-run`/`--version`.
+
+### Nicht geändert
+- Log-Schreiben, Engine-Auswertung, Exit-Code-Vertrag. Version `1.4.53`.
+
+### Tests
+- **7 neue Kern-Tests** (`TestForeignLogsAreNamed`); der Bericht-Mixin und zwei frühere Testklassen
+  setzen den Prozess-Zustand jetzt selbst zurück (sonst galt die eigene Logdatei als fremd).
+- **535** Kern-Tests, **1201** Prüfungen bei jedem Push
+  (Lint 565 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 535), macOS-Leg **549**.
+
 ## [1.4.52] — 2026-12-27
 
 ### Behoben (Produktcode)
