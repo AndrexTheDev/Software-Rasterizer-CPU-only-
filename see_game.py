@@ -62,7 +62,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.54"
+VERSION = "1.4.55"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -5277,6 +5277,21 @@ def write_reports(
         engine = getattr(args, "engine", None) if getattr(args, "engine", None) in ("godot", "web") else "godot"
     records_all: List[Dict[str, Any]] = res["records"]
     with_img = [r for r in records_all if r.get("has_image") and r.get("png_path") and Path(r["png_path"]).exists()]
+    # v1.4.55: Eine Datei, die es gibt, ist noch kein Bild. Ein mitten im Schreiben abgebrochener Lauf
+    # (oder eine volle Platte) hinterlässt 0-Byte-PNGs. Sie wurden als „echte Screenshots“ gezählt und in
+    # der Galerie angeboten — ein Agent, der sie öffnet, sieht nichts und hält es für ein leeres Spiel.
+    broken_shots: List[str] = []
+    _ok_shots = []
+    for _r in with_img:
+        try:
+            if Path(str(_r.get("png_path"))).stat().st_size == 0:
+                broken_shots.append(Path(str(_r.get("png_path"))).name)
+                continue
+        except OSError:
+            broken_shots.append(Path(str(_r.get("png_path"))).name)
+            continue
+        _ok_shots.append(_r)
+    with_img = _ok_shots
     without_img = [r for r in records_all if r not in with_img]
     # Alte Einzelbilder aus früheren Läufen im selben Ordner entfernen (nur wenn dieser Lauf Bilder hat).
     stale = remove_stale_outputs(
@@ -5410,6 +5425,12 @@ def write_reports(
             f"zu diesem Lauf gehören ({', '.join(leftover_shots[:3])}"
             f"{' …' if len(leftover_shots) > 3 else ''}) — {_own_txt}.{_why} Bitte nicht als Ergebnis "
             f"dieses Laufs zeigen.")
+    if broken_shots:
+        warnings_list.append(
+            "**" + str(len(broken_shots)) + " aufgenommene Bilddatei(en) sind 0 Byte oder nicht lesbar** ("
+            + ", ".join(broken_shots) + "). Sie zeigen nichts und zählen NICHT als Screenshots — behandle "
+            "sie nicht als „das Spiel ist leer“, sondern als fehlgeschlagene Aufnahme (Platte voll, "
+            "Prozess abgebrochen).")
     if log_files_unterminated:
         warnings_list.append(
             "Bei " + str(len(log_files_unterminated)) + " Logdatei(en) fehlt der abschließende "
@@ -5563,6 +5584,7 @@ def write_reports(
         "log_files_empty": log_files_empty,
         "log_files_foreign": logs_foreign,
         "log_files_unterminated": log_files_unterminated,
+        "broken_shots": broken_shots,
         "stale_shots_from_earlier_runs": {"count": len(leftover_shots),
                                           "files": leftover_shots[:20]},
         "stale_sheets_from_earlier_runs": {"count": len(leftover_sheets),
@@ -5937,7 +5959,8 @@ Untersucht wurde eine isolierte Kopie — {_html_esc(md_plain(original_untouched
         html.append(f'<div class="warn">Achtung: {len(leftover_sheets)} Kontaktblatt-Datei(en) im '
                     f'Ausgabeordner stammen aus einem früheren Lauf und zeigen NICHT diesen Lauf.</div>')
     for w in warnings_list[:20]:
-        html.append(f'<div class="warn">{_html_esc(w)}</div>')
+        # v1.4.55: Markdown-Fettung (`**…**`) ist in HTML sichtbarer Müll — dort wird sie entfernt.
+        html.append(f'<div class="warn">{_html_esc(w.replace("**", ""))}</div>')
     if all_problems:
         by_cat = {}
         for pr in all_problems:
