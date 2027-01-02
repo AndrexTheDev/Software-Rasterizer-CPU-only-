@@ -62,7 +62,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-VERSION = "1.4.57"
+VERSION = "1.4.58"
 
 # Verifiziert per `git ls-remote --tags https://github.com/godotengine/godot` am 27.12.2026.
 # Seit v1.4.16 prüft der CI-Job `godot-compat` diese Tabelle bei jedem Push gegen die echten
@@ -5841,8 +5841,15 @@ def write_reports(
                   f"Bild(er), die nicht zu diesem Lauf gehören "
                   f"({', '.join(leftover_shots[:5])}{' …' if len(leftover_shots) > 5 else ''}). "
                   f"{_own_txt}{_why} Zeige keine dieser Dateien als Ergebnis.")
+    elif with_img:
+        # v1.4.58: Zahl dazu — „Alle Einzelbilder“ ohne Zahl verrät nicht, ob der Ordner voll oder leer ist.
+        md.append(f"- **Alle Einzelbilder in Originalgröße ({len(with_img)} Datei(en)):** "
+                  f"`{str((out_dir / 'shots').resolve())}`")
     else:
-        md.append(f"- **Alle Einzelbilder in Originalgröße:** `{str((out_dir / 'shots').resolve())}`")
+        # v1.4.58: Vorher stand hier „Alle Einzelbilder in Originalgröße: <shots>“ — bei einem Lauf ohne
+        # ein einziges Bild behauptet das einen Ordner voller Bilder, den es nicht gibt.
+        md.append(f"- **Keine eigenen Einzelbilder:** `{str((out_dir / 'shots').resolve())}` ist leer "
+                  f"(bzw. existiert nicht) — es gibt hier nichts zu öffnen.")
     if leftover_sheets:
         md.append(f"- **Alte Kontaktblätter liegen im Ordner:** {', '.join(f'`{n}`' for n in leftover_sheets[:5])} "
                   f"{'… ' if len(leftover_sheets) > 5 else ''}stammen aus einem früheren Lauf und zeigen "
