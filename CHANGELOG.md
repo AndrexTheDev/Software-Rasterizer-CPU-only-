@@ -3,6 +3,26 @@
 Alle Versionen sind rückwärtskompatibel in der Bedienung: neue Schalter sind optional,
 bestehende Aufrufe funktionieren unverändert. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
+## [1.4.49] — 2026-12-27
+
+### Behoben (Produktcode)
+- **Ein altes Kontaktblatt blieb stumm im Ausgabeordner liegen.** v1.4.48 benannte die alten
+  Einzelbilder in `shots/`, nicht aber die Kontaktblätter. Reproduziert mit `01_kontaktblatt.jpg` und
+  `07_kontaktblatt.png` eines früheren Laufs: `contact_sheets = []`, beide Dateien weiterhin da, kein
+  Wort dazu — im Ordner sehen sie wie Ergebnisse dieses Laufs aus.
+- **Fix:** Warnung („… aus einem **früheren** Lauf … sie zeigen NICHT diesen Lauf“), Bullet in
+  Abschnitt 6, JSON-Feld `stale_sheets_from_earlier_runs` (Anzahl + Dateien), Banner in der Galerie.
+  Eigene Blätter zählen nie als alt (Vergleich über aufgelöste Pfade).
+
+### Nicht geändert
+- `remove_stale_outputs` (ein Lauf **mit** Blättern räumt weiterhin auf), alle Schwellen, der bewusste
+  Verzicht, alte Dateien zu löschen. Version `1.4.49`.
+
+### Tests
+- **6 neue Kern-Tests** (`TestStaleSheetsAreNamed`), inkl. echter Lauf mit liegengebliebenem Blatt.
+- **509** Kern-Tests, **1149** Prüfungen bei jedem Push
+  (Lint 539 + Godot 52 + Kompatibilität 23 + Web 20 + C# 6 + Windows 509), macOS-Leg **523**.
+
 ## [1.4.48] — 2026-12-27
 
 ### Behoben (Produktcode)
